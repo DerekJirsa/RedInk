@@ -1,0 +1,128 @@
+namespace redink
+
+// The window loop. It is `ui.run` from Blood 0.0.28 with three additions that
+// `ui.run` has no way to ask for: a say when the window is closed, a timer for
+// the recovery copy, and the window handle the text clipboard needs.
+
+/// Runs the clipboard half of Cut, Copy and Paste; returns the edit that follows.
+priv fn clipboard(mut s: State, what: ClipKind, host: u64) -> Option<Act> needs { ui.WindowHost } {
+    match what {
+        .Paste => {
+            if ui.engine.host_clipboard_read(host) is .Some(text) {
+                return .Some(Act.Paste { text: text.clone() })
+            }
+            s.status = "There is no text on the clipboard"
+            .None
+        }
+        .Copy | .Cut => {
+            let text = s.ed.selected_text()
+            if text.is_empty() { return .None }
+            if !ui.engine.host_clipboard_write(host, text) {
+                s.status = "Could not use the clipboard"
+                return .None
+            }
+            // Cut only removes text that is safely on the clipboard.
+            if what is .Cut { .Some(Act.Cut) } else { .None }
+        }
+    }
+}
+
+/// Where recovery copies live.
+priv fn recovery_dir() -> Option<str> needs { std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA")?
+    .Some("${local}/RedInk/recovery")
+}
+
+/// Runs the window while holding a recovery slot, when one can be had.
+pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = recovery_dir() else { return run_window("") }
+    match take_slot(dir) {
+        .Some(slot) => {
+            let Slot { base, lock } = move slot
+            let code = run_window(base)
+            // The lock also goes away with the process, so a failure here costs nothing.
+            let _ = try std.sys.Fs.close(move lock)
+            code
+        }
+        .None => run_window(""),
+    }
+}
+
+priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+    let s = blank()
+    if recovery.is_empty() {
+        s.status = "No recovery copies this time: save often"
+    } else {
+        s.recovery = recovery.clone()
+        restore(mut s)
+    }
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    // Arial has the same widths as the PDF's Helvetica, so lines break alike.
+    let windir = std.sys.Env.var("WINDIR") ?? "C:/Windows"
+    let files = ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"]
+    for k in 0u8..4u8 {
+        r.font(VIEW_FACE + k, "${windir}/Fonts/${files[k.to_u64()]}")
+    }
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, "RedInk", 900.0, 760.0)
+        r.sh.on_close(Msg.CloseAsked)
+        r.sh.every("recovery", std.time.seconds(5), Msg.Tick)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    let host = r.window_handle(ui.app.MAIN)
+                    match move msg {
+                        .Clip { what, top, page } => {
+                            if clipboard(mut s, what, host) is .Some(act) {
+                                update(mut s, Msg.Edit { top: top, act: move act }, mut sink)
+                            }
+                            if page is .Some(id) { sink.focus(id) }
+                        }
+                        other => update(mut s, move other, mut sink),
+                    }
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}

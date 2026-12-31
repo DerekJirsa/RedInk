@@ -1,0 +1,296 @@
+namespace redink
+
+// Module 1: read the paragraphs of a .docx file (ECMA-376).
+// A .docx is a ZIP package; `_rels/.rels` names the part that holds the body text.
+
+/// What we read from a document.
+pub struct Document {
+    /// One entry per `w:p`, in document order. Tabs are '\t', line breaks '\n'.
+    pub paragraphs: Vec<str>,
+    /// The formatting, as in `Rich`.
+    pub styles: Vec<Vec<u32>>,
+    pub formats: Vec<Format>,
+    /// True when the file holds content we do not model (tables, pictures, fields,
+    /// tracked changes...). Saving such a file must not rewrite that content.
+    pub has_other_content: bool,
+}
+
+@derive(Copy)
+pub enum DocxError {
+    /// Not a readable ZIP package.
+    NotAPackage,
+    /// No main document part.
+    NoDocument,
+    /// The XML is malformed or incomplete.
+    BadXml,
+    /// The change would lose content we do not understand, so nothing is written.
+    Unsupported,
+}
+
+priv fn part(archive: zip.Archive, path: str) -> Vec<u8> fails { DocxError } {
+    zip.Archive.bytes(archive, path, zip.Options.default()) catch { _ => fail DocxError.NoDocument }
+}
+
+/// The path of the main document part, taken from the package relationships.
+priv fn main_part(archive: zip.Archive) -> str fails { DocxError } {
+    let data = part(archive, "_rels/.rels")?
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    loop {
+        let step = scanner.next() catch { _ => fail DocxError.BadXml }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !token.named(buf, "Relationship") { continue }
+                let .Some(kind) = token.attr(buf, "Type") else { continue }
+                if !kind.value(buf).ends_with("/officeDocument") { continue }
+                let .Some(target) = token.attr(buf, "Target") else { continue }
+                let path = target.value(buf)
+                if path.starts_with("/") { return path[1..path.len()].clone() }
+                return move path
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    fail DocxError.NoDocument
+}
+
+/// Where one paragraph sits in the XML, and whether it is safe to rewrite.
+@derive(Copy)
+pub struct Para {
+    /// Byte range of the whole \`w:p\` element.
+    pub start: u64 = 0,
+    pub end: u64 = 0,
+    /// Byte range of its paragraph properties (empty if absent), and inside them
+    /// the range of the end mark's run properties.
+    pub ppr_start: u64 = 0,
+    pub ppr_end: u64 = 0,
+    pub mark_start: u64 = 0,
+    pub mark_end: u64 = 0,
+    /// True when it holds only things we read back exactly, so rewriting loses no content.
+    pub simple: bool = true,
+    /// True when it is a direct child of \`w:body\` (not in a table cell or other container).
+    pub in_body: bool = false,
+}
+
+/// A parsed body: what it says, and where each paragraph is.
+pub struct Scan {
+    pub doc: Document,
+    pub paras: Vec<Para>,
+    /// The namespace prefix bound to WordprocessingML, normally "w".
+    pub prefix: str,
+}
+
+/// The format number for the `w:rPr` element at `data[from..to]`.
+priv fn format_at(mut formats: Vec<Format>, data: [u8], from: u64, to: u64) -> u32 fails { DocxError } {
+    if to <= from { return 0u32 }
+    let rpr = std.text.from_utf8_slice(data[from..to]) catch { _ => fail DocxError.BadXml }
+    let flags = flags_of(rpr)
+    intern(mut formats, Format { flags: flags, rpr: move rpr, own: flags })
+}
+
+/// Parses the main document XML.
+pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+
+    let paragraphs: Vec<str> = []
+    let paras: Vec<Para> = []
+    let para = Para {}
+    let current = std.bytes.Bytes.new()
+    let other = false
+    let prefix = "w"
+    let seen_root = false
+    let body_closed = false
+    let in_run = false
+    let in_text = false
+    // Element nesting depth: w:document is 1, w:body is 2.
+    let depth: u64 = 0
+    // Depth of the w:pPr or w:rPr being passed over, or 0.
+    let props: u64 = 0
+    let props_is_ppr = false
+    let styles: Vec<Vec<u32>> = []
+    let formats = plain_formats()
+    // The formats of the paragraph being read, the current run's, and where its rPr starts.
+    let row: Vec<u32> = []
+    let run: u32 = 0
+    let rpr_start: u64 = 0
+    let mark_open: u64 = 0
+    // Depth inside subtrees whose text is not part of the body flow.
+    let skip: u64 = 0
+
+    loop {
+        let step = scanner.next() catch { _ => fail DocxError.BadXml }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if token.kind is .Text || token.kind is .Cdata {
+                    if in_text && skip == 0 {
+                        if token.kind is .Text {
+                            current.push_str(xml.decode(token.content(buf)))
+                        } else {
+                            current.push_bytes(token.content(buf))
+                        }
+                        while row.len() < current.len() { row.push(run) }
+                    }
+                    continue
+                }
+                let opens = token.kind is .StartTag
+                let closes = token.kind is .EndTag
+                let empty = token.kind is .EmptyTag
+                if !(opens || closes || empty) { continue }
+
+                // The depth of this element itself.
+                if opens { depth += 1 }
+                let level = if empty { depth + 1 } else { depth }
+                if closes && depth > 0 { depth -= 1 }
+
+                if !seen_root {
+                    seen_root = true
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let uri = a.value(buf)
+                        if a.qualified(buf).len() > 6 && uri.ends_with("wordprocessingml/2006/main")
+                            || uri.ends_with("/ooxml/wordprocessingml/main") {
+                            prefix = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        }
+                    }
+                }
+
+                let ours = std.bytes.eq(token.prefix(buf), prefix)
+                let name = token.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+
+                if props > 0 {
+                    if closes && level == props {
+                        if props_is_ppr { para.ppr_end = token.end } else { run = format_at(mut formats, data, rpr_start, token.end)? }
+                        props = 0
+                    } else if ours && name == "sectPr" {
+                        // A section break lives here: dropping the paragraph would drop it.
+                        para.simple = false
+                    } else if ours && props_is_ppr && name == "pPrChange" {
+                        para.simple = false
+                    } else if ours && props_is_ppr && name == "rPr" && level == props + 1 {
+                        if opens { mark_open = token.start }
+                        if empty { para.mark_start = token.start }
+                        if closes { para.mark_start = mark_open }
+                        if closes || empty { para.mark_end = token.end }
+                    }
+                    continue
+                }
+
+                if !ours {
+                    para.simple = false
+                    continue
+                }
+
+                if name == "txbxContent" || name == "moveFrom" {
+                    other = true
+                    para.simple = false
+                    if opens { skip += 1 }
+                    if closes && skip > 0 { skip -= 1 }
+                    continue
+                }
+                match name {
+                    "tbl" | "drawing" | "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
+                    | "ins" | "del" | "sdt" | "hyperlink" | "footnoteReference"
+                    | "endnoteReference" => other = true,
+                    _ => {}
+                }
+                if skip > 0 { continue }
+
+                if name == "p" {
+                    if opens || empty {
+                        para = Para { start: token.start, in_body: level == 3 }
+                        row.clear()
+                        run = 0u32
+                    }
+                    if closes || empty {
+                        para.end = token.end
+                        if !para.simple { other = true }
+                        paras.push(para)
+                        row.push(format_at(mut formats, data, para.mark_start, para.mark_end)?)
+                        styles.push(row.clone())
+                        paragraphs.push(current.to_str() catch { _ => fail DocxError.BadXml })
+                        current.clear()
+                    }
+                    continue
+                }
+
+                if name == "pPr" || name == "rPr" {
+                    let is_ppr = name == "pPr"
+                    if closes { continue }
+                    if is_ppr {
+                        para.ppr_start = token.start
+                        if empty { para.ppr_end = token.end }
+                    } else {
+                        rpr_start = token.start
+                    }
+                    if opens {
+                        props = level
+                        props_is_ppr = is_ppr
+                    }
+                    continue
+                }
+
+                match name {
+                    "r" => {
+                        in_run = opens
+                        run = 0u32
+                    }
+                    "t" => in_text = opens,
+                    "tab" | "cr" | "noBreakHyphen" => {
+                        // \`w:tab\` also appears outside runs, as a tab-stop setting.
+                        if in_run && !closes {
+                            current.push_str(if name == "tab" { "\t" } else if name == "cr" { "\n" } else { "-" })
+                            // Written back as a plain hyphen or line break, which is not the same.
+                            if name != "tab" { para.simple = false }
+                            row.push(run)
+                        }
+                    }
+                    "br" => {
+                        if in_run && !closes {
+                            current.push_str("\n")
+                            // Page and column breaks carry attributes we would lose.
+                            if token.attr_count > 0 { para.simple = false }
+                            row.push(run)
+                        }
+                    }
+                    "body" => {
+                        if closes || empty { body_closed = true }
+                    }
+                    "proofErr" | "lastRenderedPageBreak" => {}
+                    _ => para.simple = false,
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    if !body_closed { fail DocxError.BadXml }
+    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, has_other_content: other }, paras: move paras, prefix: move prefix }
+}
+
+/// The text, formatting and flags of the main document XML.
+pub fn parse_body(data: [u8]) -> Document fails { DocxError } {
+    let scan = scan_body(data)?
+    Document {
+        paragraphs: scan.doc.paragraphs.clone(),
+        styles: scan.doc.styles.clone(),
+        formats: scan.doc.formats.clone(),
+        has_other_content: scan.doc.has_other_content,
+    }
+}
+
+pub fn Document.rich(d: Document) -> Rich {
+    Rich { paragraphs: d.paragraphs.clone(), styles: d.styles.clone(), formats: d.formats.clone() }
+}
+
+/// Reads a whole .docx file from its bytes.
+pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let path = main_part(archive)?
+    let body = part(archive, path)?
+    parse_body(body.view_of())?
+}

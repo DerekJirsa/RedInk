@@ -1,0 +1,121 @@
+namespace redink
+
+// Where each line of text goes. Widths come from a table, so this needs no window.
+
+/// One line on screen: the bytes `start..end` of paragraph `para`.
+@derive(Copy)
+pub struct Line {
+    pub para: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The advance width of every character the document uses.
+pub struct Widths {
+    pub advance: std.Map<u32, f32>,
+    /// Used for a character that is not in the table.
+    pub other: f32,
+}
+
+/// The text as it is drawn: the renderer has no tab stops.
+pub fn shown(text: str) -> str { text.replace("\t", "    ") }
+
+/// Where a character of one face (bold and italic bits) sits in the table.
+pub fn width_key(code: u32, face: u8) -> u32 { code + (face & 3u8).to_u32() * 2097152u32 }
+
+pub fn width_of(w: Widths, text: str, face: u8) -> f32 {
+    let total: f32 = 0.0
+    for c in shown(text).chars() {
+        let code: u32 = c
+        total += w.advance.lookup(width_key(code, face)) ?? w.other
+    }
+    total
+}
+
+/// The formatting of one byte; plain where `flags` says nothing.
+pub fn flags_at(flags: Vec<Vec<u8>>, p: u64, off: u64) -> u8 {
+    if p < flags.len() && off < flags[p].len() { flags[p][off] } else { 0u8 }
+}
+
+/// The width of bytes `lo..hi` of paragraph `p`.
+pub fn span_width(paragraphs: Vec<str>, flags: Vec<Vec<u8>>, p: u64, lo: u64, hi: u64, w: Widths) -> f32 {
+    let text = paragraphs[p]
+    let total: f32 = 0.0
+    let off = lo
+    while off < hi {
+        let end = next_off(text, off)
+        total += width_of(w, text[off..end], flags_at(flags, p, off))
+        off = end
+    }
+    total
+}
+
+/// Breaks the paragraphs into lines no wider than `max`, at spaces where possible.
+/// '\n' inside a paragraph always starts a new line.
+pub fn wrap(paragraphs: Vec<str>, flags: Vec<Vec<u8>>, max: f32, w: Widths) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for p in 0..paragraphs.len() {
+        let text = paragraphs[p]
+        let start: u64 = 0
+        let space: u64 = 0 // the last place this line may break
+        let x: f32 = 0.0
+        let off: u64 = 0
+        while off < text.len() {
+            let end = next_off(text, off)
+            let piece = text[off..end]
+            if piece == "\n" {
+                lines.push(Line { para: p, start: start, end: off })
+                start = end
+                x = 0.0
+                off = end
+                continue
+            }
+            let wide = width_of(w, piece, flags_at(flags, p, off))
+            // Spaces may hang past the margin, as in Word.
+            if x + wide > max && off > start && piece != " " {
+                let cut = if space > start { space } else { off }
+                lines.push(Line { para: p, start: start, end: cut })
+                start = cut
+                x = span_width(paragraphs, flags, p, start, off, w)
+            }
+            x += wide
+            if piece == " " || piece == "\t" { space = end }
+            off = end
+        }
+        lines.push(Line { para: p, start: start, end: text.len() })
+    }
+    lines
+}
+
+/// The line the caret is drawn on.
+pub fn line_of(lines: Vec<Line>, at: Pos) -> u64 {
+    let found: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].para == at.para && lines[i].start <= at.off { found = i }
+    }
+    found
+}
+
+/// The last caret offset that still belongs to line `i`.
+pub fn line_end(paragraphs: Vec<str>, lines: Vec<Line>, i: u64) -> u64 {
+    let line = lines[i]
+    let wrapped = i + 1 < lines.len() && lines[i + 1].para == line.para && lines[i + 1].start == line.end
+    if wrapped { prev_off(paragraphs[line.para], line.end) } else { line.end }
+}
+
+/// The position on line `i` closest to `x`. `scale` stretches the table to the line's true width.
+pub fn pos_at(paragraphs: Vec<str>, flags: Vec<Vec<u8>>, lines: Vec<Line>, i: u64, x: f32, scale: f32, w: Widths) -> Pos {
+    let line = lines[i]
+    let text = paragraphs[line.para]
+    let last = line_end(paragraphs, lines, i)
+    let off = line.start
+    let left: f32 = 0.0
+    while off < last {
+        let end = next_off(text, off)
+        let wide = width_of(w, text[off..end], flags_at(flags, line.para, off)) * scale
+        if x < left + wide / 2.0 { break }
+        left += wide
+        off = end
+    }
+    Pos { para: line.para, off: off }
+}

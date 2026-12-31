@@ -1,0 +1,219 @@
+namespace redink
+
+// Character formatting: bold, italic and underline, plus whatever else a run carries.
+// Every byte of text has a format number. A paragraph has one more, for its end mark,
+// which is what an empty line is formatted with.
+
+pub const BOLD: u8 = 1
+pub const ITALIC: u8 = 2
+pub const UNDERLINE: u8 = 4
+
+/// The children of `w:rPr` in the order ECMA-376 requires.
+priv const ORDER: str = "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath"
+
+pub struct Format {
+    pub flags: u8 = 0,
+    /// The `w:rPr` element this came from, empty for none.
+    pub rpr: str = "",
+    /// The flags `rpr` itself says.
+    pub own: u8 = 0,
+}
+
+/// Text with its formatting.
+pub struct Rich {
+    pub paragraphs: Vec<str>,
+    /// For each paragraph, one format number per byte and one for the end mark.
+    pub styles: Vec<Vec<u32>>,
+    /// Number 0 is always plain text.
+    pub formats: Vec<Format>,
+}
+
+pub fn plain_formats() -> Vec<Format> {
+    let formats: Vec<Format> = []
+    formats.push(Format {})
+    formats
+}
+
+pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
+    let styles: Vec<Vec<u32>> = []
+    for i in 0..paragraphs.len() {
+        let row: Vec<u32> = []
+        for _ in 0..paragraphs[i].len() + 1 { row.push(0u32) }
+        styles.push(move row)
+    }
+    Rich { paragraphs: paragraphs.clone(), styles: move styles, formats: plain_formats() }
+}
+
+/// The number of `f` in the table, adding it when it is new.
+pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
+    for i in 0..formats.len() {
+        if formats[i].flags == f.flags && formats[i].own == f.own && formats[i].rpr == f.rpr {
+            return i.to_u32()
+        }
+    }
+    formats.push(move f)
+    (formats.len() - 1).to_u32()
+}
+
+priv struct Child {
+    name: str,
+    start: u64,
+    end: u64,
+    /// The `val` attribute, empty when there is none.
+    val: str,
+    has_val: bool,
+}
+
+/// The direct children of a `w:rPr` element.
+priv fn children(rpr: str) -> Vec<Child> {
+    let out: Vec<Child> = []
+    if rpr.is_empty() { return out }
+    let data = std.bytes.of_str(rpr)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let depth: u64 = 0
+    let name = ""
+    let val = ""
+    let has_val = false
+    let start: u64 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                let opens = token.kind is .StartTag
+                let closes = token.kind is .EndTag
+                let empty = token.kind is .EmptyTag
+                if !(opens || closes || empty) { continue }
+                if (opens || empty) && depth == 1 {
+                    start = token.start
+                    let .Ok(local) = try token.local(buf).to_str() else { break }
+                    name = local.clone()
+                    val = ""
+                    has_val = false
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let .Ok(key) = try a.local(buf).to_str() else { break }
+                        if key == "val" {
+                            val = a.value(buf).clone()
+                            has_val = true
+                        }
+                    }
+                }
+                if (empty && depth == 1) || (closes && depth == 2) {
+                    out.push(Child { name: name.clone(), start: start, end: token.end, val: val.clone(), has_val: has_val })
+                }
+                if opens { depth += 1 }
+                if closes && depth > 0 { depth -= 1 }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// Bold, italic and underline as a `w:rPr` element states them.
+pub fn flags_of(rpr: str) -> u8 {
+    let flags: u8 = 0
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        let off = kids[i].val == "0" || kids[i].val == "false" || kids[i].val == "off"
+        if kids[i].name == "b" && !off { flags = flags | BOLD }
+        if kids[i].name == "i" && !off { flags = flags | ITALIC }
+        if kids[i].name == "u" && kids[i].has_val && kids[i].val != "none" { flags = flags | UNDERLINE }
+    }
+    flags
+}
+
+priv fn rank(name: str) -> u64 {
+    let names = ORDER.split(" ")
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}
+
+priv fn tag_name(bit: u8) -> str { if bit == BOLD { "b" } else if bit == ITALIC { "i" } else { "u" } }
+
+/// The `w:rPr` to write for `f`. Unchanged formatting comes back exactly as it was read,
+/// and other properties (font, size, colour...) are always kept.
+pub fn run_props(f: Format, prefix: str) -> str {
+    if f.flags == f.own { return f.rpr.clone() }
+    let changed = f.flags ^ f.own
+    let added: Vec<u8> = []
+    for bit in [BOLD, ITALIC, UNDERLINE] {
+        if (changed & bit) != 0u8 { added.push(bit) }
+    }
+
+    let body = ""
+    let next: u64 = 0
+    let kids = children(f.rpr)
+    for i in 0..kids.len() + 1 {
+        // New elements go before the first kept one that must come after them.
+        let here = if i < kids.len() { rank(kids[i].name) } else { 1000 }
+        while next < added.len() && rank(tag_name(added[next])) <= here {
+            let bit = added[next]
+            let name = tag_name(bit)
+            if (f.flags & bit) != 0u8 {
+                if bit == UNDERLINE {
+                    body.push("<${prefix}:u ${prefix}:val=\"single\"/>")
+                } else {
+                    body.push("<${prefix}:${name}/>")
+                }
+            } else {
+                // Said outright, so that a style cannot switch it back on.
+                let no = if bit == UNDERLINE { "none" } else { "0" }
+                body.push("<${prefix}:${name} ${prefix}:val=\"${no}\"/>")
+            }
+            next += 1
+        }
+        if i == kids.len() { break }
+        let replaced = (kids[i].name == "b" && (changed & BOLD) != 0u8)
+            || (kids[i].name == "i" && (changed & ITALIC) != 0u8)
+            || (kids[i].name == "u" && (changed & UNDERLINE) != 0u8)
+        if !replaced { body.push(f.rpr[kids[i].start..kids[i].end]) }
+    }
+    if body.is_empty() { return "" }
+    "<${prefix}:rPr>${body}</${prefix}:rPr>"
+}
+
+/// What each format would be written as.
+pub fn looks(formats: Vec<Format>, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..formats.len() { out.push(run_props(formats[i], prefix)) }
+    out
+}
+
+/// True when paragraph `i` of `a` would be written exactly like paragraph `j` of `b`.
+pub fn same_paragraph(a: Rich, a_looks: Vec<str>, i: u64, b: Rich, b_looks: Vec<str>, j: u64) -> bool {
+    if a.paragraphs[i] != b.paragraphs[j] { return false }
+    for k in 0..a.styles[i].len() {
+        if a_looks[a.styles[i][k].to_u64()] != b_looks[b.styles[j][k].to_u64()] { return false }
+    }
+    true
+}
+
+/// True when both hold the same text with the same formatting.
+pub fn same_rich(a: Rich, b: Rich) -> bool {
+    if a.paragraphs.len() != b.paragraphs.len() { return false }
+    let a_looks = looks(a.formats, "w")
+    let b_looks = looks(b.formats, "w")
+    for i in 0..a.paragraphs.len() {
+        if !same_paragraph(a, a_looks, i, b, b_looks, i) { return false }
+    }
+    true
+}
+
+/// True when both show the same: text, bold, italic and underline.
+pub fn same_shown(a: Rich, b: Rich) -> bool {
+    if a.paragraphs.len() != b.paragraphs.len() { return false }
+    for i in 0..a.paragraphs.len() {
+        if a.paragraphs[i] != b.paragraphs[i] { return false }
+        for k in 0..a.paragraphs[i].len() {
+            if a.formats[a.styles[i][k].to_u64()].flags != b.formats[b.styles[i][k].to_u64()].flags { return false }
+        }
+    }
+    true
+}

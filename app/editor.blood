@@ -1,0 +1,450 @@
+namespace redink
+
+// Module 3: the editing model. No UI here, so every rule can be tested.
+// A position is a paragraph number and a byte offset on a character boundary.
+
+@derive(Copy)
+pub struct Pos {
+    pub para: u64 = 0,
+    pub off: u64 = 0,
+}
+
+pub struct Snapshot {
+    paragraphs: Vec<str>,
+    styles: Vec<Vec<u32>>,
+    caret: Pos,
+    anchor: Pos,
+}
+
+pub const UNDO_LIMIT: u64 = 200
+
+pub struct Editor {
+    pub paragraphs: Vec<str> = [],
+    /// The formatting of `paragraphs`, as in `Rich`.
+    pub styles: Vec<Vec<u32>> = [],
+    pub formats: Vec<Format> = [],
+    /// The format chosen with nothing selected, for what is typed next.
+    pending: Option<u32> = .None,
+    pub caret: Pos = Pos { para: 0, off: 0 },
+    /// The other end of the selection; equal to `caret` when nothing is selected.
+    pub anchor: Pos = Pos { para: 0, off: 0 },
+    undone: Vec<Snapshot> = [],
+    redone: Vec<Snapshot> = [],
+    /// True while typed characters are being grouped into one undo step.
+    typing: bool = false,
+}
+
+priv fn same(a: Pos, b: Pos) -> bool { a.para == b.para && a.off == b.off }
+
+priv fn before(a: Pos, b: Pos) -> bool { a.para < b.para || (a.para == b.para && a.off < b.off) }
+
+pub fn prev_off(text: str, off: u64) -> u64 {
+    if off == 0 { return 0 }
+    text.floor_char_boundary(off - 1)
+}
+
+pub fn next_off(text: str, off: u64) -> u64 {
+    if off >= text.len() { return text.len() }
+    let at = off + 1
+    while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+    at
+}
+
+priv fn is_blank(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" }
+
+/// A document always has at least one paragraph, so the caret has somewhere to be.
+pub fn Editor.open_rich(text: Rich) -> Editor {
+    let e = Editor { paragraphs: text.paragraphs.clone(), styles: text.styles.clone(), formats: text.formats.clone() }
+    if e.paragraphs.is_empty() {
+        e.paragraphs.push("")
+        let row: Vec<u32> = []
+        row.push(0u32)
+        e.styles.push(move row)
+    }
+    e
+}
+
+pub fn Editor.open(paragraphs: Vec<str>) -> Editor { Editor.open_rich(Rich.plain(paragraphs)) }
+
+pub fn Editor.rich(e: Editor) -> Rich {
+    Rich { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), formats: e.formats.clone() }
+}
+
+/// The format that typed text gets: the chosen one, else that of the first selected
+/// character, else that of the character to the left, as in Word.
+pub fn Editor.typing_format(e: Editor) -> u32 {
+    if e.pending is .Some(f) { return f }
+    let (from, _) = e.ordered()
+    let row = e.styles[from.para].clone()
+    if e.has_selection() || from.off == 0 { return row[from.off] }
+    row[from.off - 1]
+}
+
+/// Bold, italic and underline as the buttons should show them.
+pub fn Editor.shown_flags(e: Editor) -> u8 { e.formats[e.typing_format().to_u64()].flags }
+
+priv fn Editor.with_flag(mut e: Editor, format: u32, bit: u8, on: bool) -> u32 {
+    let old = format.to_u64()
+    let flags = if on { e.formats[old].flags | bit } else { e.formats[old].flags & (255u8 ^ bit) }
+    let next = Format { flags: flags, rpr: e.formats[old].rpr.clone(), own: e.formats[old].own }
+    intern(mut e.formats, move next)
+}
+
+/// Drops everything but bold, italic and underline from the formatting.
+pub fn Editor.forget_other_formatting(mut e: Editor) {
+    let next: Vec<Format> = []
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags }) }
+    e.formats = move next
+}
+
+/// Ctrl+B, Ctrl+I, Ctrl+U. A selection that is only partly formatted gets all of it;
+/// one that has it everywhere loses it. With nothing selected it applies to typing.
+pub fn Editor.toggle(mut e: Editor, bit: u8) {
+    if !e.has_selection() {
+        let now = e.typing_format()
+        let next = e.with_flag(now, bit, (e.formats[now.to_u64()].flags & bit) == 0u8)
+        e.pending = .Some(next)
+        // An empty line remembers it on its end mark.
+        if e.paragraphs[e.caret.para].is_empty() { e.styles[e.caret.para][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    let everywhere = true
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        for k in lo..hi {
+            if (e.formats[e.styles[p][k].to_u64()].flags & bit) == 0u8 { everywhere = false }
+        }
+    }
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        // A selected paragraph break takes the end mark with it.
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() + 1 }
+        let row = e.styles[p].clone()
+        for k in lo..hi { row[k] = e.with_flag(row[k], bit, !everywhere) }
+        e.styles[p] = move row
+    }
+}
+
+pub fn Editor.has_selection(e: Editor) -> bool { !same(e.caret, e.anchor) }
+
+/// The selection ends, first one first.
+pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
+    if before(e.anchor, e.caret) { (e.anchor, e.caret) } else { (e.caret, e.anchor) }
+}
+
+priv fn Editor.snapshot(e: Editor) -> Snapshot {
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), caret: e.caret, anchor: e.anchor }
+}
+
+priv fn Editor.restore(mut e: Editor, s: Snapshot) {
+    e.paragraphs = s.paragraphs.clone()
+    e.styles = s.styles.clone()
+    e.pending = .None
+    e.caret = s.caret
+    e.anchor = s.anchor
+    e.typing = false
+}
+
+/// Remembers the current state before a change.
+priv fn Editor.checkpoint(mut e: Editor, typed: bool) {
+    if !(typed && e.typing && !e.has_selection()) {
+        e.undone.push(e.snapshot())
+        if e.undone.len() > UNDO_LIMIT { e.undone = e.undone.slice(1, e.undone.len()) }
+    }
+    e.redone.clear()
+    e.typing = typed
+}
+
+pub fn Editor.undo(mut e: Editor) {
+    let .Ok(last) = try e.undone.pop() else { return }
+    e.redone.push(e.snapshot())
+    e.restore(last)
+}
+
+pub fn Editor.redo(mut e: Editor) {
+    let .Ok(next) = try e.redone.pop() else { return }
+    e.undone.push(e.snapshot())
+    e.restore(next)
+}
+
+/// The formats `row[from..to]`.
+priv fn part_of(row: Vec<u32>, from: u64, to: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in from..to { out.push(row[k]) }
+    out
+}
+
+priv fn add_all(mut row: Vec<u32>, more: Vec<u32>) {
+    for k in 0..more.len() { row.push(more[k]) }
+}
+
+priv fn add_times(mut row: Vec<u32>, format: u32, times: u64) {
+    for _ in 0..times { row.push(format) }
+}
+
+/// Replaces the text between `from` and `to` with nothing, joining the paragraphs.
+priv fn Editor.cut(mut e: Editor, from: Pos, to: Pos) {
+    let head = e.paragraphs[from.para][0..from.off].clone()
+    let tail = e.paragraphs[to.para][to.off..e.paragraphs[to.para].len()].clone()
+    let row = part_of(e.styles[from.para], 0, from.off)
+    let rest = part_of(e.styles[to.para], to.off, e.styles[to.para].len())
+    add_all(mut row, rest)
+    let next: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    for i in 0..e.paragraphs.len() {
+        if i == from.para {
+            next.push("${head}${tail}")
+            styles.push(row.clone())
+        } else if i < from.para || i > to.para {
+            next.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+        }
+    }
+    e.paragraphs = move next
+    e.styles = move styles
+    e.caret = from
+    e.anchor = from
+}
+
+priv fn Editor.drop_selection(mut e: Editor) {
+    if !e.has_selection() { return }
+    let (from, to) = e.ordered()
+    e.cut(from, to)
+}
+
+priv fn Editor.splice(mut e: Editor, text: str, format: u32) {
+    let at = e.caret
+    let old = e.paragraphs[at.para].clone()
+    let row = part_of(e.styles[at.para], 0, at.off)
+    add_times(mut row, format, text.len())
+    let rest = part_of(e.styles[at.para], at.off, old.len() + 1)
+    add_all(mut row, rest)
+    e.paragraphs[at.para] = "${old[0..at.off]}${text}${old[at.off..old.len()]}"
+    e.styles[at.para] = move row
+    e.caret = Pos { para: at.para, off: at.off + text.len() }
+    e.anchor = e.caret
+}
+
+/// Drops the characters a .docx cannot hold. Line ends become '\n'; a vertical
+/// tab (Word's line break in plain text) is kept as U+000B for the caller.
+priv fn clean(text: str) -> str {
+    let flat = text.replace("\r\n", "\n").replace("\r", "\n")
+    let out = ""
+    for c in flat.chars() {
+        let code: u32 = c
+        let wanted = code >= 32u32 || code == 9u32 || code == 10u32 || code == 11u32
+        if wanted && code != 65534u32 && code != 65535u32 {
+            let one = std.text.from_scalar(code)
+            out.push(one)
+        }
+    }
+    out
+}
+
+/// Puts `text` at the caret, replacing the selection.
+pub fn Editor.insert(mut e: Editor, raw: str) {
+    let text = clean(raw).replace(std.text.from_scalar(11u32), "\n")
+    if text.is_empty() { return }
+    let format = e.typing_format()
+    e.checkpoint(true)
+    e.drop_selection()
+    e.pending = .None
+    e.splice(text, format)
+}
+
+/// The selection as plain text, one line per paragraph, with Windows line ends.
+pub fn Editor.selected_text(e: Editor) -> str {
+    if !e.has_selection() { return "" }
+    let (from, to) = e.ordered()
+    let parts: Vec<str> = []
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        let piece = e.paragraphs[p][lo..hi].clone()
+        parts.push(piece.replace("\n", "\r\n").clone())
+    }
+    std.text.join(parts, "\r\n")
+}
+
+/// Puts plain text from elsewhere at the caret: each line is a new paragraph.
+/// It is one undo step.
+pub fn Editor.paste(mut e: Editor, raw: str) {
+    let text = clean(raw)
+    if text.is_empty() { return }
+    let format = e.typing_format()
+    e.checkpoint(false)
+    e.drop_selection()
+    e.pending = .None
+    let soft = std.text.from_scalar(11u32)
+    let lines = text.split("\n")
+    let at = e.caret
+    let old = e.paragraphs[at.para].clone()
+    let before = part_of(e.styles[at.para], 0, at.off)
+    let after = part_of(e.styles[at.para], at.off, old.len() + 1)
+    let next: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let caret = at
+    for i in 0..e.paragraphs.len() {
+        if i != at.para {
+            next.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            continue
+        }
+        for k in 0..lines.len() {
+            let head = if k == 0 { old[0..at.off].clone() } else { "" }
+            let piece = lines[k].replace(soft, "\n")
+            let row: Vec<u32> = []
+            if k == 0 { add_all(mut row, before) }
+            add_times(mut row, format, piece.len())
+            let line = "${head}${piece}"
+            if k + 1 == lines.len() {
+                caret = Pos { para: next.len(), off: line.len() }
+                next.push("${line}${old[at.off..old.len()]}")
+                add_all(mut row, after)
+            } else {
+                next.push(move line)
+                row.push(format)
+            }
+            styles.push(move row)
+        }
+    }
+    e.paragraphs = move next
+    e.styles = move styles
+    e.caret = caret
+    e.anchor = caret
+}
+
+/// Removes the selection, as Cut does after copying it.
+pub fn Editor.delete_selection(mut e: Editor) {
+    if !e.has_selection() { return }
+    e.checkpoint(false)
+    e.drop_selection()
+}
+
+/// Enter: splits the paragraph at the caret. The formatting carries to the new line.
+pub fn Editor.enter(mut e: Editor) {
+    let format = e.typing_format()
+    e.checkpoint(false)
+    e.drop_selection()
+    let at = e.caret
+    let next: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    for i in 0..e.paragraphs.len() {
+        if i != at.para {
+            next.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            continue
+        }
+        let text = e.paragraphs[i].clone()
+        next.push(text[0..at.off].clone())
+        next.push(text[at.off..text.len()].clone())
+        let first = part_of(e.styles[i], 0, at.off)
+        first.push(format)
+        styles.push(move first)
+        let second = part_of(e.styles[i], at.off, text.len() + 1)
+        if at.off == text.len() { second[0] = format }
+        styles.push(move second)
+    }
+    e.paragraphs = move next
+    e.styles = move styles
+    e.caret = Pos { para: at.para + 1, off: 0 }
+    e.anchor = e.caret
+    e.pending = .Some(format)
+}
+
+/// The position one character, or one word, away.
+pub fn Editor.step(e: Editor, from: Pos, forward: bool, word: bool) -> Pos {
+    let text = e.paragraphs[from.para]
+    if forward {
+        if from.off == text.len() {
+            if from.para + 1 == e.paragraphs.len() { return from }
+            return Pos { para: from.para + 1, off: 0 }
+        }
+        let at = next_off(text, from.off)
+        if word {
+            while at < text.len() && !is_blank(text[prev_off(text, at)..at]) { at = next_off(text, at) }
+            while at < text.len() && is_blank(text[at..next_off(text, at)]) { at = next_off(text, at) }
+        }
+        Pos { para: from.para, off: at }
+    } else {
+        if from.off == 0 {
+            if from.para == 0 { return from }
+            return Pos { para: from.para - 1, off: e.paragraphs[from.para - 1].len() }
+        }
+        let at = prev_off(text, from.off)
+        if word {
+            while at > 0 && is_blank(text[at..next_off(text, at)]) { at = prev_off(text, at) }
+            while at > 0 && !is_blank(text[prev_off(text, at)..at]) { at = prev_off(text, at) }
+        }
+        Pos { para: from.para, off: at }
+    }
+}
+
+/// Backspace (`forward` false) and Delete (`forward` true).
+pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
+    e.pending = .None
+    if e.has_selection() {
+        e.checkpoint(false)
+        e.drop_selection()
+        return
+    }
+    let other = e.step(e.caret, forward, word)
+    if same(other, e.caret) { return }
+    e.checkpoint(false)
+    let here = e.caret
+    if forward { e.cut(here, other) } else { e.cut(other, here) }
+}
+
+/// Moves the caret; `extend` keeps the other end of the selection where it is.
+pub fn Editor.place(mut e: Editor, to: Pos, extend: bool) {
+    let para = if to.para < e.paragraphs.len() { to.para } else { e.paragraphs.len() - 1 }
+    let off = if to.off < e.paragraphs[para].len() {
+        e.paragraphs[para].floor_char_boundary(to.off)
+    } else {
+        e.paragraphs[para].len()
+    }
+    e.caret = Pos { para: para, off: off }
+    e.pending = .None
+    if !extend { e.anchor = e.caret }
+    e.typing = false
+}
+
+/// Left and Right. Without Shift they first collapse a selection to that side.
+pub fn Editor.arrow(mut e: Editor, forward: bool, word: bool, extend: bool) {
+    if e.has_selection() && !extend && !word {
+        let (from, to) = e.ordered()
+        e.place(if forward { to } else { from }, false)
+        return
+    }
+    let to = e.step(e.caret, forward, word)
+    e.place(to, extend)
+}
+
+pub fn Editor.select_all(mut e: Editor) {
+    let last = e.paragraphs.len() - 1
+    e.anchor = Pos { para: 0, off: 0 }
+    e.caret = Pos { para: last, off: e.paragraphs[last].len() }
+    e.typing = false
+}
+
+/// Double click: the word around `at`.
+pub fn Editor.select_word(mut e: Editor, at: Pos) {
+    e.place(at, false)
+    let text = e.paragraphs[e.caret.para].clone()
+    let from = e.caret.off
+    let to = e.caret.off
+    while from > 0 && !is_blank(text[prev_off(text, from)..from]) { from = prev_off(text, from) }
+    while to < text.len() && !is_blank(text[to..next_off(text, to)]) { to = next_off(text, to) }
+    e.anchor = Pos { para: e.caret.para, off: from }
+    e.caret = Pos { para: e.caret.para, off: to }
+}
+
+/// Triple click: the whole paragraph.
+pub fn Editor.select_paragraph(mut e: Editor, para: u64) {
+    e.place(Pos { para: para, off: 0 }, false)
+    e.caret = Pos { para: e.caret.para, off: e.paragraphs[e.caret.para].len() }
+}

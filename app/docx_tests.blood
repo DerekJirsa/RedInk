@@ -1,0 +1,54 @@
+namespace redink
+
+priv fn body(inner: str) -> str {
+    "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>${inner}</w:body></w:document>"
+}
+
+priv fn parse(inner: str) -> Document fails { DocxError } {
+    let xml_text = body(inner)
+    let bytes = std.bytes.of_str(xml_text)
+    parse_body(bytes.view_of())?
+}
+
+test "paragraphs and runs are joined, empty paragraphs are kept" {
+    let d = parse("<w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>world</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Bye</w:t></w:r></w:p>")?
+    assert d.paragraphs.len() == 3
+    assert d.paragraphs[0] == "Hello world"
+    assert d.paragraphs[1] == ""
+    assert d.paragraphs[2] == "Bye"
+    assert !d.has_other_content
+}
+
+test "entities are decoded, and only run tabs and breaks count" {
+    let d = parse("<w:p><w:pPr><w:tabs><w:tab w:val=\"left\"/></w:tabs></w:pPr><w:r><w:t>A &amp; B</w:t><w:tab/><w:t>C</w:t><w:br/><w:t>D</w:t></w:r></w:p>")?
+    assert d.paragraphs[0] == "A & B\tC\nD"
+}
+
+test "tables are flagged as content we do not model" {
+    let d = parse("<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")?
+    assert d.has_other_content
+    assert d.paragraphs[0] == "cell"
+}
+
+test "a truncated document is refused" {
+    let bytes = std.bytes.of_str("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p>")
+    assert (try parse_body(bytes.view_of())) is .Err(.BadXml)
+}
+
+test "bytes that are not a package are refused" {
+    let bytes = std.bytes.of_str("just some text")
+    assert (try read_docx(bytes.view_of())) is .Err(.NotAPackage)
+}
+
+test "a file saved by Word is read" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("testdata/word-sample.docx")?
+        let d = read_docx(data.view_of())?
+        assert d.paragraphs[0] == "RedInk sample document"
+        assert d.paragraphs[1] == "Caf\u{e9} \u{2014} \u{20ac}5 & <tags>"
+        assert d.paragraphs[2] == "Before\tafter the tab"
+        assert d.paragraphs[3] == ""
+        assert d.paragraphs[4] == "cell one"
+        assert d.has_other_content
+    }
+}

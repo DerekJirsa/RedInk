@@ -1,0 +1,53 @@
+namespace redink
+
+test "unsaved work comes back, and saving removes the copy" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        s.recovery = "slot-0"
+        apply(mut s, 0, Act.Type { text: "not yet saved" })
+        sync_recovery(mut s)
+        assert std.sys.Fs.exists("slot-0.docx")?
+
+        let next = blank()
+        next.recovery = "slot-0"
+        restore(mut next)
+        assert next.ed.paragraphs[0] == "not yet saved"
+        assert next.modified()
+        save_to(mut next, "letter.docx")
+        sync_recovery(mut next)
+        assert !std.sys.Fs.exists("slot-0.docx")?
+    }
+}
+
+test "recovered work from an opened file saves over that file without losing it" {
+    provide { std.sys.MemFs } {
+        let first = blank()
+        apply(mut first, 0, Act.Type { text: "version one" })
+        save_to(mut first, "letter.docx")
+        first.recovery = "slot-0"
+        apply(mut first, 0, Act.Type { text: " and two" })
+        sync_recovery(mut first)
+
+        let next = blank()
+        next.recovery = "slot-0"
+        restore(mut next)
+        assert next.path == "letter.docx" && next.modified()
+        save_to(mut next, next.path.clone())
+        assert !next.modified()
+        let saved = read_docx(std.sys.Fs.read("letter.docx")?.view_of())?
+        assert saved.paragraphs[0] == "version one and two"
+    }
+}
+
+test "closing with Don't save leaves no copy behind" {
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        let s = blank()
+        s.recovery = "slot-0"
+        apply(mut s, 0, Act.Type { text: "throw me away" })
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, Msg.CloseAsked, mut cmds)
+        assert std.sys.Fs.exists("slot-0.docx")?
+        update(mut s, Msg.Answer { choice: .Discard, page: ui.Id.none() }, mut cmds)
+        assert !std.sys.Fs.exists("slot-0.docx")?
+    }
+}

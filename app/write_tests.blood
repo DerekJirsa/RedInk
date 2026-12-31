@@ -1,0 +1,96 @@
+namespace redink
+
+priv const OPEN: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+priv const CLOSE: str = "<w:sectPr/></w:body></w:document>"
+priv const TITLE: str = "<w:p w:rsidR=\"1\"><w:pPr><w:jc w:val=\"center\"/><w:rPr><w:i/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Title</w:t></w:r></w:p>"
+priv const PLAIN: str = "<w:p><w:r><w:t>Second</w:t></w:r></w:p>"
+priv const LINK: str = "<w:p><w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>"
+
+/// `new` formatted like the old paragraph with the same text, or else like the one in its place.
+priv fn restyle(old: Document, new: Vec<str>) -> Rich {
+    let text = Rich.plain(new)
+    text.formats = old.formats.clone()
+    for i in 0..new.len() {
+        let from = if i < old.paragraphs.len() { i } else { old.paragraphs.len() - 1 }
+        for j in 0..old.paragraphs.len() {
+            if old.paragraphs[j] == new[i] { from = j }
+        }
+        if old.paragraphs[from] == new[i] {
+            text.styles[i] = old.styles[from].clone()
+            continue
+        }
+        for k in 0..new[i].len() { text.styles[i][k] = old.styles[from][0] }
+        text.styles[i][new[i].len()] = old.styles[from][old.paragraphs[from].len()]
+    }
+    text
+}
+
+priv fn rewrite(inner: str, new: Vec<str>) -> str fails { DocxError } {
+    let data = std.bytes.of_str("${OPEN}${inner}${CLOSE}")
+    let old = parse_body(data.view_of())?
+    let out = rewrite_body(data.view_of(), restyle(old, new))?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(out.view_of())
+    bytes.to_str() catch { _ => fail DocxError.BadXml }
+}
+
+test "no change means identical XML" {
+    let inner = "${TITLE}${PLAIN}${LINK}"
+    assert rewrite(inner, ["Title", "Second", "link"])? == "${OPEN}${inner}${CLOSE}"
+}
+
+test "an edited paragraph keeps its formatting and its neighbours" {
+    let out = rewrite("${TITLE}${PLAIN}${LINK}", ["New <title>", "Second", "link"])?
+    assert out == "${OPEN}<w:p><w:pPr><w:jc w:val=\"center\"/><w:rPr><w:i/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">New &lt;title&gt;</w:t></w:r></w:p>${PLAIN}${LINK}${CLOSE}"
+}
+
+test "paragraphs can be added and removed" {
+    let added = rewrite("${PLAIN}${LINK}", ["Second", "a\tb\nc", "link"])?
+    assert added == "${OPEN}${PLAIN}<w:p><w:r><w:t xml:space=\"preserve\">a</w:t><w:tab/><w:t xml:space=\"preserve\">b</w:t><w:br/><w:t xml:space=\"preserve\">c</w:t></w:r></w:p>${LINK}${CLOSE}"
+    assert rewrite("${TITLE}${PLAIN}${LINK}", ["Title", "link"])? == "${OPEN}${TITLE}${LINK}${CLOSE}"
+}
+
+test "changes that would lose content are refused" {
+    assert (try rewrite("${PLAIN}${LINK}", ["Second", "changed"])) is .Err(.Unsupported)
+    assert (try rewrite("${PLAIN}${LINK}", ["Second"])) is .Err(.Unsupported)
+    let comment = "<w:p><w:commentRangeStart w:id=\"0\"/><w:r><w:t>noted</w:t></w:r></w:p>"
+    assert (try rewrite(comment, ["edited"])) is .Err(.Unsupported)
+    let page_break = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"
+    assert (try rewrite(page_break, ["x"])) is .Err(.Unsupported)
+    let section = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>end</w:t></w:r></w:p>"
+    assert (try rewrite(section, ["edited"])) is .Err(.Unsupported)
+    let cell = "<w:tbl><w:tr><w:tc>${PLAIN}</w:tc></w:tr></w:tbl>"
+    assert (try rewrite(cell, ["Second", "more"])) is .Err(.Unsupported)
+}
+
+test "a new document can be read back" {
+    let text: Vec<str> = ["Caf\u{e9} & <x>", "", "a\tb"]
+    let data = new_docx(Rich.plain(text))?
+    let d = read_docx(data.view_of())?
+    assert d.paragraphs == text
+    assert !d.has_other_content
+}
+
+test "saving a Word file keeps every other part byte for byte" {
+    provide { std.sys.Host } {
+        let original = std.sys.Fs.read("testdata/word-sample.docx")?
+        let before = read_docx(original.view_of())?
+        let text = before.paragraphs.clone()
+        text[0] = "Edited by RedInk"
+        let saved = save_docx(original.view_of(), restyle(before, text))?
+        let after = read_docx(saved.view_of())?
+        assert after.paragraphs == text
+
+        let a = zip.Archive.from_bytes(original.view_of())?
+        let b = zip.Archive.from_bytes(saved.view_of())?
+        let parts = zip.Archive.entries(a).len()
+        assert zip.Archive.entries(b).len() == parts
+        for i in 0..parts {
+            let entry = zip.Archive.entries(a)[i].path.clone()
+            if entry == "word/document.xml" { continue }
+            let left = zip.Archive.bytes(a, entry, zip.Options.default())?
+            let right = zip.Archive.bytes(b, entry, zip.Options.default())?
+            assert std.bytes.eq(left.view_of(), right.view_of())
+        }
+    }
+}

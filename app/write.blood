@@ -1,0 +1,172 @@
+namespace redink
+
+// Module 2: write paragraphs back to .docx.
+// Rule: copy what did not change byte for byte; rewrite only paragraphs we fully understand.
+
+/// Writes `<w:r>` content for `text`: '\t' becomes a tab, '\n' a line break.
+priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str) {
+    let lines = text.replace("\r", "").split("\n")
+    for i in 0..lines.len() {
+        if i > 0 { out.push_str("<${prefix}:br/>") }
+        let cells = lines[i].split("\t")
+        for j in 0..cells.len() {
+            if j > 0 { out.push_str("<${prefix}:tab/>") }
+            if !cells[j].is_empty() {
+                out.push_str("<${prefix}:t xml:space=\"preserve\">")
+                xml.escape_text(mut out, cells[j])
+                out.push_str("</${prefix}:t>")
+            }
+        }
+    }
+}
+
+/// Writes paragraph `k` of `new`, taking its paragraph settings from `like` when that is safe.
+priv fn push_paragraph(mut out: std.bytes.Bytes, data: [u8], prefix: str, like: Para, new: Rich, styled: Vec<str>, k: u64) {
+    let text = new.paragraphs[k]
+    let row = new.styles[k].clone()
+    let mark = styled[row[text.len()].to_u64()].clone()
+    out.push_str("<${prefix}:p>")
+
+    // Paragraph settings, with the end mark's formatting put in their place for it.
+    let has_ppr = like.simple && like.ppr_end > like.ppr_start
+    let closing = like.ppr_end
+    if has_ppr {
+        while closing > like.ppr_start && data[closing - 1] != '<' { closing -= 1 }
+        if closing > like.ppr_start { closing -= 1 }
+    }
+    if has_ppr && like.mark_end > like.mark_start {
+        out.push_bytes(data[like.ppr_start..like.mark_start])
+        out.push_str(mark)
+        out.push_bytes(data[like.mark_end..like.ppr_end])
+    } else if mark.is_empty() {
+        if has_ppr { out.push_bytes(data[like.ppr_start..like.ppr_end]) }
+    } else if has_ppr && closing > like.ppr_start {
+        out.push_bytes(data[like.ppr_start..closing])
+        out.push_str(mark)
+        out.push_bytes(data[closing..like.ppr_end])
+    } else {
+        out.push_str("<${prefix}:pPr>${mark}</${prefix}:pPr>")
+    }
+
+    // One run for each stretch that looks the same.
+    let from: u64 = 0
+    while from < text.len() {
+        let look = styled[row[from].to_u64()].clone()
+        let to = from + 1
+        while to < text.len() && styled[row[to].to_u64()] == look { to += 1 }
+        out.push_str("<${prefix}:r>")
+        out.push_str(look)
+        push_run_text(mut out, prefix, text[from..to].clone())
+        out.push_str("</${prefix}:r>")
+        from = to
+    }
+    out.push_str("</${prefix}:p>")
+}
+
+priv fn only_space(data: [u8]) -> bool {
+    for i in 0..data.len() {
+        if !(data[i] == ' ' || data[i] == '\n' || data[i] == '\r' || data[i] == '\t') { return false }
+    }
+    true
+}
+
+/// Returns the document XML with its paragraphs changed to `new`.
+pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
+    let scan = scan_body(data)?
+    let n = scan.paras.len()
+    let m = new.paragraphs.len()
+    if n == 0 || m == 0 { fail DocxError.Unsupported }
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let done: u64 = 0
+    let old_rich = scan.doc.rich()
+    let was = looks(old_rich.formats, scan.prefix)
+    let styled = looks(new.formats, scan.prefix)
+
+    if n == m {
+        // Same number of paragraphs: replace each changed one where it is.
+        for i in 0..n {
+            if same_paragraph(old_rich, was, i, new, styled, i) { continue }
+            let old = scan.paras[i]
+            if !old.simple { fail DocxError.Unsupported }
+            out.push_bytes(data[done..old.start])
+            push_paragraph(mut out, data, scan.prefix, old, new, styled, i)
+            done = old.end
+        }
+    } else {
+        // Paragraphs were added or removed: keep the equal start and end, replace the middle.
+        let head: u64 = 0
+        while head < n && head < m && same_paragraph(old_rich, was, head, new, styled, head) { head += 1 }
+        let tail: u64 = 0
+        while head + tail < n && head + tail < m && same_paragraph(old_rich, was, n - 1 - tail, new, styled, m - 1 - tail) {
+            tail += 1
+        }
+        let old_end = n - tail
+        let new_end = m - tail
+
+        if head == old_end {
+            // Pure insertion, next to a paragraph that sits directly in the body.
+            let anchor = scan.paras[if head > 0 { head - 1 } else { 0 }]
+            if !anchor.in_body { fail DocxError.Unsupported }
+            let at = if head > 0 { anchor.end } else { anchor.start }
+            out.push_bytes(data[done..at])
+            for k in head..new_end { push_paragraph(mut out, data, scan.prefix, anchor, new, styled, k) }
+            done = at
+        } else {
+            // The replaced paragraphs must be plain, adjacent siblings.
+            for i in head..old_end {
+                let old = scan.paras[i]
+                if !old.simple || !old.in_body { fail DocxError.Unsupported }
+                if i > head && !only_space(data[scan.paras[i - 1].end..old.start]) { fail DocxError.Unsupported }
+            }
+            out.push_bytes(data[done..scan.paras[head].start])
+            for k in head..new_end {
+                let like = scan.paras[if k < old_end { k } else { old_end - 1 }]
+                push_paragraph(mut out, data, scan.prefix, like, new, styled, k)
+            }
+            done = scan.paras[old_end - 1].end
+        }
+    }
+    out.push_bytes(data[done..data.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Returns a copy of the .docx `original` holding `text`. Other parts are untouched.
+pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
+    let archive = zip.Archive.from_bytes(original) catch { _ => fail DocxError.NotAPackage }
+    let path = main_part(archive)?
+    let body = part(archive, path)?
+    let next = rewrite_body(body.view_of(), text)?
+    if !std.bytes.eq(next.view_of(), body.view_of()) {
+        zip.Archive.put(mut archive, path, next.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
+    }
+    zip.Archive.to_bytes(archive)
+}
+
+/// Builds a minimal .docx (three parts) from scratch. Only bold, italic and underline
+/// are carried over: other properties may depend on parts the new file does not have.
+pub fn new_docx(text: Rich) -> Vec<u8> fails { DocxError } {
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+
+    let body = std.bytes.Bytes.new()
+    body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
+    let none: [u8] = []
+    let styled: Vec<str> = []
+    for i in 0..text.formats.len() {
+        styled.push(run_props(Format { flags: text.formats[i].flags }, "w"))
+    }
+    for i in 0..text.paragraphs.len() {
+        push_paragraph(mut body, none, "w", Para {}, text, styled, i)
+    }
+    if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
+    body.push_str("</w:body></w:document>")
+
+    let archive = zip.Archive.new()
+    let type_bytes = std.bytes.of_str(types)
+    let rel_bytes = std.bytes.of_str(rels)
+    let body_bytes = std.bytes.Bytes.into_vec(move body)
+    zip.Archive.put(mut archive, "[Content_Types].xml", type_bytes.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
+    zip.Archive.put(mut archive, "_rels/.rels", rel_bytes.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
+    zip.Archive.put(mut archive, "word/document.xml", body_bytes.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
+    zip.Archive.to_bytes(archive)
+}

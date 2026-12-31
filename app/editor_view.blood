@@ -1,0 +1,426 @@
+namespace redink
+
+// Draws the page and turns mouse and keyboard input into editing actions.
+// Sizes are Word's at 100% zoom: US Letter at 96 dots per inch, 1 inch side margins, 11pt text.
+
+pub const VIEW_PAGE_W: f32 = 816.0
+pub const VIEW_MARGIN_X: f32 = 96.0
+pub const VIEW_MARGIN_Y: f32 = 48.0
+pub const VIEW_TEXT_W: f32 = 624.0
+pub const VIEW_LINE_H: f32 = 20.0
+pub const VIEW_TEXT_PT: f32 = 14.667
+/// Window height taken by the buttons, the status line and the page margins.
+pub const VIEW_CHROME_H: f32 = 190.0
+
+/// The first of the four font slots: regular, bold, italic, bold italic.
+pub const VIEW_FACE: u8 = 16
+
+/// Something the user did on the page.
+pub enum Act {
+    Type { text: str },
+    Enter,
+    LineBreak,
+    Erase { forward: bool, word: bool },
+    Arrow { forward: bool, word: bool, extend: bool },
+    /// Up, Down, Page Up, Page Down: `goal` is the x the caret tries to keep.
+    Vertical { at: Pos, extend: bool, goal: f32 },
+    Jump { at: Pos, extend: bool },
+    Press { at: Pos, extend: bool },
+    Drag { at: Pos },
+    Release,
+    SelectWord { at: Pos },
+    SelectPara { para: u64 },
+    SelectAll,
+    Undo,
+    Redo,
+    Scroll { to: u64 },
+    /// The second half of Cut: the text is already on the clipboard.
+    Cut,
+    Paste { text: str },
+    /// Switch bold, italic or underline.
+    Toggle { bit: u8 },
+}
+
+@derive(Copy)
+pub enum ClipKind { Cut, Copy, Paste }
+
+/// What to do about unsaved changes.
+@derive(Copy)
+pub enum Choice { Save, Discard, Cancel }
+
+pub enum Msg {
+    /// `top` is the first line on screen when the action happened.
+    Edit { top: u64, act: Act },
+    New { page: ui.Id },
+    Open { page: ui.Id },
+    Save { page: ui.Id },
+    SaveAs { page: ui.Id },
+    Export { page: ui.Id },
+    /// The B, I and U buttons.
+    Toggle { bit: u8, page: ui.Id },
+    /// Needs the system clipboard, so the window loop handles it.
+    Clip { what: ClipKind, top: u64, page: Option<ui.Id> },
+    /// The answer to "save changes?".
+    Answer { choice: Choice, page: ui.Id },
+    /// The window's close button.
+    CloseAsked,
+    /// Time to update the recovery copy.
+    Tick,
+}
+
+/// What the input handler needs to know about the frame it was drawn in.
+struct Frame {
+    flags: Vec<Vec<u8>>,
+    lines: Vec<Line>,
+    widths: Widths,
+    /// For each line on screen: its true width divided by its width from the table.
+    scales: Vec<f32>,
+    top: u64,
+    visible: u64,
+    caret_line: u64,
+    caret_x: f32,
+}
+
+priv fn text_font(flags: u8) -> ui.Font { ui.Font.sized(VIEW_TEXT_PT, VIEW_FACE + (flags & 3u8)) }
+
+/// The drawn width of `text`, including trailing spaces.
+priv fn exact_width(mut v: ui.View<Msg>, text: str, flags: u8) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let marked = "${shown(text)}|"
+    v.measure_text(marked, text_font(flags)) - v.measure_text("|", text_font(flags))
+}
+
+/// Where the stretch of equal formatting that starts at `from` ends, at most `hi`.
+priv fn stretch_end(flags: Vec<Vec<u8>>, p: u64, from: u64, hi: u64) -> u64 {
+    let look = flags_at(flags, p, from)
+    let to = from + 1
+    while to < hi && flags_at(flags, p, to) == look { to += 1 }
+    to
+}
+
+/// The drawn width of bytes `lo..hi` of paragraph `p`.
+priv fn exact_span(mut v: ui.View<Msg>, paragraphs: Vec<str>, flags: Vec<Vec<u8>>, p: u64, lo: u64, hi: u64) -> f32 {
+    let total: f32 = 0.0
+    let from = lo
+    while from < hi {
+        let to = stretch_end(flags, p, from, hi)
+        total += exact_width(mut v, paragraphs[p][from..to].clone(), flags_at(flags, p, from))
+        from = to
+    }
+    total
+}
+
+/// Bold, italic and underline of every byte.
+priv fn shown_flags(ed: Editor) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for p in 0..ed.styles.len() {
+        let row: Vec<u8> = []
+        for k in 0..ed.styles[p].len() { row.push(ed.formats[ed.styles[p][k].to_u64()].flags) }
+        out.push(move row)
+    }
+    out
+}
+
+priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, flags: Vec<Vec<u8>>) -> Widths {
+    let advance = std.Map.new<u32, f32>()
+    for face in 0u8..4u8 {
+        advance.insert(width_key(32u32, face), exact_width(mut v, " ", face))
+    }
+    for p in 0..paragraphs.len() {
+        let off: u64 = 0
+        for c in paragraphs[p].chars() {
+            let code: u32 = c
+            let one = std.text.from_scalar(code)
+            let face = flags_at(flags, p, off) & 3u8
+            off += one.len()
+            if code < 32u32 || advance.contains(width_key(code, face)) { continue }
+            advance.insert(width_key(code, face), exact_width(mut v, one, face))
+        }
+    }
+    Widths { advance: move advance, other: exact_width(mut v, "n", 0u8) }
+}
+
+/// The first line to show, so that a caret that just moved is on screen.
+pub fn first_line(top: u64, follow: bool, caret: u64, visible: u64, count: u64) -> u64 {
+    let most = if count > visible { count - visible } else { 0 }
+    if !follow { return if top < most { top } else { most } }
+    if caret < top { return caret }
+    if caret >= top + visible { return caret - visible + 1 }
+    top
+}
+
+/// The position under a point given relative to the page.
+priv fn hit(paragraphs: Vec<str>, f: Frame, x: f32, y: f32) -> Pos {
+    let row: u64 = 0
+    let edge = VIEW_MARGIN_Y + VIEW_LINE_H
+    while y >= edge && row < f.visible {
+        row += 1
+        edge += VIEW_LINE_H
+    }
+    let i = f.top + row
+    // Dragging above the page selects upwards.
+    if y < VIEW_MARGIN_Y && i > 0 { i -= 1 }
+    if i >= f.lines.len() { i = f.lines.len() - 1 }
+    let scale = if i >= f.top && i - f.top < f.scales.len() { f.scales[i - f.top] } else { 1.0 }
+    pos_at(paragraphs, f.flags, f.lines, i, x - VIEW_MARGIN_X, scale, f.widths)
+}
+
+priv fn vertical(paragraphs: Vec<str>, f: Frame, goal: Option<f32>, down: bool, by: u64, extend: bool) -> Act {
+    let last = f.lines.len() - 1
+    let i = if down {
+        if f.caret_line + by > last { last } else { f.caret_line + by }
+    } else {
+        if f.caret_line < by { 0 } else { f.caret_line - by }
+    }
+    let x = goal ?? f.caret_x
+    Act.Vertical { at: pos_at(paragraphs, f.flags, f.lines, i, x, 1.0, f.widths), extend: extend, goal: x }
+}
+
+priv fn line_start_pos(f: Frame) -> Pos {
+    let line = f.lines[f.caret_line]
+    Pos { para: line.para, off: line.start }
+}
+
+priv fn line_end_pos(paragraphs: Vec<str>, f: Frame) -> Pos {
+    Pos { para: f.lines[f.caret_line].para, off: line_end(paragraphs, f.lines, f.caret_line) }
+}
+
+/// The action for a named key or a shortcut; `.None` leaves the key to the window.
+priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<Act> {
+    let word = mods.cmd || mods.ctrl
+    let shift = mods.shift
+    match key {
+        .Enter => .Some(if shift { Act.LineBreak } else { Act.Enter }),
+        .Tab => if word { .None } else { .Some(Act.Type { text: "\t" }) },
+        .Space => if word { .None } else { .Some(Act.Type { text: " " }) },
+        .Backspace => .Some(Act.Erase { forward: false, word: word }),
+        .Delete => .Some(Act.Erase { forward: true, word: word }),
+        .Left => .Some(Act.Arrow { forward: false, word: word, extend: shift }),
+        .Right => .Some(Act.Arrow { forward: true, word: word, extend: shift }),
+        .Up => .Some(vertical(s.ed.paragraphs, f, s.goal, false, 1, shift)),
+        .Down => .Some(vertical(s.ed.paragraphs, f, s.goal, true, 1, shift)),
+        .PageUp => .Some(vertical(s.ed.paragraphs, f, s.goal, false, f.visible, shift)),
+        .PageDown => .Some(vertical(s.ed.paragraphs, f, s.goal, true, f.visible, shift)),
+        .Home => .Some(Act.Jump {
+            at: if word { Pos { para: 0, off: 0 } } else { line_start_pos(f) },
+            extend: shift,
+        }),
+        .End => {
+            let last = s.ed.paragraphs.len() - 1
+            let at = if word {
+                Pos { para: last, off: s.ed.paragraphs[last].len() }
+            } else {
+                line_end_pos(s.ed.paragraphs, f)
+            }
+            .Some(Act.Jump { at: at, extend: shift })
+        }
+        .Char { ch } => {
+            if !word || mods.opt { return .None }
+            if ch == 'a' || ch == 'A' { return .Some(Act.SelectAll) }
+            if ch == 'z' || ch == 'Z' { return .Some(if shift { Act.Redo } else { Act.Undo }) }
+            if ch == 'y' || ch == 'Y' { return .Some(Act.Redo) }
+            if ch == 'b' || ch == 'B' { return .Some(Act.Toggle { bit: BOLD }) }
+            if ch == 'i' || ch == 'I' { return .Some(Act.Toggle { bit: ITALIC }) }
+            if ch == 'u' || ch == 'U' { return .Some(Act.Toggle { bit: UNDERLINE }) }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// The clipboard shortcuts, including the older Insert and Delete ones.
+fn clip_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ClipKind> {
+    let word = mods.cmd || mods.ctrl
+    if mods.opt { return .None }
+    match key {
+        .Char { ch } => {
+            if !word { return .None }
+            if ch == 'c' || ch == 'C' { return .Some(ClipKind.Copy) }
+            if ch == 'x' || ch == 'X' { return .Some(ClipKind.Cut) }
+            if ch == 'v' || ch == 'V' { return .Some(ClipKind.Paste) }
+            .None
+        }
+        .Insert => {
+            if word { return .Some(ClipKind.Copy) }
+            if mods.shift { return .Some(ClipKind.Paste) }
+            .None
+        }
+        .Delete => if mods.shift { .Some(ClipKind.Cut) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn scroll_target(f: Frame, dy: f32, precise: bool) -> u64 {
+    let size = if dy < 0.0 { 0.0 - dy } else { dy }
+    let steps: u64 = 1
+    if precise {
+        let covered = VIEW_LINE_H * 2.0
+        while size >= covered && steps < f.visible {
+            steps += 1
+            covered += VIEW_LINE_H
+        }
+    } else {
+        steps = 3
+    }
+    let most = if f.lines.len() > f.visible { f.lines.len() - f.visible } else { 0 }
+    if dy < 0.0 {
+        if f.top < steps { 0 } else { f.top - steps }
+    } else {
+        if f.top + steps > most { most } else { f.top + steps }
+    }
+}
+
+priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let top = f.top
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return .Pass }
+            let at = hit(s.ed.paragraphs, f, e.x, e.y)
+            let act = if clicks == 2u32 {
+                Act.SelectWord { at: at }
+            } else if clicks > 2u32 {
+                Act.SelectPara { para: at.para }
+            } else {
+                Act.Press { at: at, extend: e.mods.shift }
+            }
+            .Send(Msg.Edit { top: top, act: move act })
+        }
+        .Move => {
+            if !s.dragging { return .Pass }
+            let at = hit(s.ed.paragraphs, f, e.x, e.y)
+            if at.para == s.ed.caret.para && at.off == s.ed.caret.off { return .Take }
+            .Send(Msg.Edit { top: top, act: Act.Drag { at: at } })
+        }
+        .Up | .Cancel => .Send(Msg.Edit { top: top, act: Act.Release }),
+        .Wheel { dx, dy, precise } => {
+            if dy == 0.0 { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Scroll { to: scroll_target(f, dy, precise) } })
+        }
+        .Text { text } => {
+            if text.is_empty() || text.starts_with("\r") || text.starts_with("\n") { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Type { text: text.clone() } })
+        }
+        .Key { key, repeat } => {
+            if clip_key(key, e.mods) is .Some(what) {
+                return .Send(Msg.Clip { what: what, top: top, page: .None })
+            }
+            match key_action(s, f, key, e.mods) {
+                .Some(act) => .Send(Msg.Edit { top: top, act: move act }),
+                .None => .Pass,
+            }
+        }
+        _ => .Pass,
+    }
+}
+
+/// One line: the selection behind, the text, and the caret in front.
+priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64) {
+    let line = f.lines[i]
+    let text = s.ed.paragraphs[line.para]
+    let (from, to) = s.ed.ordered()
+    let black_ink = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+    let tall = ui.Sizing.Fixed { pt: VIEW_LINE_H }
+
+    v.stack("s", ui.Box { h: tall }) { mut v =>
+        if s.ed.has_selection() && line.para >= from.para && line.para <= to.para {
+            let lo = if line.para == from.para && from.off > line.start { from.off } else { line.start }
+            let hi = if line.para == to.para && to.off < line.end { to.off } else { line.end }
+            // A selected paragraph break shows as a small block after the last line.
+            let breaks = line.para < to.para && line.end == text.len()
+            if lo < hi || (breaks && lo <= hi) {
+                let x0 = exact_span(mut v, s.ed.paragraphs, f.flags, line.para, line.start, lo)
+                let x1 = exact_span(mut v, s.ed.paragraphs, f.flags, line.para, line.start, hi) + (if breaks { 5.0 } else { 0.0 })
+                let blue = v.style(ui.Style { bg: .Some(ui.Color.srgb(180u8, 213u8, 254u8, 1.0)) })
+                v.row("sel", ui.Box { h: tall }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 }, h: tall })
+                    v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: x1 - x0 }, h: tall, style: blue })
+                }
+            }
+        }
+        // Each stretch of equal formatting is its own piece of text, placed after the ones before.
+        let from = line.start
+        let x: f32 = 0.0
+        let n: u64 = 0
+        while from < line.end {
+            let to = stretch_end(f.flags, line.para, from, line.end)
+            let look = flags_at(f.flags, line.para, from)
+            let wide = exact_width(mut v, text[from..to].clone(), look)
+            let ink = v.style(ui.Style { color: .Some(black_ink), font: text_font(look) })
+            v.row_ix(n * 2, ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: tall })
+                v.text_box("t", shown(text[from..to].clone()), ui.Sizing.Fixed { pt: VIEW_TEXT_W + 80.0 }, tall, ink)
+            }
+            if (look & UNDERLINE) != 0u8 {
+                let rule = v.style(ui.Style { bg: .Some(black_ink) })
+                v.col_ix(n * 2 + 1, ui.Box { h: tall }) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: VIEW_LINE_H - 3.0 } })
+                    v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                        v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: 1.0 }, style: rule })
+                    }
+                }
+            }
+            x += wide
+            from = to
+            n += 1
+        }
+        if i == f.caret_line {
+            let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+            v.row("caret", ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: f.caret_x }, h: tall })
+                v.rect("bar", ui.Box { w: ui.Sizing.Fixed { pt: 1.5 }, h: tall, style: black })
+            }
+        }
+    }
+}
+
+/// The white page with the text on it.
+pub fn draw_page(s: State, mut v: ui.View<Msg>) {
+    let flags = shown_flags(s.ed)
+    let widths = measure_widths(mut v, s.ed.paragraphs, flags)
+    let lines = wrap(s.ed.paragraphs, flags, VIEW_TEXT_W, widths)
+
+    let room = v.vp().h - VIEW_CHROME_H
+    let visible: u64 = 1
+    let used = VIEW_LINE_H * 2.0
+    while used <= room {
+        visible += 1
+        used += VIEW_LINE_H
+    }
+
+    let caret_line = line_of(lines, s.ed.caret)
+    let top = first_line(s.top, s.follow, caret_line, visible, lines.len())
+    let at = lines[caret_line]
+    let caret_x = exact_span(mut v, s.ed.paragraphs, flags, at.para, at.start, s.ed.caret.off)
+
+    let scales: Vec<f32> = []
+    for row in 0..visible {
+        if top + row >= lines.len() { break }
+        let line = lines[top + row]
+        let table = span_width(s.ed.paragraphs, flags, line.para, line.start, line.end, widths)
+        let drawn = exact_span(mut v, s.ed.paragraphs, flags, line.para, line.start, line.end)
+        scales.push(if table > 0.0 { drawn / table } else { 1.0 })
+    }
+
+    let frame = Frame {
+        flags: move flags,
+        lines: move lines,
+        widths: move widths,
+        scales: move scales,
+        top: top,
+        visible: visible,
+        caret_line: caret_line,
+        caret_x: caret_x,
+    }
+
+    let paper = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
+        pad: ui.Insets { left: VIEW_MARGIN_X, top: VIEW_MARGIN_Y, right: VIEW_MARGIN_X, bottom: VIEW_MARGIN_Y },
+    })
+    v.col("page", ui.Box { w: ui.Sizing.Fixed { pt: VIEW_PAGE_W }, h: .Fill, style: paper }) { mut v =>
+        for row in 0..frame.scales.len() {
+            v.col_ix(row, ui.Box {}) { mut v => draw_line(s, mut v, frame, frame.top + row) }
+        }
+    }
+    v.on_input(|move e| on_page(s, frame, e))
+}

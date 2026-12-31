@@ -1,0 +1,256 @@
+namespace redink
+
+// Module 4: export paragraphs to PDF.
+// US Letter, one-inch margins, 11 pt Helvetica in its four styles (built-in PDF fonts,
+// so nothing is embedded).
+// Lengths are whole thousandths of a point, so glyph widths need no fractions.
+
+priv const PAGE_W: u64 = 612000
+priv const PAGE_H: u64 = 792000
+priv const MARGIN: u64 = 72000
+priv const SIZE: u64 = 11
+priv const LEADING: u64 = 14000
+priv const PARAGRAPH_GAP: u64 = 6000
+priv const TAB: u64 = 36000
+/// Baseline of a page's first line.
+priv const TOP: u64 = 706000
+
+/// Helvetica advance widths for WinAnsi bytes 32..=255, per 1000 units of font size.
+priv const WIDTHS: [u64; 224] = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 0, 556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 552, 400, 549, 333, 333, 333, 576, 537, 333, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 549, 611, 556, 556, 556, 556, 500, 556, 500]
+
+/// Helvetica-Bold advance widths, taken from Arial Bold, which has the same ones.
+priv const BOLD_WIDTHS: [u64; 224] = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 0, 556, 0, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 552, 400, 549, 333, 333, 333, 576, 556, 333, 333, 333, 365, 556, 834, 834, 834, 611, 722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278, 611, 611, 611, 611, 611, 611, 611, 549, 611, 611, 611, 611, 611, 556, 611, 556]
+
+/// The WinAnsi byte for a character, or '?' when the font cannot show it.
+priv fn win_ansi(u: u32) -> u8 {
+    if (u >= 32 && u <= 126) || (u >= 160 && u <= 255) { return u.to_u8() }
+    match u {
+        8364 => 128, 8218 => 130, 402 => 131, 8222 => 132, 8230 => 133, 8224 => 134, 8225 => 135,
+        710 => 136, 8240 => 137, 352 => 138, 8249 => 139, 338 => 140, 381 => 142, 8216 => 145,
+        8217 => 146, 8220 => 147, 8221 => 148, 8226 => 149, 8211 => 150, 8212 => 151, 732 => 152,
+        8482 => 153, 353 => 154, 8250 => 155, 339 => 156, 382 => 158, 376 => 159,
+        _ => '?',
+    }
+}
+
+priv fn width(code: u8, flags: u8) -> u64 {
+    let at = code.to_u64() - 32
+    (if (flags & BOLD) != 0u8 { BOLD_WIDTHS[at] } else { WIDTHS[at] }) * SIZE
+}
+
+/// A finished PDF, and how many characters had to be shown as '?'.
+pub struct Exported {
+    pub data: Vec<u8>,
+    pub pages: u64,
+    pub replaced: u64,
+}
+
+/// The page being filled, and the pages already full.
+priv struct Layout {
+    pages: Vec<Vec<u8>> = [],
+    page: std.bytes.Bytes,
+    /// Baseline of the current line, measured from the bottom of the page.
+    y: u64 = TOP,
+    x: u64 = MARGIN,
+    replaced: u64 = 0,
+}
+
+priv fn push_length(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u64(v / 1000)
+    out.push_byte('.')
+    let part = v % 1000
+    out.push_byte('0' + (part / 100).to_u8())
+    out.push_byte('0' + (part / 10 % 10).to_u8())
+    out.push_byte('0' + (part % 10).to_u8())
+}
+
+/// A line under `wide` thousandths of the current line.
+priv fn underline(mut l: Layout, at: u64, wide: u64) {
+    push_length(mut l.page, at)
+    l.page.push_byte(' ')
+    push_length(mut l.page, l.y - 1600)
+    l.page.push_byte(' ')
+    push_length(mut l.page, wide)
+    l.page.push_str(" 0.6 re f\n")
+}
+
+/// Writes `text` (WinAnsi bytes) in one style at `at` on the current line.
+priv fn place(mut l: Layout, at: u64, text: [u8], flags: u8) {
+    if text.is_empty() { return }
+    // /F1 to /F4: regular, bold, italic, bold italic.
+    l.page.push_str("BT /F")
+    l.page.push_u64((flags & 3u8).to_u64() + 1)
+    l.page.push_byte(' ')
+    l.page.push_u64(SIZE)
+    l.page.push_str(" Tf ")
+    push_length(mut l.page, at)
+    l.page.push_byte(' ')
+    push_length(mut l.page, l.y)
+    l.page.push_str(" Td (")
+    let wide: u64 = 0
+    for i in 0..text.len() {
+        if text[i] == '(' || text[i] == ')' || text[i] == '\\' { l.page.push_byte('\\') }
+        l.page.push_byte(text[i])
+        wide += width(text[i], flags)
+    }
+    l.page.push_str(") Tj ET\n")
+    if (flags & UNDERLINE) != 0u8 { underline(mut l, at, wide) }
+}
+
+priv fn finish_page(mut l: Layout) {
+    l.pages.push(l.page.view_of().to_vec())
+    l.page.clear()
+    l.y = TOP
+}
+
+priv fn new_line(mut l: Layout) {
+    l.x = MARGIN
+    if l.y < MARGIN + LEADING {
+        finish_page(mut l)
+    } else {
+        l.y -= LEADING
+    }
+}
+
+/// Adds one word, moving it to the next line when it does not fit.
+/// A word wider than a whole line is split between characters.
+priv fn add_word(mut l: Layout, word: [u8], looks: [u8]) {
+    let total: u64 = 0
+    for i in 0..word.len() { total += width(word[i], looks[i]) }
+    if l.x > MARGIN && l.x + total > PAGE_W - MARGIN { new_line(mut l) }
+
+    let from: u64 = 0
+    let at = l.x
+    for i in 0..word.len() {
+        let w = width(word[i], looks[i])
+        let wraps = l.x > MARGIN && l.x + w > PAGE_W - MARGIN
+        if wraps || (i > from && looks[i] != looks[from]) {
+            place(mut l, at, word[from..i], looks[from])
+            if wraps { new_line(mut l) }
+            from = i
+            at = l.x
+        }
+        l.x += w
+    }
+    if from < word.len() { place(mut l, at, word[from..word.len()], looks[from]) }
+}
+
+/// Lays out paragraph `p`, starting on the current line.
+priv fn add_paragraph(mut l: Layout, text: Rich, p: u64) {
+    let word = std.bytes.Bytes.new()
+    let looks = std.bytes.Bytes.new()
+    let off: u64 = 0
+    for c in text.paragraphs[p].chars() {
+        let u: u32 = c
+        let flags = text.formats[text.styles[p][off].to_u64()].flags
+        let one = std.text.from_scalar(u)
+        off += one.len()
+        if u == ' ' || u == '\t' || u == '\n' {
+            add_word(mut l, word.view_of(), looks.view_of())
+            word.clear()
+            looks.clear()
+            if u == '\n' {
+                new_line(mut l)
+                continue
+            }
+            let before = l.x
+            if u == '\t' {
+                // Tab stops every half inch, like Word's default.
+                l.x = MARGIN + ((l.x - MARGIN) / TAB + 1) * TAB
+            } else {
+                l.x += width(' ', flags)
+            }
+            if (flags & UNDERLINE) != 0u8 && l.x <= PAGE_W - MARGIN { underline(mut l, before, l.x - before) }
+        } else if u >= 32 {
+            let code = win_ansi(u)
+            if code == '?' && u != '?' { l.replaced += 1 }
+            word.push_byte(code)
+            looks.push_byte(flags)
+        }
+    }
+    add_word(mut l, word.view_of(), looks.view_of())
+}
+
+priv fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
+    offsets.push(out.len())
+    out.push_u64(offsets.len())
+    out.push_str(" 0 obj\n")
+}
+
+/// Assembles the file: objects 1 catalog, 2 page tree, 3-6 fonts, then a page and its content each.
+priv fn write_file(pages: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+
+    begin_object(mut out, mut offsets)
+    out.push_str("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+    begin_object(mut out, mut offsets)
+    out.push_str("<< /Type /Pages /Kids [")
+    for i in 0..pages.len() {
+        out.push_u64(7 + i * 2)
+        out.push_str(" 0 R ")
+    }
+    out.push_str("] /Count ")
+    out.push_u64(pages.len())
+    out.push_str(" >>\nendobj\n")
+
+    for name in ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"] {
+        begin_object(mut out, mut offsets)
+        out.push_str("<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding /WinAnsiEncoding >>\nendobj\n")
+    }
+
+    for i in 0..pages.len() {
+        begin_object(mut out, mut offsets)
+        out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+        out.push_u64(PAGE_W / 1000)
+        out.push_byte(' ')
+        out.push_u64(PAGE_H / 1000)
+        out.push_str("] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ")
+        out.push_u64(8 + i * 2)
+        out.push_str(" 0 R >>\nendobj\n")
+
+        begin_object(mut out, mut offsets)
+        out.push_str("<< /Length ")
+        out.push_u64(pages[i].len())
+        out.push_str(" >>\nstream\n")
+        out.push_bytes(pages[i].view_of())
+        out.push_str("\nendstream\nendobj\n")
+    }
+
+    // The cross-reference table: one 20-byte line per object.
+    let table = out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(offsets.len() + 1)
+    out.push_str("\n0000000000 65535 f \n")
+    for i in 0..offsets.len() {
+        let digits = std.bytes.Bytes.new()
+        digits.push_u64(offsets[i])
+        for _ in digits.len()..10 { out.push_byte('0') }
+        out.push_bytes(digits.view_of())
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(offsets.len() + 1)
+    out.push_str(" /Root 1 0 R >>\nstartxref\n")
+    out.push_u64(table)
+    out.push_str("\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Lays the text out on pages and returns the PDF.
+pub fn export_pdf(text: Rich) -> Exported {
+    let l = Layout { page: std.bytes.Bytes.new() }
+    for i in 0..text.paragraphs.len() {
+        if i > 0 {
+            new_line(mut l)
+            // No gap at the top of a fresh page.
+            if l.y < TOP && l.y >= MARGIN + PARAGRAPH_GAP { l.y -= PARAGRAPH_GAP }
+        }
+        add_paragraph(mut l, text, i)
+    }
+    finish_page(mut l)
+    let pages = l.pages.len()
+    Exported { data: write_file(l.pages), pages, replaced: l.replaced }
+}

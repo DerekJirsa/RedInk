@@ -1,0 +1,490 @@
+namespace redink
+
+// The window and its commands. Reading is in docx.blood, writing in write.blood,
+// editing rules in editor.blood, line breaking in layout.blood, the page in editor_view.blood.
+
+/// The command waiting for an answer about unsaved changes.
+@derive(Copy)
+pub enum Pending { Nothing, New, Open, Close }
+
+pub struct State {
+    pub status: str = "New document. Click the page and type.",
+    pub ed: Editor = Editor {},
+    /// The document as it is on disk.
+    pub saved: Rich,
+    /// The bytes of the .docx behind this document, empty for a new one.
+    pub original: Vec<u8> = [],
+    /// The file, empty when there is none yet.
+    pub path: str = "",
+    /// True when the file holds content a PDF export would leave out.
+    pub partial: bool = false,
+    /// The first line on screen, and whether it should follow the caret.
+    pub top: u64 = 0,
+    pub follow: bool = true,
+    /// The x that Up and Down try to keep.
+    pub goal: Option<f32> = .None,
+    pub dragging: bool = false,
+    pub pending: Pending = Pending.Nothing,
+    /// Where this window keeps its recovery copy (no ending), empty to keep none.
+    pub recovery: str = "",
+    /// What the recovery copy holds, without paragraphs when there is no copy.
+    pub kept: Rich,
+}
+
+pub fn blank() -> State {
+    let paragraphs: Vec<str> = [""]
+    let none: Vec<str> = []
+    State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none) }
+}
+
+pub fn State.modified(s: State) -> bool { !same_rich(s.ed.rich(), s.saved) }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0) })
+    // Buttons hand the keyboard back to the page.
+    let page = v.scope_id().child("root").child("center").child("page")
+
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.New { page: page })
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, Msg.Open { page: page })
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, Msg.Save { page: page })
+
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        v.row("bar", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("new", "New", Msg.New { page: page })
+            v.button("open", "Open...", Msg.Open { page: page })
+            v.button("save", "Save", Msg.Save { page: page })
+            v.button("save_as", "Save As...", Msg.SaveAs { page: page })
+            v.button("export", "Export PDF...", Msg.Export { page: page })
+            v.button("cut", "Cut", Msg.Clip { what: .Cut, top: s.top, page: .Some(page) })
+            v.button("copy", "Copy", Msg.Clip { what: .Copy, top: s.top, page: .Some(page) })
+            v.button("paste", "Paste", Msg.Clip { what: .Paste, top: s.top, page: .Some(page) })
+            // Brackets mark what is on at the caret.
+            let on = s.ed.shown_flags()
+            v.button("bold", if (on & BOLD) != 0u8 { "[B]" } else { "B" }, Msg.Toggle { bit: BOLD, page: page })
+            v.button("italic", if (on & ITALIC) != 0u8 { "[I]" } else { "I" }, Msg.Toggle { bit: ITALIC, page: page })
+            v.button("underline", if (on & UNDERLINE) != 0u8 { "[U]" } else { "U" }, Msg.Toggle { bit: UNDERLINE, page: page })
+        }
+        if !(s.pending is .Nothing) {
+            v.row("ask", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
+                v.text_box("q", "Save changes first?", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Hug, ui.StyleId.none())
+                v.button("yes", "Save", Msg.Answer { choice: .Save, page: page })
+                v.button("no", "Don't save", Msg.Answer { choice: .Discard, page: page })
+                v.button("cancel", "Cancel", Msg.Answer { choice: .Cancel, page: page })
+            }
+        }
+        let mark = if s.modified() { "(not saved)  " } else { "" }
+        v.text("status", "${mark}${s.status}", ui.StyleId.none())
+        v.row("center", ui.Box { h: .Fill, justify: .Center }) { mut v => draw_page(s, mut v) }
+    }
+}
+
+priv fn State.show(mut s: State, text: Rich) {
+    s.ed = Editor.open_rich(text)
+    s.saved = s.ed.rich()
+    s.top = 0
+    s.follow = true
+    s.goal = .None
+    s.dragging = false
+}
+
+/// Reads `path` and opens it. On failure the current document stays.
+pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(path) else {
+        s.status = "Could not read ${path}"
+        return
+    }
+    match try read_docx(data.view_of()) {
+        .Ok(doc) => {
+            let note = if doc.has_other_content {
+                ". It has content RedInk cannot show or edit yet"
+            } else {
+                ""
+            }
+            s.status = "Opened ${path}${note}"
+            s.show(doc.rich())
+            s.partial = doc.has_other_content
+            s.original = data.clone()
+            s.path = path.clone()
+        }
+        .Err(_) => s.status = "Not a readable .docx file: ${path}",
+    }
+}
+
+pub fn new_document(mut s: State) {
+    let paragraphs: Vec<str> = [""]
+    s.show(Rich.plain(paragraphs))
+    s.original = []
+    s.path = ""
+    s.partial = false
+    s.status = "New document"
+}
+
+pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Open a document"),
+        allowed_extensions: ["docx"],
+    })
+    match picked {
+        .Ok(.Some(paths)) => load(mut s, paths[0]),
+        .Ok(.None) => s.status = "Open cancelled",
+        .Err(_) => s.status = "The Open dialog could not be shown",
+    }
+}
+
+/// The .docx bytes for the current text, checked by reading them back.
+priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
+    let data = if s.original.is_empty() {
+        new_docx(s.ed.rich())?
+    } else {
+        save_docx(s.original.view_of(), s.ed.rich())?
+    }
+    let again = read_docx(data.view_of())?
+    if !same_shown(again.rich(), s.ed.rich()) { fail DocxError.Unsupported }
+    data
+}
+
+/// Writes the document to `path`. The first time RedInk overwrites a file, a copy
+/// of it is kept next to it. Saving to the same file never drops content.
+pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
+    let target = if path.ends_with(".docx") || path.ends_with(".DOCX") { path.clone() } else { "${path}.docx" }
+    let same_file = target == s.path
+
+    let .Ok(exists) = try std.sys.Fs.exists(target) else {
+        s.status = "Not saved: could not check ${target}"
+        return
+    }
+    let old: Vec<u8> = []
+    if exists {
+        let .Ok(bytes) = try std.sys.Fs.read(target) else {
+            s.status = "Not saved: could not read ${target}"
+            return
+        }
+        old = bytes.clone()
+        if same_file && !std.bytes.eq(old.view_of(), s.original.view_of()) {
+            s.status = "Not saved: the file changed on disk since it was opened. Use Save As."
+            return
+        }
+    }
+
+    let data: Vec<u8> = []
+    let note = ""
+    match try s.build() {
+        .Ok(made) => data = made.clone(),
+        .Err(_) => {
+            if same_file {
+                s.status = "Not saved: this edit touches content RedInk cannot rewrite without losing it. Undo it, or use Save As."
+                return
+            }
+            // A different file may get the text alone; the original stays as it was.
+            let .Ok(plain) = try new_docx(s.ed.rich()) else {
+                s.status = "Not saved: the document could not be written"
+                return
+            }
+            data = plain.clone()
+            note = " with text, bold, italic and underline only: other formatting and pictures are not in this copy"
+        }
+    }
+
+    if exists {
+        let backup = "${target}.redink-backup"
+        let have = try std.sys.Fs.exists(backup)
+        if !(have is .Ok(true)) {
+            if (try std.sys.Fs.write(backup, old)) is .Err(_) {
+                s.status = "Not saved: could not keep a backup copy of ${target}"
+                return
+            }
+        }
+    }
+    if (try std.sys.Fs.write(target, data)) is .Err(_) {
+        s.status = "Could not write ${target}. Is it open in another program?"
+        return
+    }
+    if !note.is_empty() {
+        s.partial = false
+        // The new file has none of the old one's other properties, so neither does the text now.
+        s.ed.forget_other_formatting()
+    }
+    s.original = move data
+    s.path = move target
+    s.saved = s.ed.rich()
+    s.status = "Saved ${s.path}${note}"
+}
+
+pub fn choose_save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some("Save As"),
+        default_name: .Some(file_name(s.path, "docx")),
+        allowed_extensions: ["docx"],
+    })
+    match picked {
+        .Ok(.Some(path)) => save_to(mut s, path),
+        .Ok(.None) => s.status = "Save cancelled",
+        .Err(_) => s.status = "The Save dialog could not be shown",
+    }
+}
+
+/// The document's file name with another ending.
+pub fn file_name(path: str, ending: str) -> str {
+    if path.is_empty() { return "Document.${ending}" }
+    let parts = path.replace("\\", "/").split("/")
+    let name = parts[parts.len() - 1].clone()
+    let stem = if name.ends_with(".docx") { name[0..name.len() - 5].clone() } else { move name }
+    "${stem}.${ending}"
+}
+
+/// Writes the document to `path` as a PDF. The name is forced to end in .pdf,
+/// so an export can never overwrite a .docx.
+pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
+    let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
+    let made = export_pdf(s.ed.rich())
+    let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
+    let left_out = if s.partial { " (tables, pictures and other extras are not laid out)" } else { "" }
+    if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
+        s.status = "Could not write ${target}"
+        return
+    }
+    s.status = "Exported ${made.pages} page(s) to ${target}${lost}${left_out}"
+}
+
+pub fn choose_export(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some("Export as PDF"),
+        default_name: .Some(file_name(s.path, "pdf")),
+        allowed_extensions: ["pdf"],
+    })
+    match picked {
+        .Ok(.Some(path)) => export_to(mut s, path),
+        .Ok(.None) => s.status = "Export cancelled",
+        .Err(_) => s.status = "The Save dialog could not be shown",
+    }
+}
+
+/// Applies one action from the page.
+pub fn apply(mut s: State, top: u64, move act: Act) {
+    s.top = top
+    s.follow = true
+    let goal: Option<f32> = .None
+    match move act {
+        .Type { text } => s.ed.insert(text),
+        .Enter => s.ed.enter(),
+        .LineBreak => s.ed.insert("\n"),
+        .Erase { forward, word } => s.ed.erase(forward, word),
+        .Arrow { forward, word, extend } => s.ed.arrow(forward, word, extend),
+        .Vertical { at, extend, goal: x } => {
+            s.ed.place(at, extend)
+            goal = .Some(x)
+        }
+        .Jump { at, extend } => s.ed.place(at, extend),
+        .Press { at, extend } => {
+            s.ed.place(at, extend)
+            s.dragging = true
+        }
+        .Drag { at } => s.ed.place(at, true),
+        .Release => {
+            s.dragging = false
+            goal = s.goal
+        }
+        .SelectWord { at } => s.ed.select_word(at),
+        .SelectPara { para } => s.ed.select_paragraph(para),
+        .SelectAll => s.ed.select_all(),
+        .Cut => s.ed.delete_selection(),
+        .Paste { text } => s.ed.paste(text),
+        .Toggle { bit } => s.ed.toggle(bit),
+        .Undo => s.ed.undo(),
+        .Redo => s.ed.redo(),
+        .Scroll { to } => {
+            s.top = to
+            s.follow = false
+            goal = s.goal
+        }
+    }
+    s.goal = goal
+}
+
+/// Does the command that was waiting, once the document may be thrown away.
+priv fn perform(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    s.pending = .Nothing
+    match what {
+        .Nothing => {}
+        .New => new_document(mut s),
+        .Open => choose_file(mut s),
+        .Close => {
+            clear_recovery(mut s)
+            // The window is going: nothing may write the discarded text back.
+            s.recovery = ""
+            cmds.quit()
+        }
+    }
+}
+
+/// Does `what` now, or asks about unsaved changes first.
+priv fn request(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    if s.modified() {
+        s.pending = what
+    } else {
+        perform(mut s, what, mut cmds)
+    }
+}
+
+priv fn save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    if s.path.is_empty() { choose_save(mut s) } else { save_to(mut s, s.path.clone()) }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    // Typing waits for the timer; everything else updates the recovery copy at once.
+    let typing = match msg {
+        .Edit { .. } => true,
+        _ => false,
+    }
+    match move msg {
+        .Edit { top, act } => {
+            // Pointer releases and the wheel do not withdraw the question.
+            let keeps = match act {
+                .Release | .Scroll => true,
+                _ => false,
+            }
+            if !keeps { s.pending = .Nothing }
+            apply(mut s, top, move act)
+        }
+        .New { page } => {
+            request(mut s, .New, mut cmds)
+            cmds.focus(page)
+        }
+        .Open { page } => {
+            request(mut s, .Open, mut cmds)
+            cmds.focus(page)
+        }
+        .Save { page } => {
+            s.pending = .Nothing
+            save(mut s)
+            cmds.focus(page)
+        }
+        .SaveAs { page } => {
+            s.pending = .Nothing
+            choose_save(mut s)
+            cmds.focus(page)
+        }
+        .Toggle { bit, page } => {
+            s.pending = .Nothing
+            apply(mut s, s.top, Act.Toggle { bit: bit })
+            cmds.focus(page)
+        }
+        .Export { page } => {
+            s.pending = .Nothing
+            choose_export(mut s)
+            cmds.focus(page)
+        }
+        .Answer { choice, page } => {
+            let what = s.pending
+            s.pending = .Nothing
+            match choice {
+                .Save => {
+                    save(mut s)
+                    // A cancelled or failed save leaves the document as it is.
+                    if !s.modified() { perform(mut s, what, mut cmds) }
+                }
+                .Discard => perform(mut s, what, mut cmds),
+                .Cancel => {}
+            }
+            cmds.focus(page)
+        }
+        .CloseAsked => request(mut s, .Close, mut cmds),
+        .Tick => {}
+        // The window loop turns these into edits before they get here.
+        .Clip { .. } => {}
+    }
+    if !typing { sync_recovery(mut s) }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } {
+        run_app()
+    }
+}
+
+test "opening shows the paragraphs, and cancelling keeps them" {
+    let s = blank()
+    provide { ui.desktop.Host.Memory, std.sys.Host } {
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["testdata/word-sample.docx"]))
+        choose_file(mut s)
+        assert s.ed.paragraphs[0] == "RedInk sample document"
+        assert !s.modified()
+        choose_file(mut s)
+        assert s.status == "Open cancelled"
+        assert s.ed.paragraphs[0] == "RedInk sample document"
+        load(mut s, "testdata/missing.docx")
+        assert s.status.starts_with("Could not read")
+    }
+}
+
+test "a new document is saved, edited and saved again with a backup" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        apply(mut s, 0, Act.Type { text: "Hello" })
+        assert s.modified()
+        save_to(mut s, "letter")
+        assert s.path == "letter.docx"
+        assert !s.modified()
+        let first = std.sys.Fs.read("letter.docx")?.clone()
+
+        apply(mut s, 0, Act.Enter)
+        apply(mut s, 0, Act.Type { text: "World" })
+        save_to(mut s, "letter.docx")
+        assert !s.modified()
+        let kept = std.sys.Fs.read("letter.docx.redink-backup")?
+        assert std.bytes.eq(kept.view_of(), first.view_of())
+        let saved = read_docx(std.sys.Fs.read("letter.docx")?.view_of())?
+        assert saved.paragraphs.len() == 2
+        assert saved.paragraphs[1] == "World"
+    }
+}
+
+test "a file changed by another program is not overwritten" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        apply(mut s, 0, Act.Type { text: "Mine" })
+        save_to(mut s, "letter.docx")
+        std.sys.Fs.write("letter.docx", std.bytes.of_str("theirs"))?
+        apply(mut s, 0, Act.Type { text: " again" })
+        save_to(mut s, "letter.docx")
+        assert s.status.starts_with("Not saved")
+        assert s.modified()
+        assert std.sys.Fs.read("letter.docx")?.len() == 6
+    }
+}
+
+test "unsaved changes are asked about before closing or starting over" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "draft" })
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        update(mut s, Msg.CloseAsked, mut cmds)
+        assert s.pending is .Close && cmds.is_empty()
+        update(mut s, Msg.Answer { choice: .Cancel, page: ui.Id.none() }, mut cmds)
+        assert s.pending is .Nothing && s.ed.paragraphs[0] == "draft"
+        update(mut s, Msg.New { page: ui.Id.none() }, mut cmds)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
+        update(mut s, Msg.Answer { choice: .Save, page: ui.Id.none() }, mut cmds)
+        assert s.ed.paragraphs[0] == "draft"
+        update(mut s, Msg.New { page: ui.Id.none() }, mut cmds)
+        update(mut s, Msg.Answer { choice: .Discard, page: ui.Id.none() }, mut cmds)
+        assert s.ed.paragraphs[0] == "" && !s.modified()
+    }
+}
+
+test "the suggested names follow the document name" {
+    assert file_name("C:\\docs\\letter.docx", "pdf") == "letter.pdf"
+    assert file_name("", "docx") == "Document.docx"
+}
+
+test "exporting writes a .pdf even when another ending is chosen" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Hello" })
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("out.docx"))
+        choose_export(mut s)
+        assert std.sys.Fs.exists("out.docx.pdf")?
+        assert !std.sys.Fs.exists("out.docx")?
+    }
+}

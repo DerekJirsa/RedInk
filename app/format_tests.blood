@@ -1,0 +1,159 @@
+namespace redink
+
+// The rules here are what Word 16.0 did in docs/evidence/experiment_format.ps1.
+
+priv fn written(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e
+}
+
+priv fn select(mut e: Editor, from: u64, to: u64) {
+    e.place(Pos { para: 0, off: from }, false)
+    e.place(Pos { para: 0, off: to }, true)
+}
+
+/// One digit of bold, italic and underline bits for each byte of paragraph `p`.
+priv fn look(e: Editor, p: u64) -> str {
+    let out = ""
+    for k in 0..e.paragraphs[p].len() {
+        let n: u64 = e.formats[e.styles[p][k].to_u64()].flags.to_u64()
+        out.push("${n}")
+    }
+    out
+}
+
+test "a partly bold selection becomes all bold, then all plain" {
+    let e = written("one two")
+    select(mut e, 4, 7)
+    e.toggle(BOLD)
+    assert look(e, 0) == "0000111"
+    e.select_all()
+    e.toggle(BOLD)
+    assert look(e, 0) == "1111111"
+    e.toggle(BOLD)
+    assert look(e, 0) == "0000000"
+    e.undo()
+    assert look(e, 0) == "1111111"
+}
+
+test "typed text follows the character to its left" {
+    let e = written("aaa bbb ccc")
+    select(mut e, 4, 7)
+    e.toggle(BOLD)
+    e.place(Pos { para: 0, off: 7 }, false)
+    e.insert("E")
+    e.place(Pos { para: 0, off: 4 }, false)
+    e.insert("S")
+    assert e.paragraphs[0] == "aaa SbbbE ccc"
+    assert look(e, 0) == "0000011110000"
+}
+
+test "with nothing selected the choice applies to what is typed next" {
+    let e = written("off ")
+    e.toggle(BOLD)
+    assert e.shown_flags() == BOLD
+    e.insert("on ")
+    e.toggle(BOLD)
+    e.insert("off")
+    assert look(e, 0) == "0000111000"
+}
+
+test "Enter carries the formatting to the next line, even an empty one" {
+    let e = written("")
+    e.toggle(ITALIC)
+    e.insert("a")
+    e.enter()
+    e.enter()
+    e.insert("b")
+    assert look(e, 0) == "2" && look(e, 2) == "2"
+    assert e.formats[e.styles[1][0].to_u64()].flags == ITALIC
+}
+
+test "pasting, cutting and joining keep one format per byte" {
+    let e = written("abcd")
+    select(mut e, 1, 3)
+    e.toggle(UNDERLINE)
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.paste("x\né")
+    for p in 0..e.paragraphs.len() { assert e.styles[p].len() == e.paragraphs[p].len() + 1 }
+    assert look(e, 0) == "044" && look(e, 1) == "4440"
+    e.erase(false, false)
+    e.erase(false, false)
+    e.erase(false, false)
+    for p in 0..e.paragraphs.len() { assert e.styles[p].len() == e.paragraphs[p].len() + 1 }
+    assert e.paragraphs.len() == 1
+}
+
+test "formatting survives a new file" {
+    let e = written("plain bold all")
+    select(mut e, 6, 10)
+    e.toggle(BOLD)
+    select(mut e, 11, 14)
+    e.toggle(BOLD)
+    e.toggle(ITALIC)
+    e.toggle(UNDERLINE)
+    let back = read_docx(new_docx(e.rich())?.view_of())?
+    assert same_shown(back.rich(), e.rich())
+    assert !back.has_other_content
+}
+
+priv const HEAD: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+priv const TAIL: str = "<w:sectPr/></w:body></w:document>"
+priv const FANCY: str = "<w:rPr><w:rFonts w:ascii=\"Georgia\"/><w:color w:val=\"FF0000\"/><w:sz w:val=\"28\"/></w:rPr>"
+
+priv fn rewritten(inner: str, e: Editor) -> str fails { DocxError } {
+    let data = std.bytes.of_str("${HEAD}${inner}${TAIL}")
+    let out = rewrite_body(data.view_of(), e.rich())?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(out.view_of())
+    bytes.to_str() catch { _ => fail DocxError.BadXml }
+}
+
+priv fn opened(inner: str) -> Editor fails { DocxError } {
+    let data = std.bytes.of_str("${HEAD}${inner}${TAIL}")
+    Editor.open_rich(parse_body(data.view_of())?.rich())
+}
+
+test "bolding part of a run keeps its font, colour and size, in schema order" {
+    let inner = "<w:p><w:r>${FANCY}<w:t>red text</w:t></w:r></w:p>"
+    let e = opened(inner)?
+    select(mut e, 0, 3)
+    e.toggle(BOLD)
+    e.toggle(UNDERLINE)
+    let out = rewritten(inner, e)?
+    assert out == "${HEAD}<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Georgia\"/><w:b/><w:color w:val=\"FF0000\"/><w:sz w:val=\"28\"/><w:u w:val=\"single\"/></w:rPr><w:t xml:space=\"preserve\">red</w:t></w:r><w:r>${FANCY}<w:t xml:space=\"preserve\"> text</w:t></w:r></w:p>${TAIL}"
+}
+
+test "mixed formatting in an edited paragraph is no longer lost" {
+    let inner = "<w:p><w:r><w:t>a </w:t></w:r><w:r>${FANCY}<w:t>b</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t> c</w:t></w:r></w:p>"
+    let e = opened(inner)?
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.insert("X")
+    let out = rewritten(inner, e)?
+    assert out.contains("${FANCY}<w:t xml:space=\"preserve\">b</w:t>")
+    assert out.contains("<w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\"> c</w:t>")
+}
+
+test "switching formatting off is written outright, and twice is no change" {
+    let inner = "<w:p><w:r><w:rPr><w:b/><w:u w:val=\"double\"/></w:rPr><w:t>x</w:t></w:r></w:p>"
+    let e = opened(inner)?
+    e.select_all()
+    e.toggle(BOLD)
+    assert rewritten(inner, e)?.contains("<w:rPr><w:b w:val=\"0\"/><w:u w:val=\"double\"/></w:rPr>")
+    e.toggle(BOLD)
+    assert rewritten(inner, e)? == "${HEAD}${inner}${TAIL}"
+}
+
+test "the end mark's formatting is written inside the paragraph settings" {
+    let inner = "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"
+    let e = opened(inner)?
+    select(mut e, 0, 1)
+    e.toggle(BOLD)
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.enter()
+    let out = rewritten(inner, e)?
+    assert out.contains("<w:pPr><w:jc w:val=\"center\"/><w:rPr><w:b/></w:rPr></w:pPr>")
+    assert same_shown(parse_body(std.bytes.of_str(out).view_of())?.rich(), e.rich())
+}
