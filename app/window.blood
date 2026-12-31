@@ -27,6 +27,48 @@ priv fn clipboard(mut s: State, what: ClipKind, host: u64) -> Option<Act> needs 
     }
 }
 
+/// The widest a picture is kept for the screen, in its own pixels.
+priv const SCREEN_PIXELS: u32 = 1600
+
+/// The pixels of an image file, shrunk when it is larger than the screen needs.
+priv fn screen_image(data: [u8]) -> Option<image.Image> {
+    match try image.decode(data, image.Caps {}) {
+        .Ok(full) => {
+            if full.w <= SCREEN_PIXELS && full.h <= SCREEN_PIXELS {
+                return .Some(image.Image { w: full.w, h: full.h, pixels: full.pixels.clone() })
+            }
+            let long = if full.w >= full.h { full.w } else { full.h }
+            let wide: u64 = full.w.to_u64() * SCREEN_PIXELS.to_u64() / long.to_u64()
+            let tall: u64 = full.h.to_u64() * SCREEN_PIXELS.to_u64() / long.to_u64()
+            match try image.resize(full, (if wide > 0 { wide } else { 1 }).to_u32(), (if tall > 0 { tall } else { 1 }).to_u32()) {
+                .Ok(small) => .Some(image.Image { w: small.w, h: small.h, pixels: small.pixels.clone() }),
+                .Err(_) => .None,
+            }
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// Gives the window every picture it does not have yet.
+priv fn upload_pictures(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..s.ed.sheet.pictures.len() {
+        let key = "${s.ed.sheet.pictures[i].rid} ${s.ed.sheet.pictures[i].data.len()}"
+        if i < s.texture_keys.len() && s.texture_keys[i] == key { continue }
+        let id = ui.ImageId.none()
+        if screen_image(s.ed.sheet.pictures[i].data.view_of()) is .Some(ready) {
+            id = sh.upload_image(ready.pixels.view_of(), ready.w.to_u64(), ready.h.to_u64())
+        }
+        if i < s.textures.len() {
+            if !s.textures[i].is_none() { sh.release_image(s.textures[i]) }
+            s.textures[i] = id
+            s.texture_keys[i] = move key
+        } else {
+            s.textures.push(id)
+            s.texture_keys.push(move key)
+        }
+    }
+}
+
 /// Where recovery copies live.
 priv fn recovery_dir() -> Option<str> needs { std.sys.Env } {
     let local = std.sys.Env.var("LOCALAPPDATA")?
@@ -96,6 +138,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                     pump = r.poll_and_begin_route()
                 }
                 .Draw { slot } => {
+                    let _ = r.with_window(ui.app.MAIN) { sh => upload_pictures(mut s, mut sh) }
                     let leased = r.take_slot(slot)
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)

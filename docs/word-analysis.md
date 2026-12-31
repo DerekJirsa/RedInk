@@ -466,3 +466,94 @@ clicking an empty part of the toolbar takes the keyboard away until the page is 
 
 Limits: one bullet set and one numbering scheme to choose from; no restart or continue command; picture
 bullets and list styles (`numStyleLink`) are not shown; number formats other than 1, a, A, i, I show as 1.
+
+## 18. Tables (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_tables.js`): the table settings `sprmTDefTable`, `sprmTTableBorders`,
+`sprmTTableWidth`, `sprmTCellPadding`, `sprmTFCantSplit`, `sprmTTableHeader` and the insert, delete, merge
+and split ones; the commands `TableInsertTable`, `NextCell`, `PrevCell`, `TableInsertRowBelow`,
+`TableInsertRowAbove`, `TableInsertColumnRight`.
+
+Behaviour (`evidence/experiment_tables.ps1`):
+
+| Case | Result |
+|---|---|
+| Insert a 3 x 3 table | style Table Grid, three equal columns across the text width |
+| Cell padding | 5.4 pt left and right, none above and below |
+| Borders | single, 0.5 pt; each row sits one border below the one above |
+| Paragraphs in cells | no space after, single spacing (from the table style) |
+| In the file | `w:tbl` holds `tblPr`, `tblGrid` of `gridCol` widths, then `tr` / `tc` / `tcPr` / `p` |
+| Tab in the last cell | adds a row |
+| A tall row at the page end | continues on the next page, line by line |
+| Widow control | holds inside a cell too: four lines with room for three split 2 and 2 |
+| A word wider than its cell | the columns are resized to fit it |
+
+### What RedInk does
+
+- `app/tables.blood` reads, writes and edits tables. A paragraph records which cell it is in.
+- Table button (3 x 3), and Row +/- and Column +/- while the caret is in a table. Tab and Shift+Tab move
+  between cells. Enter stays in the cell; Backspace and Delete stop at its edges.
+- Borders are drawn in the window and in the exported PDF. Rows split over pages with widow control.
+- Opened files keep their table, row and cell settings. A new file is written for compatibility mode 15, so
+  that Word lays it out as measured.
+
+Tested: 87 automated tests. In a generated A4 file (136 paragraphs, 4 pages, six tables) all 272 measured
+character positions were within 1.5 pt of Word's. In the real window: inserting, typing, Tab between cells
+and past the last one, wrapping with the row growing, Row +, Column +, borders.
+
+Not tried in the real window: Row -, Column -, Shift+Tab, saving, opening a Word file with tables.
+
+Limits:
+
+- Columns are not resized to fit their contents.
+- Row height, table indent and alignment, cell margins, vertical alignment in a cell and shading are not
+  shown.
+- A repeated header row and "do not split a row" are not applied.
+- A table inside a table is not laid out as a table.
+- Columns cannot be added to or removed from a table with merged cells.
+- Cells cannot be merged or split.
+
+## 19. Pictures (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_tables.js`): the XML names `drawing`, `inline`, `anchor`, `extent`,
+`docPr`, `graphicData`, `pic`, `blipFill`, `xfrm`, `imagedata`; the commands `InsertPicture`,
+`FormatPicture`, `PictureReset`.
+
+Behaviour (`evidence/experiment_images.ps1`):
+
+| Case | Result |
+|---|---|
+| Size on insert | pixels divided by the file's resolution (200 x 100 px at 96 dpi is 150 x 75 pt) |
+| Larger than the text area | scaled down to fit, proportions kept |
+| Alone on a line | the line is as tall as the picture |
+| Text beside it | the picture stands on the baseline; the text's descent is added below |
+| Smaller than a line of text, alone | stands at the bottom of the line |
+| 1.5 or double spacing | adds the extra part of the font's line height, not a multiple of the picture |
+| Wider than a table cell | the table's columns are resized |
+| In the file | `w:drawing` / `wp:inline` with `wp:extent`, an `a:blip` naming a relationship to `media/` |
+
+### What RedInk does
+
+- `app/pictures.blood` holds pictures. Each is one character of the text, so the caret, deletion and undo
+  work on it like any other.
+- A "Picture..." button inserts a PNG or JPEG. Pictures are drawn in the window and in the exported PDF.
+- Inline pictures in opened files are shown, and their XML is kept as it was. Floating pictures, shapes and
+  charts are still reported as content RedInk cannot show.
+
+Tested: 96 automated tests. In a generated A4 file (35 paragraphs, 3 pages, pictures alone, beside text,
+centred and in table cells) all 70 measured positions were within 1.5 pt of Word's. A file made by Word,
+edited and saved by RedInk with a second picture, reopened in Word with both at the right size. In the real
+window: pictures alone, beside text and in cells, and pictures cut off by the window's edge.
+
+Not tried in the real window: the "Picture..." button and its dialog, clicking beside a picture.
+
+Limits:
+
+- Cut, Copy and Paste carry text only: a picture cut this way is not pasted back (Undo restores it).
+- No resizing, cropping or wrapping text around a picture.
+- A picture wider than its cell is shrunk on screen instead of widening the table.
+- Other image kinds (GIF, BMP, EMF) cannot be inserted.

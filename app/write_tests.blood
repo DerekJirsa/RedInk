@@ -11,6 +11,7 @@ priv fn restyle(old: Document, new: Vec<str>) -> Rich {
     let text = Rich.plain(new)
     text.formats = old.formats.clone()
     text.paras = old.paras.clone()
+    text.sheet = old.sheet.clone()
     for i in 0..new.len() {
         let from = if i < old.paragraphs.len() { i } else { old.paragraphs.len() - 1 }
         for j in 0..old.paragraphs.len() {
@@ -61,8 +62,9 @@ test "changes that would lose content are refused" {
     assert (try rewrite(page_break, ["x"])) is .Err(.Unsupported)
     let section = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>end</w:t></w:r></w:p>"
     assert (try rewrite(section, ["edited"])) is .Err(.Unsupported)
-    let cell = "<w:tbl><w:tr><w:tc>${PLAIN}</w:tc></w:tr></w:tbl>"
-    assert (try rewrite(cell, ["Second", "more"])) is .Err(.Unsupported)
+    // A cell that holds a hyperlink cannot be written anew.
+    let cell = "<w:tbl><w:tr><w:tc>${LINK}</w:tc></w:tr></w:tbl>"
+    assert (try rewrite(cell, ["link", "more"])) is .Err(.Unsupported)
 }
 
 test "a new document can be read back" {

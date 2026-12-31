@@ -1,0 +1,191 @@
+namespace redink
+
+// Inline pictures. A picture is one character of text (`PICTURE`) whose format names it
+// in the registry, so the caret, selection and undo treat it like any character.
+// Pictures are only ever added to the registry, so that undo can bring one back.
+// The rules are what Word 16.0 did in docs/evidence/experiment_images.ps1.
+
+/// U+FFFC, the object replacement character: three bytes of text.
+pub const PICTURE: str = "\u{fffc}"
+
+/// A picture's size is in English Metric Units, 914400 to the inch.
+pub const EMU_PER_PX: u64 = 9525
+pub const EMU_PER_TWIP: u64 = 635
+priv const EMU_PER_INCH: u64 = 914400
+priv const EMU_PER_METRE: u64 = 36000000
+
+pub struct Picture {
+    pub cx: u64 = 0,
+    pub cy: u64 = 0,
+    /// The relationship that leads to the image file.
+    pub rid: str = "",
+    /// The image file, empty when the document's could not be read.
+    pub data: Vec<u8> = [],
+    /// The `w:drawing` as it was read, empty for a picture RedInk makes.
+    pub xml: str = "",
+}
+
+pub fn is_picture_at(text: str, off: u64) -> bool {
+    off + 3 <= text.len() && text.byte(off) == 0xEFu8 && text.byte(off + 1) == 0xBFu8 && text.byte(off + 2) == 0xBCu8
+}
+
+/// What tells two pictures apart in a document; `n` is one more than the registry place.
+pub fn picture_key(pictures: Vec<Picture>, n: u64) -> str {
+    if n == 0 || n > pictures.len() { return "" }
+    "${pictures[n - 1].cx} ${pictures[n - 1].cy} ${pictures[n - 1].rid}"
+}
+
+// ---------- the image file
+
+priv fn big(data: [u8], at: u64, count: u64) -> u64 {
+    let out: u64 = 0
+    for i in at..at + count {
+        if i >= data.len() { return 0 }
+        out = out * 256 + data[i].to_u64()
+    }
+    out
+}
+
+/// "png" or "jpeg" by the file's first bytes, empty for anything else.
+pub fn image_kind(data: [u8]) -> str {
+    if data.len() > 24 && big(data, 0, 4) == 0x89504E47 { return "png" }
+    if data.len() > 4 && big(data, 0, 3) == 0xFFD8FF { return "jpeg" }
+    ""
+}
+
+/// The size in EMU the file asks for: its pixels at its resolution, 96 per inch when it
+/// states none.
+pub fn natural_size(data: [u8]) -> Option<(u64, u64)> {
+    let .Some(header) = image.probe(data, image.Caps {}) else { return .None }
+    let w = header.w.to_u64()
+    let h = header.h.to_u64()
+    if w == 0 || h == 0 { return .None }
+    // Pixels per inch or per metre, and the EMU that unit has.
+    let x: u64 = 96
+    let y: u64 = 96
+    let unit = EMU_PER_INCH
+    let kind = image_kind(data)
+    if kind == "png" {
+        let at: u64 = 8
+        while at + 17 <= data.len() {
+            let length = big(data, at, 4)
+            let name = big(data, at + 4, 4)
+            if name == 0x49444154 { break } // IDAT
+            if name == 0x70485973 && data[at + 16] == 1u8 { // pHYs, per metre
+                x = big(data, at + 8, 4)
+                y = big(data, at + 12, 4)
+                unit = EMU_PER_METRE
+            }
+            at += length + 12
+        }
+    }
+    // A JFIF header states dots per inch (1) or per centimetre (2).
+    if kind == "jpeg" && big(data, 2, 2) == 0xFFE0 && big(data, 6, 4) == 0x4A464946 {
+        let units = big(data, 13, 1)
+        if units == 1 || units == 2 {
+            x = big(data, 14, 2)
+            y = big(data, 16, 2)
+            if units == 2 { unit = 360000 }
+        }
+    }
+    // A resolution that makes no sense counts as none.
+    if x == 0 || y == 0 {
+        x = 96
+        y = 96
+        unit = EMU_PER_INCH
+    }
+    .Some(((w * unit + x / 2) / x, (h * unit + y / 2) / y))
+}
+
+priv fn hash_of(data: [u8]) -> u64 {
+    // FNV-1a, kept to 32 bits so the product cannot overflow.
+    let h: u64 = 2166136261
+    for i in 0..data.len() {
+        h = ((h ^ data[i].to_u64()) * 16777619) % 4294967296
+    }
+    h
+}
+
+/// A picture made from an image file, scaled down to fit `max_cx` by `max_cy`.
+pub fn new_picture(move data: Vec<u8>, max_cx: u64, max_cy: u64) -> Option<Picture> {
+    if image_kind(data.view_of()).is_empty() { return .None }
+    let (cx, cy) = natural_size(data.view_of())?
+    if cx > max_cx && max_cx > 0 {
+        cy = cy * max_cx / cx
+        cx = max_cx
+    }
+    if cy > max_cy && max_cy > 0 {
+        cx = cx * max_cy / cy
+        cy = max_cy
+    }
+    let hash = hash_of(data.view_of())
+    let rid = "rIdRedInkPic${hash}"
+    .Some(Picture { cx: cx, cy: cy, rid: move rid, data: move data })
+}
+
+// ---------- XML
+
+/// The size and image of a `w:drawing` that holds one inline picture; nothing for
+/// anything else (floating pictures, charts, shapes, groups).
+pub fn inline_picture(xml_text: str) -> Option<(u64, u64, str)> {
+    let data = std.bytes.of_str(xml_text)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let inline = false
+    let cx: u64 = 0
+    let cy: u64 = 0
+    let rid = ""
+    let images: u64 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { return .None }
+        match step {
+            .Token { token } => {
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let buf = scanner.buffer()
+                let .Ok(name) = try token.local(buf).to_str() else { return .None }
+                if name == "anchor" || name == "txbxContent" { return .None }
+                if name == "inline" { inline = true }
+                if name != "extent" && name != "blip" { continue }
+                if name == "blip" { images += 1 }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(key) = try a.local(buf).to_str() else { return .None }
+                    let value = a.value(buf)
+                    if name == "extent" && key == "cx" { cx = std.num.parse_u64(value) catch { _ => 0 } }
+                    if name == "extent" && key == "cy" { cy = std.num.parse_u64(value) catch { _ => 0 } }
+                    if name == "blip" && key == "embed" { rid = value.clone() }
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    // Larger than any page is not a size.
+    if !inline || images != 1 || rid.is_empty() || cx == 0 || cy == 0 || cx > 100000000 || cy > 100000000 { return .None }
+    .Some((cx, cy, move rid))
+}
+
+/// The element for a picture RedInk makes. It declares its own namespaces, so that it
+/// can go into a document that does not.
+pub fn drawing_xml(p: Picture, prefix: str, id: u64) -> str {
+    let main = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    let pic = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    let links = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    "<${prefix}:drawing><wp:inline xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${p.cx}\" cy=\"${p.cy}\"/><wp:docPr id=\"${id}\" name=\"Picture ${id}\"/><a:graphic xmlns:a=\"${main}\"><a:graphicData uri=\"${pic}\"><pic:pic xmlns:pic=\"${pic}\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"${links}\" r:embed=\"${p.rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${p.cx}\" cy=\"${p.cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></${prefix}:drawing>"
+}
+
+/// The registry places (from 1) of the pictures the text shows, each once.
+pub fn used_pictures(text: Rich) -> Vec<u64> {
+    let used: Vec<u64> = []
+    for p in 0..text.paragraphs.len() {
+        let line = text.paragraphs[p]
+        for k in 0..line.len() {
+            if !is_picture_at(line, k) { continue }
+            let n = text.formats[text.styles[p][k].to_u64()].pic
+            if n != 0 && n <= text.sheet.pictures.len() && !used.contains(n) { used.push(n) }
+        }
+    }
+    used
+}

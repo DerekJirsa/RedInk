@@ -163,6 +163,10 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let page = PageSetup {}
     // Inside a tracked change of the section, whose numbers are the old ones.
     let old_section = false
+    // A `w:drawing` being read: the depth it opened at (0 for none) and where.
+    let drawing: u64 = 0
+    let drawing_from: u64 = 0
+    let pictures: Vec<Picture> = []
     // Depth inside subtrees whose text is not part of the body flow.
     let skip: u64 = 0
 
@@ -208,6 +212,27 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 let ours = std.bytes.eq(token.prefix(buf), prefix)
                 let name = token.local(buf).to_str() catch { _ => fail DocxError.BadXml }
 
+                if drawing > 0 {
+                    // Taken whole once it closes; nothing inside is body text.
+                    if closes && level == drawing {
+                        drawing = 0
+                        let element = std.text.from_utf8_slice(data[drawing_from..token.end]) catch { _ => fail DocxError.BadXml }
+                        if inline_picture(element) is .Some(found) {
+                            let (cx, cy, rid) = found
+                            let base = run.to_u64()
+                            pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
+                            let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), pic: pictures.len() }
+                            let id = intern(mut formats, move format)
+                            current.push_str(PICTURE)
+                            while row.len() < current.len() { row.push(id) }
+                        } else {
+                            other = true
+                            para.simple = false
+                        }
+                    }
+                    continue
+                }
+
                 if props > 0 {
                     if closes && level == props {
                         if props_is_ppr { para.ppr_end = token.end } else { run = format_at(mut formats, data, rpr_start, token.end)? }
@@ -239,12 +264,18 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     continue
                 }
                 match name {
-                    "tbl" | "drawing" | "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
+                    "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
                     | "ins" | "del" | "sdt" | "hyperlink" | "footnoteReference"
                     | "endnoteReference" => other = true,
                     _ => {}
                 }
                 if skip > 0 { continue }
+
+                if name == "drawing" && in_run && opens {
+                    drawing = level
+                    drawing_from = token.start
+                    continue
+                }
 
                 if name == "sectPrChange" { old_section = opens }
                 if (name == "pgSz" || name == "pgMar") && !closes && !old_section {
@@ -339,7 +370,22 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
         }
     }
     if !body_closed { fail DocxError.BadXml }
-    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: builtin_sheet(), page: page, has_other_content: other }, paras: move paras, prefix: move prefix }
+    // Give the paragraphs of the tables their cells.
+    let text = std.text.from_utf8_slice(data) catch { _ => fail DocxError.BadXml }
+    let starts: Vec<u64> = []
+    for i in 0..paras.len() { starts.push(paras[i].start) }
+    let (tables, cells, understood) = read_tables(text, starts)
+    for i in 0..settings.len() {
+        if cells[i] == 0 { continue }
+        let old = settings[i].to_u64()
+        let next = ParaFormat { style: kinds[old].style.clone(), rest: kinds[old].rest.clone(), cell: cells[i] }
+        settings[i] = intern_para(mut kinds, move next)
+    }
+    if !understood { other = true }
+    let sheet = builtin_sheet()
+    sheet.tables = move tables
+    sheet.pictures = move pictures
+    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix }
 }
 
 /// The text, formatting and flags of the main document XML.
@@ -390,6 +436,35 @@ fn related(archive: zip.Archive, path: str, kind: str) -> Option<str> {
     .None
 }
 
+/// The path of the part that relationship `id` of the part `path` points to.
+priv fn target_of(archive: zip.Archive, path: str, id: str) -> Option<str> {
+    let parts = path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let data = part_text(archive, "${folder}_rels/${parts[parts.len() - 1]}.rels")?
+    let bytes = std.bytes.of_str(data)
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !token.named(buf, "Relationship") { continue }
+                let .Some(found) = token.attr(buf, "Id") else { continue }
+                if found.value(buf) != id { continue }
+                let .Some(target) = token.attr(buf, "Target") else { continue }
+                let to = target.value(buf)
+                if to.starts_with("/") { return .Some(to[1..to.len()].clone()) }
+                return .Some("${folder}${to}")
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    .None
+}
+
 /// The text of a part, when it is there and is UTF-8.
 fn part_text(archive: zip.Archive, path: str) -> Option<str> {
     let .Ok(data) = try part(archive, path) else { return .None }
@@ -415,6 +490,20 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let path = main_part(archive)?
     let body = part(archive, path)?
     let doc = parse_body(body.view_of())?
+    let tables = doc.sheet.tables.clone()
+    let pictures = doc.sheet.pictures.clone()
+    for i in 0..pictures.len() {
+        if target_of(archive, path, pictures[i].rid) is .Some(file) {
+            match try part(archive, file) {
+                .Ok(bytes) => pictures[i].data = bytes.clone(),
+                .Err(_) => {}
+            }
+        }
+        // Another kind of image is kept in the file but cannot be shown or copied.
+        if image_kind(pictures[i].data.view_of()).is_empty() { doc.has_other_content = true }
+    }
     doc.sheet = sheet_of(archive, path)
+    doc.sheet.tables = move tables
+    doc.sheet.pictures = move pictures
     doc
 }

@@ -37,8 +37,23 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     let from: u64 = 0
     while from < text.len() {
         let look = styled.runs[row[from].to_u64()].clone()
+        let picture = if is_picture_at(text, from) { new.formats[row[from].to_u64()].pic } else { 0 }
+        if picture != 0 && picture <= new.sheet.pictures.len() {
+            out.push_str("<${prefix}:r>")
+            out.push_str(look)
+            let xml_text = new.sheet.pictures[picture - 1].xml.clone()
+            if xml_text.is_empty() {
+                // An id no picture Word numbered is likely to have.
+                out.push_str(drawing_xml(new.sheet.pictures[picture - 1], prefix, 100000 + k * 1000 + from))
+            } else {
+                out.push_str(xml_text)
+            }
+            out.push_str("</${prefix}:r>")
+            from += 3
+            continue
+        }
         let to = from + 1
-        while to < text.len() && styled.runs[row[to].to_u64()] == look { to += 1 }
+        while to < text.len() && styled.runs[row[to].to_u64()] == look && !is_picture_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
         push_run_text(mut out, prefix, text[from..to].clone())
@@ -67,7 +82,13 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
     let was = written(old_rich, scan.prefix)
     let styled = written(new, scan.prefix)
 
-    if n == m {
+    let same_places = n == m
+    if same_places {
+        for i in 0..n {
+            if shape_of(old_rich, i) != shape_of(new, i) { same_places = false }
+        }
+    }
+    if same_places {
         // Same number of paragraphs: replace each changed one where it is.
         for i in 0..n {
             if same_paragraph(old_rich, was, i, new, styled, i) { continue }
@@ -85,33 +106,111 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
         while head + tail < n && head + tail < m && same_paragraph(old_rich, was, n - 1 - tail, new, styled, m - 1 - tail) {
             tail += 1
         }
+        // A table is written whole or not at all.
+        while head > 0 && (inside_table(old_rich, head) || inside_table(new, head)) { head -= 1 }
+        while tail > 0 && (inside_table(old_rich, n - tail) || inside_table(new, m - tail)) { tail -= 1 }
         let old_end = n - tail
         let new_end = m - tail
 
         if head == old_end {
             // Pure insertion, next to a paragraph that sits directly in the body.
-            let anchor = scan.paras[if head > 0 { head - 1 } else { 0 }]
-            if !anchor.in_body { fail DocxError.Unsupported }
-            let at = if head > 0 { anchor.end } else { anchor.start }
+            let k = if head > 0 { head - 1 } else { 0 }
+            let anchor = scan.paras[k]
+            let at = if old_rich.cell_of(k) != 0 {
+                // Beside the table that the anchor is in.
+                let edge = table_edge(data, scan, old_rich, k, head > 0)?
+                edge
+            } else {
+                if !anchor.in_body { fail DocxError.Unsupported }
+                if head > 0 { anchor.end } else { anchor.start }
+            }
             out.push_bytes(data[done..at])
-            for k in head..new_end { push_paragraph(mut out, scan.prefix, new, styled, k) }
+            push_blocks(mut out, scan.prefix, new, styled, head, new_end)
             done = at
         } else {
-            // The replaced paragraphs must be plain, adjacent siblings.
-            for i in head..old_end {
-                let old = scan.paras[i]
-                if !old.simple || !old.in_body { fail DocxError.Unsupported }
-                if i > head && !only_space(data[scan.paras[i - 1].end..old.start]) { fail DocxError.Unsupported }
+            // What is replaced must be plain paragraphs and whole tables, side by side.
+            let from: u64 = 0
+            let last: u64 = 0
+            let i = head
+            while i < old_end {
+                let start: u64 = 0
+                let end: u64 = 0
+                if old_rich.cell_of(i) != 0 {
+                    start = table_edge(data, scan, old_rich, i, false)?
+                    end = table_edge(data, scan, old_rich, i, true)?
+                    let table = table_number(old_rich, i)
+                    while i < old_end && old_rich.cell_of(i) != 0 && table_number(old_rich, i) == table {
+                        if !scan.paras[i].simple { fail DocxError.Unsupported }
+                        i += 1
+                    }
+                } else {
+                    let old = scan.paras[i]
+                    if !old.simple || !old.in_body { fail DocxError.Unsupported }
+                    start = old.start
+                    end = old.end
+                    i += 1
+                }
+                if last == 0 {
+                    from = start
+                } else if !only_space(data[last..start]) {
+                    fail DocxError.Unsupported
+                }
+                last = end
             }
-            out.push_bytes(data[done..scan.paras[head].start])
-            for k in head..new_end {
-                push_paragraph(mut out, scan.prefix, new, styled, k)
-            }
-            done = scan.paras[old_end - 1].end
+            out.push_bytes(data[done..from])
+            push_blocks(mut out, scan.prefix, new, styled, head, new_end)
+            done = last
         }
     }
     out.push_bytes(data[done..data.len()])
     std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn table_number(r: Rich, p: u64) -> u64 { r.sheet.tables.cells[r.cell_of(p) - 1].table }
+
+/// True when paragraphs `k - 1` and `k` are in one table.
+priv fn inside_table(r: Rich, k: u64) -> bool {
+    k > 0 && k < r.paragraphs.len() && r.cell_of(k - 1) != 0 && r.cell_of(k) != 0 && table_number(r, k - 1) == table_number(r, k)
+}
+
+/// The byte where the table around paragraph `k` starts, or ends when `end` is set.
+priv fn table_edge(data: [u8], scan: Scan, old: Rich, k: u64, end: bool) -> u64 fails { DocxError } {
+    let table = table_number(old, k)
+    let p = k
+    if end {
+        while p + 1 < old.paragraphs.len() && old.cell_of(p + 1) != 0 && table_number(old, p + 1) == table { p += 1 }
+        let at = scan.paras[p].end
+        while at + 5 < data.len() {
+            if data[at] == '<' && data[at + 1] == '/' {
+                let close = at + 2
+                while close < data.len() && data[close] != '>' { close += 1 }
+                if close >= 4 && data[close - 3] == 't' && data[close - 2] == 'b' && data[close - 1] == 'l' { return close + 1 }
+            }
+            at += 1
+        }
+    } else {
+        while p > 0 && old.cell_of(p - 1) != 0 && table_number(old, p - 1) == table { p -= 1 }
+        // Back to the `<w:tbl>` that opens it.
+        let at = scan.paras[p].start
+        while at > 0 {
+            at -= 1
+            if data[at] != '<' { continue }
+            let close = at + 1
+            while close < data.len() && data[close] != '>' && data[close] != ' ' { close += 1 }
+            let n = close - at
+            if n >= 4 && data[close - 3] == 't' && data[close - 2] == 'b' && data[close - 1] == 'l' && (n == 4 || data[close - 4] == ':') { return at }
+        }
+    }
+    fail DocxError.Unsupported
+}
+
+/// Writes paragraphs `from..to`, with the tables around those that are in cells.
+priv fn push_blocks(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, from: u64, to: u64) {
+    for k in from..to {
+        out.push_str(table_opening(new, k, from, prefix))
+        push_paragraph(mut out, prefix, new, styled, k)
+        out.push_str(table_closing(new, k, to, prefix))
+    }
 }
 
 priv fn add_part(mut archive: zip.Archive, path: str, text: str) fails { DocxError } {
@@ -122,6 +221,7 @@ priv fn add_part(mut archive: zip.Archive, path: str, text: str) fails { DocxErr
 priv const STYLES_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"
 priv const STYLES_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 priv const LISTS_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+priv const IMAGE_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 priv const LISTS_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
 
 /// `text` with `more` put before its closing tag `end`.
@@ -216,6 +316,36 @@ priv fn numbering_xml(n: Numbering, ids: Vec<u64>) -> str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:numbering xmlns:w=\"${WORD_NS}\">${abstracts}${nums}</w:numbering>"
 }
 
+/// Adds the image files of the pictures RedInk put in `text`, unless an earlier save did.
+priv fn add_missing_pictures(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+    let used = used_pictures(text)
+    let parts = body_path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let rels_path = "${folder}_rels/${parts[parts.len() - 1]}.rels"
+    for i in 0..used.len() {
+        let n = used[i] - 1
+        if !text.sheet.pictures[n].xml.is_empty() { continue }
+        let rid = text.sheet.pictures[n].rid.clone()
+        let kind = image_kind(text.sheet.pictures[n].data.view_of())
+        if kind.is_empty() { fail DocxError.Unsupported }
+        let rels = match part_text(archive, rels_path) {
+            .Some(old) => old.clone(),
+            .None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>",
+        }
+        if rels.contains("Id=\"${rid}\"") { continue }
+        let file = "media/${rid}.${kind}"
+        zip.Archive.put(mut archive, "${folder}${file}", text.sheet.pictures[n].data.view_of(), .Stored) catch { _ => fail DocxError.NotAPackage }
+        let link = "<Relationship Id=\"${rid}\" Type=\"${IMAGE_LINK}\" Target=\"${file}\"/>"
+        add_part(mut archive, rels_path, before_end(rels, "</Relationships>", link)?)?
+        let .Some(types) = part_text(archive, "[Content_Types].xml") else { fail DocxError.Unsupported }
+        if !types.contains("Extension=\"${kind}\"") {
+            let more = "<Default Extension=\"${kind}\" ContentType=\"image/${kind}\"/>"
+            add_part(mut archive, "[Content_Types].xml", before_end(types, "</Types>", more)?)?
+        }
+    }
+}
+
 /// Returns a copy of the .docx `original` holding `text`. Other parts are untouched,
 /// except for a style the text uses and the document lacks.
 pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
@@ -227,6 +357,7 @@ pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
         zip.Archive.put(mut archive, path, next.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
         add_missing_styles(mut archive, path, text)?
         add_missing_lists(mut archive, path, text)?
+        add_missing_pictures(mut archive, path, text)?
     }
     zip.Archive.to_bytes(archive)
 }
@@ -237,26 +368,28 @@ pub fn new_docx(text: Rich) -> Vec<u8> fails { DocxError } { new_docx_for(text, 
 /// Builds a minimal .docx from scratch. Bold, italic, underline, size, RedInk's styles,
 /// alignment, indents and lists are carried over: other properties may depend on parts the new file does not have.
 pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } {
-    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"${STYLES_TYPE}\"/></Types>"
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"${STYLES_TYPE}\"/><Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/></Types>"
     let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
-    let links = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"${STYLES_LINK}\" Target=\"styles.xml\"/></Relationships>"
+    let links = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rIdRedInkStyles\" Type=\"${STYLES_LINK}\" Target=\"styles.xml\"/><Relationship Id=\"rIdRedInkSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/></Relationships>"
 
     let formats: Vec<Format> = []
     for i in 0..text.formats.len() {
-        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size })
+        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, pic: text.formats[i].pic })
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {
         let id = text.sheet.builtin_id(text.paras[i].style)
-        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(text.paras[i].rest) })
+        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(text.paras[i].rest), cell: text.paras[i].cell })
     }
     let styled = Written { runs: looks(formats, "w"), paras: para_looks(kinds, "w") }
 
     let body = std.bytes.Bytes.new()
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"${WORD_NS}\"><w:body>")
-    for i in 0..text.paragraphs.len() {
-        push_paragraph(mut body, "w", text, styled, i)
-    }
+    // Tables are written from the text itself, without what a new file may lack.
+    let carried = Rich { paragraphs: text.paragraphs.clone(), styles: text.styles.clone(), formats: text.formats.clone(), props: text.props.clone(), paras: text.paras.clone(), sheet: text.sheet.clone() }
+    carried.sheet.tables = plain_tables(text.sheet.tables)
+    for i in 0..carried.sheet.pictures.len() { carried.sheet.pictures[i].xml = "" }
+    push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len())
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
     body.push_str("<w:sectPr><w:pgSz w:w=\"${page.width}\" w:h=\"${page.height}\"/><w:pgMar w:top=\"${page.top}\" w:right=\"${page.right}\" w:bottom=\"${page.bottom}\" w:left=\"${page.left}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>")
 
@@ -267,9 +400,12 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     add_part(mut archive, "word/document.xml", body_text)?
     add_part(mut archive, "word/_rels/document.xml.rels", links)?
     add_part(mut archive, "word/styles.xml", builtin_styles_xml())?
+    // Without this Word lays the file out as Word 2007 did, tables a little to the left.
+    add_part(mut archive, "word/settings.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:settings xmlns:w=\"${WORD_NS}\"><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>")?
     let lists = used_lists(text)
     if !lists.is_empty() {
-        add_linked_part(mut archive, "word/document.xml", "numbering.xml", LISTS_TYPE, LISTS_LINK, "rId2", numbering_xml(text.sheet.numbering, lists))?
+        add_linked_part(mut archive, "word/document.xml", "numbering.xml", LISTS_TYPE, LISTS_LINK, "rIdRedInkLists", numbering_xml(text.sheet.numbering, lists))?
     }
+    add_missing_pictures(mut archive, "word/document.xml", carried)?
     zip.Archive.to_bytes(archive)
 }

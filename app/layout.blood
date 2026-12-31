@@ -30,6 +30,14 @@ pub struct Line {
     pub hang: f32 = -100000.0,
     /// Height that a taller list marker adds, all of it above the baseline.
     pub raise: f32 = 0.0,
+    /// The text area the line is in, from the left margin: a cell, or the page's. The
+    /// pen positions of the line are counted from `cell_x`.
+    pub cell_x: f32 = 0.0,
+    pub cell_w: f32 = 0.0,
+    /// The height of the tallest picture on the line, 0 for none, and whether there is
+    /// text beside it, which hangs below the baseline.
+    pub pic: f32 = 0.0,
+    pub words: bool = false,
 }
 
 /// What one byte of text looks like.
@@ -40,12 +48,17 @@ pub struct Ink {
     pub size: u16 = 22,
     /// 0xRRGGBB.
     pub color: u32 = 0,
+    /// The size of the picture that starts at this byte, and one more than its place.
+    pub pic_w: f32 = 0.0,
+    pub pic_h: f32 = 0.0,
+    pub pic: u64 = 0,
 }
 
 /// Word's single line spacing for 11 pt Arial (1.15 times the size).
 pub const LINE_H: f32 = 16.866
-/// Arial's ascent as a part of its size.
+/// Arial's ascent and descent as parts of its size.
 pub const ASCENT_PART: f32 = 0.905
+pub const DESCENT_PART: f32 = 0.212
 /// Tab stops every half inch, like Word's default.
 pub const TAB_W: f32 = 48.0
 
@@ -85,6 +98,7 @@ pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
         return stop
     }
     if piece == PAGE_BREAK || piece == "\n" { return x }
+    if ink.pic_w > 0.0 { return x + ink.pic_w }
     x + width_of(w, piece, ink)
 }
 
@@ -117,7 +131,7 @@ pub fn drawn_x(line: Line, text: str, pen: f32, off: u64) -> f32 {
             if text.byte(k) == ' ' { extra += line.gap }
         }
     }
-    pen + line.shift + extra
+    line.cell_x + pen + line.shift + extra
 }
 
 /// Moves a line to where its alignment puts it. `limit` is where its text must end.
@@ -175,7 +189,7 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
     for p in 0..paragraphs.len() {
         let text = paragraphs[p]
         let look = look_at(looks, p)
-        let limit = max - look.right
+        let limit = (if look.cell_w > 0.0 { look.cell_w } else { max }) - look.right
         let start: u64 = 0
         let space: u64 = 0 // the last place this line may break
         let x = indent_of(look, 0)
@@ -193,14 +207,15 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
             let next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
             // Spaces may hang past the margin, as in Word.
             if next > limit + 0.01 && off > start && piece != " " {
-                let cut = if space > start { space } else { off }
+                // A picture that does not fit goes down alone, not with the word before it.
+                let cut = if space > start && piece != PICTURE { space } else { off }
                 lines.push(finished(paragraphs, inks, look, limit, w, p, start, cut, false))
                 start = cut
                 x = pen_at(paragraphs, inks, p, start, off, indent_of(look, start), hang_of(look, start), w)
                 next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
             }
             x = next
-            if piece == " " || piece == "\t" { space = end }
+            if piece == " " || piece == "\t" || piece == PICTURE { space = end }
             off = end
         }
         // A break at the very end of a paragraph leaves nothing for another line.
@@ -216,6 +231,27 @@ priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limi
     line.indent = indent_of(look, start)
     line.hang = hang_of(look, start)
     aligned(mut line, paragraphs, inks, look, limit, w)
+    line.cell_x = look.cell_x
+    line.cell_w = look.cell_w
+    let off = start
+    while off < end {
+        let next = next_off(paragraphs[p], off)
+        let ink = ink_at(inks, p, off)
+        if ink.pic_w > 0.0 {
+            line.pic = larger(line.pic, ink.pic_h)
+        } else if paragraphs[p][off..next] != "\n" && paragraphs[p][off..next] != PAGE_BREAK {
+            line.words = true
+        }
+        off = next
+    }
+    // A picture stands on the baseline and pushes it down. With no text beside it there
+    // is nothing to hang below, and it stands at the bottom of the line.
+    if line.pic > 0.0 {
+        let ascent = size_px(line.size) * ASCENT_PART
+        let single = line.size.to_u64().to_f64().to_f32() * LINE_H / 22.0
+        let stands = if line.words { line.pic } else { larger(line.pic, single) }
+        if stands > ascent { line.raise = stands - ascent }
+    }
     line
 }
 
@@ -224,7 +260,15 @@ priv fn look_at(looks: Vec<ParaLook>, p: u64) -> ParaLook {
 }
 
 priv fn height_of(line: Line, look: ParaLook) -> f32 {
-    let single = line.size.to_u64().to_f64().to_f32() * LINE_H / 22.0 + line.raise
+    let text = line.size.to_u64().to_f64().to_f32() * LINE_H / 22.0
+    if line.pic > 0.0 && look.rule != 1u8 {
+        // The picture counts once; wider spacing adds only what it adds to the text.
+        let below = if line.words { size_px(line.size) * DESCENT_PART } else { 0.0 }
+        let tall = larger(text, line.pic + below)
+        if look.rule == 2u8 { return larger(tall, look.line) }
+        return tall + (look.line - 1.0) * text
+    }
+    let single = text + line.raise
     if look.rule == 1u8 { return look.line }
     if look.rule == 2u8 { return if single > look.line { single } else { look.line } }
     single * look.line
@@ -258,6 +302,97 @@ priv fn kept_height(lines: Vec<Line>, looks: Vec<ParaLook>, i: u64) -> f32 {
     total
 }
 
+/// How many of a paragraph's `count` lines go on a page that has room for `fit` of
+/// them. With widow control no single line is left behind or carried over.
+priv fn lines_to_take(fit: u64, count: u64, widow: bool) -> u64 {
+    let take = fit
+    if widow && take < count {
+        if count - take == 1 && take > 0 { take -= 1 }
+        if take == 1 { take = 0 }
+    }
+    take
+}
+
+/// The end of the lines of one paragraph that start at `i`, no further than `to`.
+priv fn paragraph_end(lines: Vec<Line>, i: u64, to: u64) -> u64 {
+    let j = i + 1
+    while j < to && lines[j].para == lines[i].para { j += 1 }
+    j
+}
+
+/// Places the lines `from..to`, which make one table row: each cell's text goes down
+/// from the row's top, over the page's end if need be. Leaves `page` and `y` under the
+/// tallest cell.
+priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut y: f32, text_h: f32) {
+    // A row that cannot start here starts on the next page.
+    let tallest: f32 = 0.0
+    for k in from..to {
+        let p = lines[k].para
+        let look = look_at(looks, p)
+        if k == from || look_at(looks, lines[k - 1].para).cell_x != look.cell_x {
+            let count = paragraph_end(lines, k, to) - k
+            let least: u64 = if !look.widow || count == 1 { 1 } else if count > 3 { 2 } else { count }
+            let need: f32 = 0.0
+            for n in 0..least { need += height_of(lines[k + n], look) }
+            tallest = larger(tallest, need)
+        }
+    }
+    if y > 0.0 && y + BORDER + tallest > text_h + 0.05 {
+        page += 1
+        y = 0.0
+    }
+    let top = y + BORDER
+    let on = page
+    let down = top
+    let end_page = page
+    let end_y = top
+    let after: f32 = 0.0
+    let i = from
+    while i < to {
+        let p = lines[i].para
+        let look = look_at(looks, p)
+        if i == from || look_at(looks, lines[i - 1].para).cell_x != look.cell_x {
+            on = page
+            down = top
+            after = 0.0
+        } else {
+            down += larger(after, look.before)
+        }
+        let j = paragraph_end(lines, i, to)
+        let next = i
+        while next < j {
+            let fit: u64 = 0
+            let used: f32 = 0.0
+            while next + fit < j && down + used + height_of(lines[next + fit], look) <= text_h + 0.05 {
+                used += height_of(lines[next + fit], look)
+                fit += 1
+            }
+            let take = lines_to_take(fit, j - next, look.widow)
+            // A page too small for the rules still has to take something.
+            if take == 0 && down <= BORDER { take = if fit > 0 { fit } else { 1 } }
+            for k in next..next + take {
+                lines[k].page = on
+                lines[k].y = down
+                lines[k].h = height_of(lines[k], look)
+                down += lines[k].h
+            }
+            if take > 0 && (on > end_page || (on == end_page && down > end_y)) {
+                end_page = on
+                end_y = down
+            }
+            next += take
+            if next < j {
+                on += 1
+                down = BORDER
+            }
+        }
+        after = look.after
+        i = j
+    }
+    page = end_page
+    y = end_y
+}
+
 /// Puts the lines on pages of height `text_h`, the way Word does: the space between two
 /// paragraphs is the larger of "after" and "before"; a paragraph's single line is not
 /// left at the bottom or top of a page; a heading stays with what follows it.
@@ -270,6 +405,17 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
         let p = lines[i].para
         let look = look_at(looks, p)
         let starts = i == 0 || lines[i - 1].para != p
+        if look.row != 0 {
+            let end = i + 1
+            while end < lines.len() && look_at(looks, lines[end].para).row == look.row { end += 1 }
+            if i > 0 && look_at(looks, lines[i - 1].para).row == 0 { y += after }
+            place_row(mut lines, looks, i, end, mut page, mut y, text_h)
+            // The table's bottom border.
+            if end == lines.len() || look_at(looks, lines[end].para).row == 0 { y += BORDER }
+            after = 0.0
+            i = end
+            continue
+        }
         // The lines that belong together: one paragraph, up to a manual break.
         let j = i + 1
         while j < lines.len() && lines[j].para == p && !lines[j - 1].breaks { j += 1 }
@@ -308,10 +454,7 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
             }
             if take < remaining {
                 let fit = take
-                if look.widow {
-                    if remaining - take == 1 && take > 0 { take -= 1 }
-                    if take == 1 { take = 0 }
-                }
+                take = lines_to_take(fit, remaining, look.widow)
                 // A page too small for the rules still has to take something.
                 if take == 0 && y == 0.0 { take = if fit > 0 { fit } else { 1 } }
             }
@@ -374,7 +517,24 @@ pub fn rich_looks(text: Rich) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
     let by_para: Vec<ParaLook> = []
     let names: Vec<str> = []
     for i in 0..text.paras.len() {
-        let look = para_look(text.sheet, text.paras[i].style, text.paras[i].rest)
+        let number = text.paras[i].cell
+        let around = if number == 0 {
+            ""
+        } else {
+            table_ppr(text.sheet, text.sheet.tables.list[text.sheet.tables.cells[number - 1].table].pr)
+        }
+        let look = para_look_in(text.sheet, text.paras[i].style, text.paras[i].rest, around)
+        if number != 0 {
+            let cell = number - 1
+            let table = text.sheet.tables.cells[cell].table
+            let col = text.sheet.tables.cells[cell].col
+            let before = span_of(text.sheet.tables.list[table].grid, 0, col)
+            let wide = span_of(text.sheet.tables.list[table].grid, col, text.sheet.tables.cells[cell].span)
+            let text_wide = if wide > CELL_PAD * 2 + 20 { wide - CELL_PAD * 2 } else { 20 }
+            look.row = text.sheet.tables.cells[cell].row + 1
+            look.cell_x = (before + CELL_PAD).to_f64().to_f32() / 15.0
+            look.cell_w = text_wide.to_f64().to_f32() / 15.0
+        }
         let at = names.len()
         for k in 0..names.len() {
             if names[k] == text.paras[i].style { at = k }
@@ -414,6 +574,22 @@ pub fn rich_looks(text: Rich) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
                 ink = Ink { flags: flags, size: size, color: color }
             }
             row.push(ink)
+        }
+        let line = text.paragraphs[p]
+        for k in 0..line.len() {
+            if !is_picture_at(line, k) { continue }
+            let number = text.formats[text.styles[p][k].to_u64()].pic
+            if number == 0 || number > text.sheet.pictures.len() { continue }
+            let wide = text.sheet.pictures[number - 1].cx.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+            let tall = text.sheet.pictures[number - 1].cy.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+            // Word widens a table to hold a picture; RedInk shrinks the picture.
+            if look.cell_w > 0.0 && wide > look.cell_w {
+                tall = tall * look.cell_w / wide
+                wide = look.cell_w
+            }
+            row[k].pic_w = wide
+            row[k].pic_h = tall
+            row[k].pic = number
         }
         inks.push(move row)
     }

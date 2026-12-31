@@ -25,6 +25,8 @@ pub struct Format {
     /// The `w:rPr` element this came from, empty for none. Kept for what RedInk
     /// does not edit: font, colour, character style and so on.
     pub rpr: str = "",
+    /// For the text of a picture: one more than its place in the registry, else 0.
+    pub pic: u64 = 0,
 }
 
 /// The settings of a paragraph.
@@ -33,6 +35,8 @@ pub struct ParaFormat {
     pub style: str = "",
     /// The other children of `w:pPr`, kept as they were read.
     pub rest: str = "",
+    /// The table cell it is in: one more than its place in the registry, 0 for none.
+    pub cell: u64 = 0,
 }
 
 /// Text with its formatting.
@@ -76,7 +80,7 @@ pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
 /// The number of `f` in the table, adding it when it is new.
 pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
     for i in 0..formats.len() {
-        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic {
             return i.to_u32()
         }
     }
@@ -86,7 +90,7 @@ pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
 
 pub fn intern_para(mut paras: Vec<ParaFormat>, move p: ParaFormat) -> u32 {
     for i in 0..paras.len() {
-        if paras[i].style == p.style && paras[i].rest == p.rest { return i.to_u32() }
+        if paras[i].style == p.style && paras[i].rest == p.rest && paras[i].cell == p.cell { return i.to_u32() }
     }
     paras.push(move p)
     (paras.len() - 1).to_u32()
@@ -232,8 +236,15 @@ pub fn written(r: Rich, prefix: str) -> Written {
 pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64) -> bool {
     if a.paragraphs[i] != b.paragraphs[j] { return false }
     if aw.paras[a.props[i].to_u64()] != bw.paras[b.props[j].to_u64()] { return false }
+    if shape_of(a, i) != shape_of(b, j) { return false }
     for k in 0..a.styles[i].len() {
         if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
+    }
+    let text = a.paragraphs[i]
+    for k in 0..text.len() {
+        if !is_picture_at(text, k) { continue }
+        let x = picture_key(a.sheet.pictures, a.formats[a.styles[i][k].to_u64()].pic)
+        if x != picture_key(b.sheet.pictures, b.formats[b.styles[j][k].to_u64()].pic) { return false }
     }
     true
 }
@@ -254,6 +265,7 @@ pub fn same_shown(a: Rich, b: Rich) -> bool {
     if a.paragraphs.len() != b.paragraphs.len() { return false }
     for i in 0..a.paragraphs.len() {
         if a.paragraphs[i] != b.paragraphs[i] { return false }
+        if (a.cell_of(i) == 0) != (b.cell_of(i) == 0) { return false }
         if kept_settings(a.paras[a.props[i].to_u64()].rest) != kept_settings(b.paras[b.props[i].to_u64()].rest) { return false }
         for k in 0..a.paragraphs[i].len() {
             let x = a.styles[i][k].to_u64()

@@ -1,0 +1,209 @@
+namespace redink
+
+// Tables. The rules are what Word 16.0 did in docs/evidence/experiment_tables.ps1.
+
+priv fn typed_with(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e
+}
+
+/// The paragraphs, with "|" between cells and "/" between rows.
+priv fn picture(e: Editor) -> str {
+    let text = e.rich()
+    let out = ""
+    for p in 0..text.paragraphs.len() {
+        let number = text.cell_of(p)
+        if p > 0 {
+            let before = text.cell_of(p - 1)
+            if number != 0 && before != 0 && before != number {
+                let same = text.sheet.tables.cells[before - 1].row == text.sheet.tables.cells[number - 1].row
+                out.push(if same { "|" } else { "/" })
+            } else {
+                out.push(",")
+            }
+        }
+        if number != 0 && (p == 0 || text.cell_of(p - 1) == 0) { out.push("[") }
+        out.push(text.paragraphs[p])
+        if number != 0 && (p + 1 == text.paragraphs.len() || text.cell_of(p + 1) == 0) { out.push("]") }
+    }
+    out
+}
+
+priv fn laid_out(e: Editor) -> (Vec<Line>, Vec<ParaLook>) {
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let lines = wrap(text.paragraphs, inks, looks, 624.0, helvetica_widths())
+    paginate(mut lines, looks, 864.0)
+    (move lines, move looks)
+}
+
+/// A 2 by 2 table after "top", with a, b, c, d in its cells.
+priv fn lettered() -> Editor {
+    let e = typed_with("top")
+    e.insert_table(2, 2, 9360)
+    e.insert("a")
+    e.tab(false)
+    e.insert("b")
+    e.tab(false)
+    e.insert("c")
+    e.tab(false)
+    e.insert("d")
+    e
+}
+
+test "a new table follows the paragraph, shares the width, and Tab fills it" {
+    let e = lettered()
+    assert picture(e) == "top,[a|b/c|d],"
+    assert e.sheet.tables.list[0].grid[0] == 4680 && e.sheet.tables.list[0].grid[1] == 4680
+    // Tab past the last cell adds a row, as in Word.
+    e.tab(false)
+    assert picture(e) == "top,[a|b/c|d/|],"
+    e.tab(true)
+    let (from, to) = e.ordered()
+    assert from.para == 4 && to.off == 1
+}
+
+test "cells stand side by side, a border apart from the next row, as in Word" {
+    let e = lettered()
+    let (lines, looks) = laid_out(e)
+    assert lines[1].y == lines[2].y && lines[3].y == lines[4].y
+    assert lines[1].y == LINE_H + BORDER
+    assert lines[3].y == lines[1].y + LINE_H + BORDER
+    // Text sits 5.4 pt inside the cell; the second column starts at half the width.
+    assert lines[1].cell_x == 7.2 && lines[2].cell_x == 319.2
+    let boxes = cell_boxes(e.rich(), looks, lines, 864.0)
+    assert boxes.len() == 4 && boxes[0].x == 0.0 && boxes[0].w == 312.0
+}
+
+test "a row goes on to the next page, each cell from where it was" {
+    let e = typed_with("")
+    e.insert_table(1, 2, 9360)
+    e.insert("one\ntwo\nthree")
+    e.tab(false)
+    e.insert("beside")
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let lines = wrap(text.paragraphs, inks, looks, 624.0, helvetica_widths())
+    paginate(mut lines, looks, 40.0)
+    assert lines[0].page == 0 && lines[1].page == 0 && lines[2].page == 1
+    assert lines[3].page == 0 && lines[3].y == lines[0].y
+    assert cell_boxes(text, looks, lines, 40.0).len() == 4
+}
+
+test "Enter stays in the cell, and Backspace and Delete stop at its edges" {
+    let e = lettered()
+    e.place(Pos { para: 1, off: 1 }, false)
+    e.enter()
+    e.insert("x")
+    assert picture(e) == "top,[a,x|b/c|d],"
+    e.place(Pos { para: 3, off: 0 }, false)
+    e.erase(false, false)
+    e.place(Pos { para: 3, off: 1 }, false)
+    e.erase(true, false)
+    assert picture(e) == "top,[a,x|b/c|d],"
+}
+
+test "deleting over cells empties them, and over a whole table removes it" {
+    let e = lettered()
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.place(Pos { para: 3, off: 1 }, true)
+    e.delete_selection()
+    assert picture(e) == "top,[|/|d],"
+    e.undo()
+    assert picture(e) == "top,[a|b/c|d],"
+    e.select_all()
+    e.delete_selection()
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "" && !e.in_table()
+}
+
+test "rows and columns are added and removed, and undo brings them back" {
+    let e = lettered()
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.insert_row()
+    assert picture(e) == "top,[a|b/|/c|d],"
+    e.delete_row()
+    assert picture(e) == "top,[a|b/c|d],"
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.change_columns(true)
+    assert picture(e) == "top,[a||b/c||d],"
+    let table = e.table_at(1) ?? 99
+    assert e.sheet.tables.list[table].grid.len() == 3 && span_of(e.sheet.tables.list[table].grid, 0, 3) == 9360
+    e.change_columns(false)
+    e.undo()
+    e.undo()
+    assert picture(e) == "top,[a|b/c|d],"
+}
+
+test "tables survive saving, new and into a file that had none" {
+    let e = lettered()
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert !back.has_other_content
+    assert picture(Editor.open_rich(back.rich())) == "top,[a|b/c|d],"
+    assert same_rich(back.rich(), e.rich())
+
+    let words: Vec<str> = ["before", "after"]
+    let plain = new_docx(Rich.plain(words))?
+    let open = Editor.open_rich(read_docx(plain.view_of())?.rich())
+    open.place(Pos { para: 0, off: 6 }, false)
+    open.insert_table(1, 2, 9360)
+    open.insert("in")
+    let saved = save_docx(plain.view_of(), open.rich())?
+    assert picture(Editor.open_rich(read_docx(saved.view_of())?.rich())) == "before,[in|],after"
+}
+
+test "a saved table is edited, grown and removed in place" {
+    let data = new_docx(lettered().rich())?
+    let e = Editor.open_rich(read_docx(data.view_of())?.rich())
+    e.place(Pos { para: 1, off: 1 }, false)
+    e.insert("!")
+    let edited = save_docx(data.view_of(), e.rich())?
+    assert picture(Editor.open_rich(read_docx(edited.view_of())?.rich())) == "top,[a!|b/c|d],"
+
+    e.tab(false)
+    e.insert_row()
+    let grown = save_docx(edited.view_of(), e.rich())?
+    assert picture(Editor.open_rich(read_docx(grown.view_of())?.rich())) == "top,[a!|b/|/c|d],"
+
+    e.select_all()
+    e.delete_selection()
+    e.insert("gone")
+    let emptied = save_docx(grown.view_of(), e.rich())?
+    assert picture(Editor.open_rich(read_docx(emptied.view_of())?.rich())) == "gone"
+}
+
+test "widow control holds inside a cell, as in Word" {
+    let e = typed_with("")
+    e.insert_table(1, 2, 9360)
+    e.insert("one\ntwo\nthree\nfour")
+    let (looks, inks) = rich_looks(e.rich())
+    let lines = wrap(e.paragraphs, inks, looks, 624.0, helvetica_widths())
+    // Room for three of the four lines: two go and two stay, not three and one.
+    paginate(mut lines, looks, 3.0 * LINE_H + 2.0 * BORDER + 1.0)
+    assert lines[0].page == 0 && lines[1].page == 0 && lines[2].page == 1 && lines[3].page == 1
+}
+
+test "one border is shared by a row and the row under it" {
+    let e = lettered()
+    let (lines, looks) = laid_out(e)
+    let boxes = cell_boxes(e.rich(), looks, lines, 864.0)
+    let gap = boxes[0].y + boxes[0].h - boxes[2].y
+    assert gap < 0.01 && gap > -0.01
+}
+
+test "in the PDF a cell's sides run between its top and bottom edges" {
+    let e = typed_with("")
+    e.insert_table(1, 1, 9360)
+    let made = export_pdf(e.rich())
+    let rects: Vec<str> = []
+    for line in std.text.from_utf8_lossy(made.data.view_of()).split("\n") {
+        if line.ends_with(" re f") { rects.push(line.clone()) }
+    }
+    // Left, right, bottom, top: the sides start where the bottom edge is.
+    assert rects.len() == 4
+    let left = rects[0].split(" ")
+    let bottom = rects[2].split(" ")
+    assert left[1] == bottom[1]
+}

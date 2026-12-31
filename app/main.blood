@@ -31,6 +31,9 @@ pub struct State {
     pub recovery: str = "",
     /// What the recovery copy holds, without paragraphs when there is no copy.
     pub kept: Rich,
+    /// The window's copy of each picture, in registry order, and which file each is of.
+    pub textures: Vec<ui.ImageId> = [],
+    pub texture_keys: Vec<str> = [],
 }
 
 pub fn blank() -> State {
@@ -91,6 +94,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             let list = s.ed.list_kind(s.ed.caret.para)
             v.button("bullets", if list == BULLETS { "[Bullets]" } else { "Bullets" }, Msg.Command { act: Act.List { kind: BULLETS }, page: page })
             v.button("numbers", if list == NUMBERS { "[Numbering]" } else { "Numbering" }, Msg.Command { act: Act.List { kind: NUMBERS }, page: page })
+        }
+        v.row("table", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
+            v.button("picture", "Picture...", Msg.Picture { page: page })
+            v.button("table", "Table", Msg.Command { act: Act.Table { what: TableAct.Insert }, page: page })
+            if s.ed.in_table() {
+                v.button("addrow", "Row +", Msg.Command { act: Act.Table { what: TableAct.AddRow }, page: page })
+                v.button("droprow", "Row -", Msg.Command { act: Act.Table { what: TableAct.RemoveRow }, page: page })
+                v.button("addcol", "Column +", Msg.Command { act: Act.Table { what: TableAct.AddColumn }, page: page })
+                v.button("dropcol", "Column -", Msg.Command { act: Act.Table { what: TableAct.RemoveColumn }, page: page })
+            }
         }
         if !(s.pending is .Nothing) {
             v.row("ask", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
@@ -161,6 +174,31 @@ pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
     }
 }
 
+/// Puts the image file at `path` at the caret.
+pub fn add_picture(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(path) else {
+        s.status = "Could not read ${path}"
+        return
+    }
+    let room = geometry(s.page)
+    let wide = room.text_w.to_f64().to_u64() * EMU_PER_PX
+    let tall = room.text_h.to_f64().to_u64() * EMU_PER_PX
+    s.follow = true
+    if !s.ed.insert_picture(data.clone(), wide, tall) { s.status = "Not a PNG or JPEG picture: ${path}" }
+}
+
+pub fn choose_picture(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Insert a picture"),
+        allowed_extensions: ["png", "jpg", "jpeg"],
+    })
+    match picked {
+        .Ok(.Some(paths)) => add_picture(mut s, paths[0]),
+        .Ok(.None) => s.status = "No picture chosen",
+        .Err(_) => s.status = "The Open dialog could not be shown",
+    }
+}
+
 /// The .docx bytes for the current text, checked by reading them back.
 priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     let data = if s.original.is_empty() {
@@ -211,7 +249,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 return
             }
             data = plain.clone()
-            note = " with text, bold, italic, underline, size, headings, alignment, indents and lists only: other formatting and pictures are not in this copy"
+            note = " with text, bold, italic, underline, size, headings, alignment, indents, lists and tables and pictures only: other formatting is not in this copy"
         }
     }
 
@@ -268,7 +306,7 @@ pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
     let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
     let made = export_pdf_on(s.ed.rich(), s.page)
     let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
-    let left_out = if s.partial { " (tables, pictures and other extras are not laid out)" } else { "" }
+    let left_out = if s.partial { " (some content is not laid out)" } else { "" }
     if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
         s.status = "Could not write ${target}"
         return
@@ -329,6 +367,19 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .ResetParagraph => s.ed.reset_paragraph(),
         .List { kind } => s.ed.toggle_list(kind),
         .Tab { back } => s.ed.tab(back),
+        .Table { what } => {
+            match what {
+                // Word's button offers a grid to pick from; RedInk starts with three by three.
+                .Insert => {
+                    let room = geometry(s.page).text_w * 15.0
+                    s.ed.insert_table(3, 3, room.to_f64().to_u64())
+                }
+                .AddRow => s.ed.insert_row(),
+                .AddColumn => s.ed.change_columns(true),
+                .RemoveRow => s.ed.delete_row(),
+                .RemoveColumn => s.ed.change_columns(false),
+            }
+        }
         .Undo => s.ed.undo(),
         .Redo => s.ed.redo(),
         .Scroll { to } => {
@@ -425,6 +476,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
                 .Discard => perform(mut s, what, mut cmds),
                 .Cancel => {}
             }
+            cmds.focus(page)
+        }
+        .Picture { page } => {
+            s.pending = .Nothing
+            choose_picture(mut s)
             cmds.focus(page)
         }
         .CloseAsked => request(mut s, .Close, mut cmds),

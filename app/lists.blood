@@ -210,7 +210,7 @@ pub fn make_room(mut lines: Vec<Line>, marks: Vec<Mark>) {
         for m in 0..marks.len() {
             if marks[m].para != lines[i].para { continue }
             let text = lines[i].size.to_u64().to_f64().to_f32() * LINE_H / 22.0
-            if marks[m].height > text { lines[i].raise = marks[m].height - text }
+            if marks[m].height - text > lines[i].raise { lines[i].raise = marks[m].height - text }
         }
     }
 }
@@ -297,7 +297,7 @@ priv fn num_pr(id: u64, level: u8) -> str {
 }
 
 priv fn Editor.set_para(mut e: Editor, p: u64, move style: str, move rest: str) {
-    let next = ParaFormat { style: move style, rest: move rest }
+    let next = ParaFormat { style: move style, rest: move rest, cell: e.cell(p) }
     e.props[p] = intern_para(mut e.paras, move next)
 }
 
@@ -387,6 +387,10 @@ pub fn Editor.shift_level(mut e: Editor, down: bool) -> bool {
 /// Tab and Shift+Tab: at the start of a list item, or over a selection of them, they
 /// change the level; elsewhere Tab types a tab.
 pub fn Editor.tab(mut e: Editor, back: bool) {
+    if e.in_table() {
+        e.next_cell(back)
+        return
+    }
     if (e.has_selection() || e.caret.off == 0) && e.shift_level(!back) { return }
     if !back { e.insert("\t") }
 }

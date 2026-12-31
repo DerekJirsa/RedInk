@@ -156,7 +156,7 @@ priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) 
         set = set | bit
         if on { flags = flags | bit }
     }
-    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone() }
+    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic }
     intern(mut e.formats, move next)
 }
 
@@ -165,24 +165,30 @@ priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
     let old = format.to_u64()
     let stated = run_of(e.formats[old].rpr).size != 0u16
     let own = if stated || size != base { size } else { 0u16 }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone() }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic }
     intern(mut e.formats, move next)
 }
 
 /// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, pic: e.formats[i].pic }) }
     let kinds: Vec<ParaFormat> = []
     for i in 0..e.paras.len() {
         let id = e.sheet.builtin_id(e.paras[i].style)
-        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(e.paras[i].rest) })
+        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(e.paras[i].rest), cell: e.paras[i].cell })
     }
     e.formats = move next
     e.paras = move kinds
     let lists = e.sheet.numbering.clone()
     all_fresh(mut lists)
+    let tables = plain_tables(e.sheet.tables)
+    // A picture's XML may lean on what the old file declared; it is made anew.
+    let pictures = e.sheet.pictures.clone()
+    for i in 0..pictures.len() { pictures[i].xml = "" }
     e.sheet = builtin_sheet()
+    e.sheet.pictures = move pictures
+    e.sheet.tables = move tables
     e.sheet.numbering = move lists
 }
 
@@ -282,7 +288,7 @@ pub fn Editor.set_style(mut e: Editor, name: str) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
-        let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone() }
+        let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone(), cell: e.cell(p) }
         e.props[p] = intern_para(mut e.paras, move next)
     }
     e.pending = .None
@@ -348,6 +354,10 @@ priv fn add_times(mut row: Vec<u32>, format: u32, times: u64) {
 
 /// Replaces the text between `from` and `to` with nothing, joining the paragraphs.
 priv fn Editor.cut(mut e: Editor, from: Pos, to: Pos) {
+    if e.cell(from.para) != e.cell(to.para) || e.spans_cells(from.para, to.para) {
+        e.cut_across(from, to)
+        return
+    }
     let head = e.paragraphs[from.para][0..from.off].clone()
     let tail = e.paragraphs[to.para][to.off..e.paragraphs[to.para].len()].clone()
     let row = part_of(e.styles[from.para], 0, from.off)
@@ -374,6 +384,72 @@ priv fn Editor.cut(mut e: Editor, from: Pos, to: Pos) {
     e.props = move props
     e.caret = from
     e.anchor = from
+}
+
+priv fn Editor.spans_cells(e: Editor, from: u64, to: u64) -> bool {
+    for p in from..to + 1 {
+        if e.cell(p) != e.cell(from) { return true }
+    }
+    false
+}
+
+/// Deleting over cell borders: a table wholly inside goes; otherwise every cell keeps a
+/// paragraph, and text is only joined within one cell.
+priv fn Editor.cut_across(mut e: Editor, from: Pos, to: Pos) {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let p: u64 = 0
+    let caret = from
+    while p < e.paragraphs.len() {
+        if p < from.para || p > to.para {
+            paragraphs.push(e.paragraphs[p].clone())
+            styles.push(e.styles[p].clone())
+            props.push(e.props[p])
+            p += 1
+            continue
+        }
+        // The paragraphs from here that share a cell, or all belong to the body.
+        let cell = e.cell(p)
+        let end = p + 1
+        while end <= to.para && e.cell(end) == cell { end += 1 }
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if end - 1 == to.para { to.off } else { e.paragraphs[end - 1].len() }
+        let gone = false
+        if cell != 0 {
+            let table = e.sheet.tables.cells[cell - 1].table
+            let above = e.table_at(from.para) ?? e.sheet.tables.list.len()
+            let below = e.table_at(to.para) ?? e.sheet.tables.list.len()
+            gone = table != above && table != below
+        } else {
+            gone = p != from.para && end - 1 != to.para
+        }
+        // Body text on both sides of what was removed becomes one paragraph.
+        let joins = cell == 0 && p != from.para && end - 1 == to.para && e.cell(from.para) == 0
+            && paragraphs.len() == from.para + 1
+        if joins {
+            let k = from.para
+            let keep = from.off
+            let row = part_of(styles[k], 0, keep)
+            let rest = part_of(e.styles[end - 1], hi, e.styles[end - 1].len())
+            add_all(mut row, rest)
+            paragraphs[k] = "${paragraphs[k][0..keep]}${e.paragraphs[end - 1][hi..e.paragraphs[end - 1].len()]}"
+            styles[k] = move row
+        } else if !gone {
+            paragraphs.push("${e.paragraphs[p][0..lo]}${e.paragraphs[end - 1][hi..e.paragraphs[end - 1].len()]}")
+            let row = part_of(e.styles[p], 0, lo)
+            let rest = part_of(e.styles[end - 1], hi, e.styles[end - 1].len())
+            add_all(mut row, rest)
+            styles.push(move row)
+            props.push(e.props[p])
+        }
+        p = end
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.caret = caret
+    e.anchor = caret
 }
 
 priv fn Editor.drop_selection(mut e: Editor) {
@@ -403,7 +479,8 @@ priv fn clean(text: str) -> str {
     for c in flat.chars() {
         let code: u32 = c
         let wanted = code >= 32u32 || code == 9u32 || code == 10u32 || code == 11u32 || code == 12u32
-        if wanted && code != 65534u32 && code != 65535u32 {
+        // U+FFFC would stand for a picture that is not there.
+        if wanted && code != 65532u32 && code != 65534u32 && code != 65535u32 {
             let one = std.text.from_scalar(code)
             out.push(one)
         }
@@ -420,6 +497,29 @@ pub fn Editor.insert(mut e: Editor, raw: str) {
     e.drop_selection()
     e.pending = .None
     e.splice(text, format)
+}
+
+/// Puts a picture at the caret, replacing the selection, scaled to fit `max_cx` by
+/// `max_cy` and the cell it is in. False when the file is not a PNG or JPEG.
+pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max_cy: u64) -> bool {
+    let wide = max_cx
+    let number = e.paras[e.props[e.caret.para].to_u64()].cell
+    if number != 0 {
+        let cell = number - 1
+        let table = e.sheet.tables.cells[cell].table
+        let span = span_of(e.sheet.tables.list[table].grid, e.sheet.tables.cells[cell].col, e.sheet.tables.cells[cell].span)
+        if span > CELL_PAD * 2 { wide = (span - CELL_PAD * 2) * EMU_PER_TWIP }
+    }
+    let .Some(picture) = new_picture(move data, wide, max_cy) else { return false }
+    let base = e.typing_format().to_u64()
+    e.checkpoint(false)
+    e.drop_selection()
+    e.pending = .None
+    e.sheet.pictures.push(move picture)
+    let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len() }
+    let id = intern(mut e.formats, move format)
+    e.splice(PICTURE, id)
+    true
 }
 
 /// The selection as plain text, one line per paragraph, with Windows line ends.
@@ -537,7 +637,7 @@ pub fn Editor.enter(mut e: Editor) {
         let style = e.style_of(i)
         let follow = next_style(e.sheet, style)
         if at.off == text.len() && at.off > 0 && follow != style {
-            settings = intern_para(mut e.paras, ParaFormat { style: move follow })
+            settings = intern_para(mut e.paras, ParaFormat { style: move follow, cell: e.cell(i) })
             carried = 0u32
         }
         let second = part_of(e.styles[i], at.off, text.len() + 1)
@@ -555,6 +655,8 @@ pub fn Editor.enter(mut e: Editor) {
 
 /// Ctrl+Enter, as Word does it: the break gets a paragraph of its own.
 pub fn Editor.page_break(mut e: Editor) {
+    // Word splits the table here; RedInk leaves tables whole.
+    if e.in_table() { return }
     e.enter()
     // Nothing before the caret: the empty paragraph that Enter made takes the break.
     let before = e.caret.para - 1
@@ -621,6 +723,8 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
         return
     }
     let other = e.step(e.caret, forward, word)
+    // Backspace and Delete stop at the edges of a cell.
+    if other.para != e.caret.para && e.cell(other.para) != e.cell(e.caret.para) { return }
     if same(other, e.caret) { return }
     e.checkpoint(false)
     let here = e.caret

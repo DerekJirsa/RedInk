@@ -24,10 +24,12 @@ test "entities are decoded, and only run tabs and breaks count" {
     assert d.paragraphs[0] == "A & B\tC\nD"
 }
 
-test "tables are flagged as content we do not model" {
+test "a table is read, and one with a table inside it is flagged" {
     let d = parse("<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")?
-    assert d.has_other_content
+    assert !d.has_other_content && d.rich().cell_of(0) == 1
     assert d.paragraphs[0] == "cell"
+    let nested = parse("<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>")?
+    assert nested.has_other_content && nested.rich().cell_of(0) == 0
 }
 
 test "a truncated document is refused" {
@@ -49,6 +51,6 @@ test "a file saved by Word is read" {
         assert d.paragraphs[2] == "Before\tafter the tab"
         assert d.paragraphs[3] == ""
         assert d.paragraphs[4] == "cell one"
-        assert d.has_other_content
+        assert d.rich().cell_of(4) != 0 && d.rich().cell_of(0) == 0
     }
 }

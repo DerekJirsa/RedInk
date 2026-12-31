@@ -1,0 +1,664 @@
+namespace redink
+
+// Tables. A paragraph in a table names its cell (`ParaFormat.cell`); rows and tables
+// are the runs of paragraphs whose cells share a row or a table. Cells, rows and tables
+// are only ever added to the registry, so that undo can go back to the old ones.
+// The rules are what Word 16.0 did in docs/evidence/experiment_tables.ps1.
+
+/// Space at the left and right of a cell's text, in twentieths of a point.
+pub const CELL_PAD: u64 = 108
+
+pub struct Table {
+    /// The width of each grid column, in twentieths of a point.
+    pub grid: Vec<u64>,
+    /// The `w:tblPr` element.
+    pub pr: str,
+}
+
+pub struct Cell {
+    pub table: u64,
+    pub row: u64,
+    /// The first grid column it covers, and how many.
+    pub col: u64,
+    pub span: u64,
+    /// The `w:tcPr` element.
+    pub pr: str,
+}
+
+pub struct Tables {
+    pub list: Vec<Table> = [],
+    /// For each row, its `w:tblPrEx` and `w:trPr` elements.
+    pub rows: Vec<str> = [],
+    pub cells: Vec<Cell> = [],
+}
+
+/// The number paragraphs use for the cell added: one more than its place.
+pub fn Tables.add_cell(mut t: Tables, move cell: Cell) -> u64 {
+    t.cells.push(move cell)
+    t.cells.len()
+}
+
+priv fn border(side: str) -> str { "<w:${side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>" }
+
+/// The properties of a table RedInk makes: Word's thin grid, said outright so that no
+/// table style is needed.
+pub fn plain_table_pr() -> str {
+    let sides = ""
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] { sides.push(border(side)) }
+    "<w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>${sides}</w:tblBorders><w:tblCellMar><w:left w:w=\"${CELL_PAD}\" w:type=\"dxa\"/><w:right w:w=\"${CELL_PAD}\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr>"
+}
+
+/// The `w:tcPr` of a cell `width` wide over `span` columns. `merge` is its `w:vMerge`.
+pub fn cell_pr(width: u64, span: u64, merge: str) -> str {
+    let grid = if span > 1 { "<w:gridSpan w:val=\"${span}\"/>" } else { "" }
+    "<w:tcPr><w:tcW w:w=\"${width}\" w:type=\"dxa\"/>${grid}${merge}</w:tcPr>"
+}
+
+/// The width that `span` columns from `col` take.
+pub fn span_of(grid: Vec<u64>, col: u64, span: u64) -> u64 {
+    let width: u64 = 0
+    for i in col..col + span {
+        if i < grid.len() { width += grid[i] }
+    }
+    width
+}
+
+/// Columns of equal width that fill `total`.
+pub fn even_grid(total: u64, columns: u64) -> Vec<u64> {
+    let grid: Vec<u64> = []
+    let used: u64 = 0
+    for i in 0..columns {
+        let width = (total - used) / (columns - i)
+        grid.push(width)
+        used += width
+    }
+    grid
+}
+
+/// True when the table is drawn with lines: it says so, or its style does.
+pub fn has_borders(sheet: Sheet, pr: str) -> bool {
+    let own = child(pr, "tblBorders")
+    if !own.is_empty() { return own.contains("single") || own.contains("double") || own.contains("thick") }
+    let at = attr_of(child(pr, "tblStyle"), "val") ?? ""
+    for _ in 0..8u64 {
+        let .Some(i) = sheet.find(at) else { break }
+        let style = child(sheet.list[i].tbl_pr, "tblBorders")
+        if !style.is_empty() { return style.contains("single") || style.contains("double") }
+        at = sheet.list[i].based_on.clone()
+    }
+    false
+}
+
+/// What a table's style says about the paragraphs in it.
+pub fn table_ppr(sheet: Sheet, pr: str) -> str {
+    let id = attr_of(child(pr, "tblStyle"), "val") ?? ""
+    match sheet.find(id) {
+        .Some(i) => sheet.list[i].ppr.clone(),
+        .None => "",
+    }
+}
+
+// ---------- reading
+
+@derive(Copy)
+priv struct Found {
+    start: u64,
+    end: u64,
+    cell: u64,
+}
+
+priv fn part_of_text(element: str, kid: Child) -> str { element[kid.start..kid.end].clone() }
+
+/// Reads one `w:tbl`, which starts at byte `base` of the document. False when it holds
+/// something this model lacks: its paragraphs then stay ordinary ones.
+priv fn read_table(mut tables: Tables, mut found: Vec<Found>, element: str, base: u64) -> bool {
+    let table = tables.list.len()
+    let grid: Vec<u64> = []
+    let pr = ""
+    let rows: Vec<str> = []
+    let cells: Vec<Cell> = []
+    let places: Vec<Found> = []
+    let top = children(element)
+    for i in 0..top.len() {
+        let part = part_of_text(element, top[i])
+        if top[i].name == "tblPr" {
+            pr = move part
+        } else if top[i].name == "tblGrid" {
+            let columns = children(part)
+            for k in 0..columns.len() {
+                if columns[k].name != "gridCol" { continue }
+                let width = attr_of(part_of_text(part, columns[k]), "w") ?? "0"
+                let n: Option<u64> = try std.num.parse_u64(width)
+                grid.push(n ?? 0)
+            }
+        } else if top[i].name == "tr" {
+            let row = tables.rows.len() + rows.len()
+            let row_pr = ""
+            let col: u64 = 0
+            let inside = children(part)
+            for k in 0..inside.len() {
+                let piece = part_of_text(part, inside[k])
+                if inside[k].name == "tblPrEx" || inside[k].name == "trPr" {
+                    row_pr.push(piece)
+                } else if inside[k].name == "tc" {
+                    let cell_props = child(piece, "tcPr")
+                    let spans = attr_of(child(cell_props, "gridSpan"), "val") ?? "1"
+                    let n: Option<u64> = try std.num.parse_u64(spans)
+                    let span = n ?? 1
+                    if span == 0 || span > 63 { return false }
+                    let number = tables.cells.len() + cells.len() + 1
+                    let body = children(piece)
+                    let paragraphs: u64 = 0
+                    for b in 0..body.len() {
+                        if body[b].name == "tcPr" { continue }
+                        if body[b].name != "p" { return false }
+                        let at = base + top[i].start + inside[k].start + body[b].start
+                        places.push(Found { start: at, end: at + body[b].end - body[b].start, cell: number })
+                        paragraphs += 1
+                    }
+                    if paragraphs == 0 { return false }
+                    cells.push(Cell { table: table, row: row, col: col, span: span, pr: move cell_props })
+                    col += span
+                } else {
+                    return false
+                }
+            }
+            if col == 0 { return false }
+            rows.push(move row_pr)
+        } else {
+            return false
+        }
+    }
+    if rows.is_empty() { return false }
+    // A grid that does not cover every cell is filled in evenly.
+    let widest: u64 = 0
+    for i in 0..cells.len() {
+        if cells[i].col + cells[i].span > widest { widest = cells[i].col + cells[i].span }
+    }
+    let total: u64 = 0
+    for i in 0..grid.len() { total += grid[i] }
+    if grid.len() < widest || total == 0 { grid = even_grid(9360, widest) }
+    tables.list.push(Table { grid: move grid, pr: move pr })
+    for i in 0..rows.len() { tables.rows.push(rows[i].clone()) }
+    for i in 0..cells.len() {
+        let c = cells[i].pr.clone()
+        tables.cells.push(Cell { table: cells[i].table, row: cells[i].row, col: cells[i].col, span: cells[i].span, pr: move c })
+    }
+    for i in 0..places.len() { found.push(places[i]) }
+    true
+}
+
+/// Where each table that sits directly in the body puts its paragraphs. `starts` are the
+/// byte offsets of the paragraphs; the answer has the cell of each, 0 for none. The
+/// second answer is false when some table could not be read.
+pub fn read_tables(text: str, starts: Vec<u64>) -> (Tables, Vec<u64>, bool) {
+    let tables = Tables {}
+    let cells: Vec<u64> = []
+    for _ in 0..starts.len() { cells.push(0) }
+    let all = true
+    // The document element, past the XML declaration.
+    let at: u64 = 0
+    if text.starts_with("<?xml") {
+        let end: Option<u64> = try text.find("?>")
+        if end is .Some(found) { at = found + 2 }
+    }
+    while at < text.len() && text.byte(at) != '<' { at += 1 }
+    let root = text[at..text.len()].clone()
+    let top = children(root)
+    for i in 0..top.len() {
+        if top[i].name != "body" { continue }
+        let body = part_of_text(root, top[i])
+        let blocks = children(body)
+        for k in 0..blocks.len() {
+            if blocks[k].name != "tbl" { continue }
+            let found: Vec<Found> = []
+            let base = at + top[i].start + blocks[k].start
+            if !read_table(mut tables, mut found, part_of_text(body, blocks[k]), base) {
+                all = false
+                continue
+            }
+            for f in 0..found.len() {
+                for p in 0..starts.len() {
+                    if starts[p] == found[f].start { cells[p] = found[f].cell }
+                }
+            }
+        }
+    }
+    (move tables, move cells, all)
+}
+
+// ---------- the shape of a document
+
+pub fn Rich.cell_of(r: Rich, p: u64) -> u64 { r.paras[r.props[p].to_u64()].cell }
+
+/// What makes paragraph `p` sit where it does, to compare documents by: nothing for a
+/// body paragraph, otherwise its cell and which of cell, row and table it starts.
+pub fn shape_of(r: Rich, p: u64) -> str {
+    let number = r.cell_of(p)
+    if number == 0 { return "" }
+    let cell = number - 1
+    let at = r.sheet.tables.cells[cell].table
+    let col = r.sheet.tables.cells[cell].col
+    let span = r.sheet.tables.cells[cell].span
+    let pr = r.sheet.tables.cells[cell].pr.clone()
+    let new_cell = true
+    let new_row = true
+    let new_table = true
+    if p > 0 {
+        let before = r.cell_of(p - 1)
+        if before != 0 {
+            new_cell = before != number
+            new_table = r.sheet.tables.cells[before - 1].table != at
+            new_row = new_table || r.sheet.tables.cells[before - 1].row != r.sheet.tables.cells[cell].row
+        }
+    }
+    let widths = ""
+    for i in 0..r.sheet.tables.list[at].grid.len() {
+        let w = r.sheet.tables.list[at].grid[i]
+        widths.push("${w},")
+    }
+    "${col}/${span}/${new_cell}/${new_row}/${new_table}/${widths}/${pr}"
+}
+
+// ---------- writing
+
+/// Text in the writer's prefix: what RedInk makes is written with "w".
+priv fn in_prefix(xml_text: str, prefix: str) -> str {
+    if prefix == "w" { return xml_text.clone() }
+    xml_text.replace("<w:", "<${prefix}:").replace("</w:", "</${prefix}:").replace(" w:", " ${prefix}:")
+}
+
+/// The XML that goes before paragraph `p` of the range `from..to`: the start of the
+/// table, row and cell it begins.
+pub fn table_opening(r: Rich, p: u64, from: u64, prefix: str) -> str {
+    let number = r.cell_of(p)
+    if number == 0 { return "" }
+    let cell = number - 1
+    let at = r.sheet.tables.cells[cell].table
+    let row = r.sheet.tables.cells[cell].row
+    let before = if p > from { r.cell_of(p - 1) } else { 0 }
+    if before == number { return "" }
+    let out = ""
+    let new_table = before == 0
+    if !new_table { new_table = r.sheet.tables.cells[before - 1].table != at }
+    if new_table {
+        out.push("<${prefix}:tbl>")
+        out.push(in_prefix(r.sheet.tables.list[at].pr, prefix))
+        out.push("<${prefix}:tblGrid>")
+        for i in 0..r.sheet.tables.list[at].grid.len() {
+            let w = r.sheet.tables.list[at].grid[i]
+            out.push("<${prefix}:gridCol ${prefix}:w=\"${w}\"/>")
+        }
+        out.push("</${prefix}:tblGrid>")
+    }
+    if new_table || r.sheet.tables.cells[before - 1].row != row {
+        out.push("<${prefix}:tr>")
+        out.push(in_prefix(r.sheet.tables.rows[row], prefix))
+    }
+    out.push("<${prefix}:tc>")
+    out.push(in_prefix(r.sheet.tables.cells[cell].pr, prefix))
+    out
+}
+
+/// The XML that goes after paragraph `p` of a range ending before `to`.
+pub fn table_closing(r: Rich, p: u64, to: u64, prefix: str) -> str {
+    let number = r.cell_of(p)
+    if number == 0 { return "" }
+    let after = if p + 1 < to { r.cell_of(p + 1) } else { 0 }
+    if after == number { return "" }
+    let at = r.sheet.tables.cells[number - 1].table
+    let ends_table = after == 0
+    if !ends_table { ends_table = r.sheet.tables.cells[after - 1].table != at }
+    let out = "</${prefix}:tc>"
+    if ends_table || r.sheet.tables.cells[after - 1].row != r.sheet.tables.cells[number - 1].row { out.push("</${prefix}:tr>") }
+    if ends_table { out.push("</${prefix}:tbl>") }
+    out
+}
+
+/// What a new file can carry over: the grid, merged cells and RedInk's own borders.
+pub fn plain_tables(t: Tables) -> Tables {
+    let out = Tables {}
+    for i in 0..t.list.len() {
+        out.list.push(Table { grid: t.list[i].grid.clone(), pr: plain_table_pr() })
+    }
+    for _ in 0..t.rows.len() { out.rows.push("") }
+    for i in 0..t.cells.len() {
+        let table = t.cells[i].table
+        let col = t.cells[i].col
+        let span = t.cells[i].span
+        let merge = child(t.cells[i].pr, "vMerge")
+        let how = attr_of(merge, "val") ?? "continue"
+        let kept = if merge.is_empty() { "" } else { "<w:vMerge w:val=\"${how}\"/>" }
+        let width = span_of(t.list[table].grid, col, span)
+        out.cells.push(Cell { table: table, row: t.cells[i].row, col: col, span: span, pr: cell_pr(width, span, kept) })
+    }
+    out
+}
+
+// ---------- layout
+
+/// The rectangle of one cell on one page: `x` from the left margin, `y` from the top of
+/// the text area.
+@derive(Copy)
+pub struct CellBox {
+    pub page: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// False where the cell goes on from the one above.
+    pub top: bool,
+}
+
+/// The border around each cell, one box for each page its row is on.
+pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f32) -> Vec<CellBox> {
+    let boxes: Vec<CellBox> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let row = looks[lines[i].para].row
+        if row == 0 {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < lines.len() && looks[lines[j].para].row == row { j += 1 }
+        let first = lines[i].page
+        let last = first
+        for k in i..j {
+            if lines[k].page > last { last = lines[k].page }
+        }
+        for page in first..last + 1 {
+            // The row's extent on this page.
+            let low: f32 = -1.0
+            for k in i..j {
+                if lines[k].page == page && lines[k].y + lines[k].h > low { low = lines[k].y + lines[k].h }
+            }
+            let high: f32 = if page == first { low } else { BORDER }
+            if page == first {
+                for k in i..j {
+                    if lines[k].page == page && lines[k].y < high { high = lines[k].y }
+                }
+            }
+            if low < 0.0 || (page < last && text_h < low) { low = text_h }
+            high -= BORDER
+            let done: u64 = 0
+            for k in i..j {
+                let p = lines[k].para
+                let number = text.cell_of(p)
+                if number == done { continue }
+                done = number
+                let cell = number - 1
+                if !has_borders(text.sheet, text.sheet.tables.list[text.sheet.tables.cells[cell].table].pr) { continue }
+                let merge = child(text.sheet.tables.cells[cell].pr, "vMerge")
+                let continues = !merge.is_empty() && (attr_of(merge, "val") ?? "continue") != "restart"
+                boxes.push(CellBox {
+                    page: page,
+                    x: looks[p].cell_x - pad_px(),
+                    y: high,
+                    w: looks[p].cell_w + pad_px() * 2.0,
+                    h: low - high,
+                    top: !continues || page > first,
+                })
+            }
+        }
+        i = j
+    }
+    boxes
+}
+
+/// A table border of half a point, in pixels.
+pub const BORDER: f32 = 0.667
+
+pub fn pad_px() -> f32 { CELL_PAD.to_f64().to_f32() / 15.0 }
+
+// ---------- editing
+
+/// The cell of paragraph `p`, 0 for none.
+pub fn Editor.cell(e: Editor, p: u64) -> u64 { e.paras[e.props[p].to_u64()].cell }
+
+pub fn Editor.table_at(e: Editor, p: u64) -> Option<u64> {
+    let number = e.cell(p)
+    if number == 0 { .None } else { .Some(e.sheet.tables.cells[number - 1].table) }
+}
+
+/// True when the caret is in a table.
+pub fn Editor.in_table(e: Editor) -> bool { e.cell(e.caret.para) != 0 }
+
+/// The first paragraph and the one past the last of the table around `p`.
+priv fn Editor.table_range(e: Editor, p: u64) -> (u64, u64) {
+    let table = e.table_at(p) ?? 0
+    let from = p
+    while from > 0 && e.table_at(from - 1) is .Some(t) && t == table { from -= 1 }
+    let to = p + 1
+    while to < e.paragraphs.len() && e.table_at(to) is .Some(t) && t == table { to += 1 }
+    (from, to)
+}
+
+priv fn Editor.row_id(e: Editor, p: u64) -> u64 { e.sheet.tables.cells[e.cell(p) - 1].row }
+
+priv fn Editor.cell_prop(mut e: Editor, cell: u64) -> u32 {
+    let next = ParaFormat { cell: cell }
+    intern_para(mut e.paras, move next)
+}
+
+/// Replaces paragraphs `from..to` by `count` empty ones with the given settings.
+priv fn Editor.put(mut e: Editor, from: u64, to: u64, with: Vec<u32>) {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..e.paragraphs.len() + 1 {
+        if i == from {
+            for k in 0..with.len() {
+                paragraphs.push("")
+                let row: Vec<u32> = []
+                row.push(0u32)
+                styles.push(move row)
+                props.push(with[k])
+            }
+        }
+        if i < e.paragraphs.len() && (i < from || i >= to) {
+            paragraphs.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            props.push(e.props[i])
+        }
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+}
+
+priv fn Editor.go(mut e: Editor, at: Pos) {
+    e.caret = at
+    e.anchor = at
+    e.pending = .None
+    e.typing = false
+}
+
+/// A new table of `rows` by `columns` at the caret, as wide as `width`: in place of an
+/// empty paragraph, otherwise after the caret's. A paragraph always follows it.
+pub fn Editor.insert_table(mut e: Editor, rows: u64, columns: u64, width: u64) {
+    if e.in_table() || rows == 0 || columns == 0 || columns > 63 { return }
+    e.checkpoint(false)
+    let p = e.caret.para
+    let at = if e.paragraphs[p].is_empty() { p } else { p + 1 }
+    let table = e.sheet.tables.list.len()
+    let grid = even_grid(width, columns)
+    e.sheet.tables.list.push(Table { grid: grid.clone(), pr: plain_table_pr() })
+    let with: Vec<u32> = []
+    for _ in 0..rows {
+        let row = e.sheet.tables.rows.len()
+        e.sheet.tables.rows.push("")
+        for c in 0..columns {
+            let cell = e.sheet.tables.add_cell(Cell { table: table, row: row, col: c, span: 1, pr: cell_pr(grid[c], 1, "") })
+            with.push(e.cell_prop(cell))
+        }
+    }
+    // Two tables must not touch, and text must be able to follow.
+    let needs = at >= e.paragraphs.len() || e.cell(at) != 0
+    if at == p && e.paragraphs[p].is_empty() && !needs {
+        e.put(at, at, with)
+    } else {
+        if needs { with.push(0u32) }
+        e.put(at, at, with)
+    }
+    e.go(Pos { para: at, off: 0 })
+}
+
+/// A new row under the caret's, with the same cells.
+pub fn Editor.insert_row(mut e: Editor) {
+    if !e.in_table() { return }
+    e.checkpoint(false)
+    let p = e.caret.para
+    let row = e.row_id(p)
+    let end = p + 1
+    while end < e.paragraphs.len() && e.cell(end) != 0 && e.row_id(end) == row { end += 1 }
+    let start = p
+    while start > 0 && e.cell(start - 1) != 0 && e.row_id(start - 1) == row { start -= 1 }
+    let id = e.sheet.tables.rows.len()
+    e.sheet.tables.rows.push(e.sheet.tables.rows[row].clone())
+    let with: Vec<u32> = []
+    let done: u64 = 0
+    for i in start..end {
+        let number = e.cell(i)
+        if number == done { continue }
+        done = number
+        let old = number - 1
+        let table = e.sheet.tables.cells[old].table
+        let col = e.sheet.tables.cells[old].col
+        let span = e.sheet.tables.cells[old].span
+        let width = span_of(e.sheet.tables.list[table].grid, col, span)
+        let cell = e.sheet.tables.add_cell(Cell { table: table, row: id, col: col, span: span, pr: cell_pr(width, span, "") })
+        // The new cell's text looks like the one above it.
+        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: cell }
+        with.push(intern_para(mut e.paras, move next))
+    }
+    e.put(end, end, with)
+    e.go(Pos { para: end, off: 0 })
+}
+
+/// Removes the caret's row; the table goes with its last one.
+pub fn Editor.delete_row(mut e: Editor) {
+    if !e.in_table() { return }
+    e.checkpoint(false)
+    let p = e.caret.para
+    let row = e.row_id(p)
+    let start = p
+    while start > 0 && e.cell(start - 1) != 0 && e.row_id(start - 1) == row { start -= 1 }
+    let end = p + 1
+    while end < e.paragraphs.len() && e.cell(end) != 0 && e.row_id(end) == row { end += 1 }
+    let none: Vec<u32> = []
+    // A document keeps at least one paragraph.
+    if end - start == e.paragraphs.len() { none.push(0u32) }
+    e.put(start, end, none)
+    let at = if start < e.paragraphs.len() { start } else { e.paragraphs.len() - 1 }
+    e.go(Pos { para: at, off: 0 })
+}
+
+/// Adds a column right of the caret's, or removes the caret's; the columns then share
+/// the table's width evenly. Tables with merged cells are left alone.
+pub fn Editor.change_columns(mut e: Editor, add: bool) {
+    if !e.in_table() { return }
+    let p = e.caret.para
+    let (from, to) = e.table_range(p)
+    for i in from..to {
+        let cell = e.cell(i) - 1
+        if e.sheet.tables.cells[cell].span != 1 || e.sheet.tables.cells[cell].pr.contains("Merge") { return }
+    }
+    let here = e.sheet.tables.cells[e.cell(p) - 1].col
+    let old = e.sheet.tables.cells[e.cell(p) - 1].table
+    let columns = e.sheet.tables.list[old].grid.len()
+    if add && columns >= 63 { return }
+    e.checkpoint(false)
+    if !add && columns == 1 {
+        let none: Vec<u32> = []
+        if to - from == e.paragraphs.len() { none.push(0u32) }
+        e.put(from, to, none)
+        let at = if from < e.paragraphs.len() { from } else { e.paragraphs.len() - 1 }
+        e.go(Pos { para: at, off: 0 })
+        return
+    }
+    let total = span_of(e.sheet.tables.list[old].grid, 0, columns)
+    let grid = even_grid(total, if add { columns + 1 } else { columns - 1 })
+    let table = e.sheet.tables.list.len()
+    e.sheet.tables.list.push(Table { grid: grid.clone(), pr: e.sheet.tables.list[old].pr.clone() })
+
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let caret: u64 = 0
+    let made: u64 = 0
+    let done: u64 = 0
+    for i in 0..e.paragraphs.len() {
+        if i < from || i >= to {
+            paragraphs.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            props.push(e.props[i])
+            continue
+        }
+        let number = e.cell(i)
+        let cell = number - 1
+        let col = e.sheet.tables.cells[cell].col
+        let row = e.sheet.tables.cells[cell].row
+        if !add && col == here {
+            done = number
+            continue
+        }
+        let at = if add && col > here { col + 1 } else if !add && col > here { col - 1 } else { col }
+        if number != done {
+            done = number
+            made = e.sheet.tables.add_cell(Cell { table: table, row: row, col: at, span: 1, pr: cell_pr(grid[at], 1, "") })
+        }
+        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: made }
+        let prop = intern_para(mut e.paras, move next)
+        if i == p { caret = paragraphs.len() }
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(prop)
+        // The new cell of this row follows the last paragraph of the caret's column.
+        if add && col == here && (i + 1 == to || e.cell(i + 1) != number) {
+            let fresh = e.sheet.tables.add_cell(Cell { table: table, row: row, col: here + 1, span: 1, pr: cell_pr(grid[here + 1], 1, "") })
+            paragraphs.push("")
+            let marks: Vec<u32> = []
+            marks.push(0u32)
+            styles.push(move marks)
+            props.push(e.cell_prop(fresh))
+        }
+    }
+    // Removing the caret's column leaves it on the table's first cell.
+    if !add { caret = from }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.go(Pos { para: caret, off: 0 })
+}
+
+/// Selects the text of the cell that paragraph `p` is in.
+priv fn Editor.select_cell(mut e: Editor, p: u64) {
+    let number = e.cell(p)
+    let from = p
+    while from > 0 && e.cell(from - 1) == number { from -= 1 }
+    let to = p
+    while to + 1 < e.paragraphs.len() && e.cell(to + 1) == number { to += 1 }
+    e.go(Pos { para: from, off: 0 })
+    e.caret = Pos { para: to, off: e.paragraphs[to].len() }
+}
+
+/// Tab and Shift+Tab in a table: the next or previous cell; past the last, a new row.
+pub fn Editor.next_cell(mut e: Editor, back: bool) {
+    let number = e.cell(e.caret.para)
+    if number == 0 { return }
+    let (from, to) = e.table_range(e.caret.para)
+    let p = e.caret.para
+    if back {
+        while p > from && e.cell(p) == number { p -= 1 }
+        if e.cell(p) != number { e.select_cell(p) }
+        return
+    }
+    while p < to && e.cell(p) == number { p += 1 }
+    if p < to {
+        e.select_cell(p)
+    } else {
+        e.go(Pos { para: to - 1, off: e.paragraphs[to - 1].len() })
+        e.insert_row()
+    }
+}

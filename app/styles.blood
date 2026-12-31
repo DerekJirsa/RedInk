@@ -28,6 +28,8 @@ pub struct Style {
     pub next: str = "",
     pub ppr: str = "",
     pub rpr: str = "",
+    /// Of a table style: its borders and margins.
+    pub tbl_pr: str = "",
     /// True for the paragraph style that paragraphs without one have.
     pub is_default: bool = false,
 }
@@ -38,6 +40,10 @@ pub struct Sheet {
     pub rpr_default: str = "",
     /// The lists of the numbering part.
     pub numbering: Numbering = Numbering {},
+    /// The tables of the document: carried along with the styles.
+    pub tables: Tables = Tables {},
+    /// The pictures of the document, carried the same way.
+    pub pictures: Vec<Picture> = [],
 }
 
 /// A child element of a properties element.
@@ -120,7 +126,7 @@ pub fn child(element: str, name: str) -> str {
     ""
 }
 
-/// Reads a `styles.xml`. Table and list styles are left out.
+/// Reads a `styles.xml`. List styles are left out.
 pub fn parse_sheet(data: str) -> Sheet {
     let sheet = Sheet {}
     let top = children(data_root(data))
@@ -133,7 +139,7 @@ pub fn parse_sheet(data: str) -> Sheet {
         }
         if top[i].name != "style" { continue }
         let kind = attr_of(element, "type") ?? "paragraph"
-        if kind != "paragraph" && kind != "character" { continue }
+        if kind != "paragraph" && kind != "character" && kind != "table" { continue }
         let flag = attr_of(element, "default") ?? "0"
         sheet.list.push(Style {
             id: attr_of(element, "styleId") ?? "",
@@ -142,6 +148,7 @@ pub fn parse_sheet(data: str) -> Sheet {
             next: attr_of(child(element, "next"), "val") ?? "",
             ppr: child(element, "pPr"),
             rpr: child(element, "rPr"),
+            tbl_pr: child(element, "tblPr"),
             is_default: kind == "paragraph" && (flag == "1" || flag == "true" || flag == "on"),
         })
     }
@@ -220,6 +227,11 @@ pub struct ParaLook {
     /// No space to a neighbour of the same style, which `style` numbers.
     pub contextual: bool = false,
     pub style: u64 = 0,
+    /// In a table: the row (one more than its number) and the text area of the cell,
+    /// from the left margin. `cell_w` is 0 outside tables.
+    pub row: u64 = 0,
+    pub cell_x: f32 = 0.0,
+    pub cell_w: f32 = 0.0,
     pub flags: u8 = 0,
     pub size: u16 = 20,
     pub color: u32 = 0,
@@ -303,9 +315,14 @@ priv fn apply_rpr(mut look: ParaLook, rpr: str) {
 
 /// The look of style `id` (empty for the default one), from the defaults through the
 /// styles it is based on. A style the document lacks is taken from RedInk's own.
-pub fn style_look(sheet: Sheet, id: str) -> ParaLook {
+pub fn style_look(sheet: Sheet, id: str) -> ParaLook { style_look_in(sheet, id, "") }
+
+/// `style_look` for a paragraph in a table whose style says `table` about paragraphs:
+/// that goes over the defaults and under the paragraph's styles.
+pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
     let look = ParaLook {}
     apply_ppr(mut look, sheet.ppr_default)
+    apply_ppr(mut look, table)
     apply_rpr(mut look, sheet.rpr_default)
 
     let ours = builtin_sheet()
@@ -337,8 +354,10 @@ pub fn style_look(sheet: Sheet, id: str) -> ParaLook {
 }
 
 /// How a paragraph is laid out: its style, then its list level, then what it says itself.
-pub fn para_look(sheet: Sheet, style: str, rest: str) -> ParaLook {
-    let look = style_look(sheet, style)
+pub fn para_look(sheet: Sheet, style: str, rest: str) -> ParaLook { para_look_in(sheet, style, rest, "") }
+
+pub fn para_look_in(sheet: Sheet, style: str, rest: str, table: str) -> ParaLook {
+    let look = style_look_in(sheet, style, table)
     if !rest.is_empty() { apply_ppr(mut look, "<w:pPr>${rest}</w:pPr>") }
     if look.num == 0 { return look }
     let level = sheet.numbering.level_ppr(look.num, look.level)
