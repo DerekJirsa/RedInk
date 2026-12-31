@@ -8,7 +8,7 @@ pub const PAGE_BREAK: str = "\u{c}"
 
 /// The paper and margins of a document, in twentieths of a point, as `w:sectPr` states them.
 /// The default is US Letter with one-inch margins.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct PageSetup {
     pub width: u64 = 12240,
     pub height: u64 = 15840,
@@ -16,6 +16,14 @@ pub struct PageSetup {
     pub right: u64 = 1440,
     pub top: u64 = 1440,
     pub bottom: u64 = 1440,
+    /// Extra room on the binding side.
+    pub gutter: u64 = 0,
+    /// From the paper's edge to the header's top and the footer's bottom.
+    pub header_at: u64 = 720,
+    pub footer_at: u64 = 720,
+    /// Written as a negative margin: a tall header or footer does not move the text.
+    pub top_fixed: bool = false,
+    pub bottom_fixed: bool = false,
 }
 
 /// The value of the attribute with this local name, or `other` when it is not a number.
@@ -293,8 +301,24 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         if name == "pgSz" && key == "h" { page.height = number(value, page.height) }
                         if name == "pgMar" && key == "left" { page.left = number(value, page.left) }
                         if name == "pgMar" && key == "right" { page.right = number(value, page.right) }
-                        if name == "pgMar" && key == "top" { page.top = number(value, page.top) }
-                        if name == "pgMar" && key == "bottom" { page.bottom = number(value, page.bottom) }
+                        if name == "pgMar" && (key == "top" || key == "bottom") {
+                            let minus = value.len() > 1 && value.byte(0) == '-'
+                            let digits = std.text.from_utf8_lossy(value)
+                            let size = if minus { digits[1..digits.len()].clone() } else { digits.clone() }
+                            let found: Option<u64> = try std.num.parse_u64(size)
+                            if found is .Some(n) {
+                                if key == "top" {
+                                    page.top = n
+                                    page.top_fixed = minus
+                                } else {
+                                    page.bottom = n
+                                    page.bottom_fixed = minus
+                                }
+                            }
+                        }
+                        if name == "pgMar" && key == "gutter" { page.gutter = number(value, page.gutter) }
+                        if name == "pgMar" && key == "header" { page.header_at = number(value, page.header_at) }
+                        if name == "pgMar" && key == "footer" { page.footer_at = number(value, page.footer_at) }
                     }
                 }
 

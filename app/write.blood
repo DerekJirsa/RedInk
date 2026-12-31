@@ -445,7 +445,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     for i in 0..carried.sheet.pictures.len() { carried.sheet.pictures[i].xml = "" }
     push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len())
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
-    body.push_str("<w:sectPr><w:pgSz w:w=\"${page.width}\" w:h=\"${page.height}\"/><w:pgMar w:top=\"${page.top}\" w:right=\"${page.right}\" w:bottom=\"${page.bottom}\" w:left=\"${page.left}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>")
+    body.push_str("<w:sectPr>${page_elements(page)}</w:sectPr></w:body></w:document>")
 
     let archive = zip.Archive.new()
     let body_text = body.to_str() catch { _ => fail DocxError.BadXml }

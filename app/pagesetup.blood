@@ -1,0 +1,111 @@
+namespace redink
+
+// Paper size, orientation and margins, as Word's Layout tab offers them. Lengths are in
+// twentieths of a point, 1440 to the inch.
+
+pub const PAPER_NAMES: [str; 10] = ["Letter", "Legal", "Executive", "Statement", "Tabloid", "A3", "A4", "A5", "B4 (JIS)", "B5 (JIS)"]
+/// Width and height of each, upright.
+priv const PAPER_W: [u64; 10] = [12240, 12240, 10440, 7920, 15840, 16838, 11906, 8391, 14571, 10319]
+priv const PAPER_H: [u64; 10] = [15840, 20160, 15120, 12240, 24480, 23811, 16838, 11906, 20636, 14571]
+
+pub const MARGIN_NAMES: [str; 4] = ["Normal", "Narrow", "Moderate", "Wide"]
+priv const MARGIN_TOPS: [u64; 4] = [1440, 720, 1440, 1440]
+priv const MARGIN_SIDES: [u64; 4] = [1440, 720, 1080, 2880]
+
+pub fn PageSetup.landscape(p: PageSetup) -> bool { p.width > p.height }
+
+/// The page on paper number `n` of `PAPER_NAMES`, the same way up.
+pub fn PageSetup.on_paper(p: PageSetup, n: u64) -> PageSetup {
+    let out = p
+    out.width = if p.landscape() { PAPER_H[n] } else { PAPER_W[n] }
+    out.height = if p.landscape() { PAPER_W[n] } else { PAPER_H[n] }
+    out
+}
+
+/// The margins number `n` of `MARGIN_NAMES`.
+pub fn PageSetup.with_preset(p: PageSetup, n: u64) -> PageSetup {
+    let out = p
+    out.top = MARGIN_TOPS[n]
+    out.bottom = MARGIN_TOPS[n]
+    out.left = MARGIN_SIDES[n]
+    out.right = MARGIN_SIDES[n]
+    out.top_fixed = false
+    out.bottom_fixed = false
+    out
+}
+
+/// Turned to landscape or back. As in Word, the margins turn with the paper.
+pub fn PageSetup.turned(p: PageSetup, landscape: bool) -> PageSetup {
+    if p.landscape() == landscape { return p }
+    let out = p
+    out.width = p.height
+    out.height = p.width
+    if landscape {
+        out.top = p.left
+        out.right = p.top
+        out.bottom = p.right
+        out.left = p.bottom
+    } else {
+        out.left = p.top
+        out.top = p.right
+        out.right = p.bottom
+        out.bottom = p.left
+    }
+    out.top_fixed = false
+    out.bottom_fixed = false
+    out
+}
+
+/// True when the paper is one Word takes and the margins leave room for text.
+pub fn PageSetup.fits(p: PageSetup) -> bool {
+    p.width <= 31680 && p.height <= 31680
+        && p.width >= p.left + p.right + p.gutter + 720 && p.height >= p.top + p.bottom + 720
+}
+
+/// `w:pgSz` and `w:pgMar` for this page.
+pub fn page_elements(p: PageSetup) -> str {
+    let turned = if p.landscape() { " w:orient=\"landscape\"" } else { "" }
+    let above = if p.top_fixed { "-" } else { "" }
+    let below = if p.bottom_fixed { "-" } else { "" }
+    "<w:pgSz w:w=\"${p.width}\" w:h=\"${p.height}\"${turned}/><w:pgMar w:top=\"${above}${p.top}\" w:right=\"${p.right}\" w:bottom=\"${below}${p.bottom}\" w:left=\"${p.left}\" w:header=\"${p.header_at}\" w:footer=\"${p.footer_at}\" w:gutter=\"${p.gutter}\"/>"
+}
+
+/// Inches as typed, like "1", "0.75" or ".5\"", in twentieths of a point.
+pub fn parse_inches(text: str) -> Option<u64> {
+    let typed = text.trim().replace("\"", "").replace(",", ".")
+    let whole: u64 = 0
+    let part: u64 = 0
+    let scale: u64 = 1
+    let digits: u64 = 0
+    let point = false
+    for i in 0..typed.len() {
+        let c = typed.byte(i)
+        if c == '.' && !point {
+            point = true
+            continue
+        }
+        if c < '0' || c > '9' { return .None }
+        digits += 1
+        let d = (c - '0').to_u64()
+        if !point {
+            whole = whole * 10 + d
+            if whole > 22 { return .None }
+        } else if scale < 1000 {
+            part = part * 10 + d
+            scale *= 10
+        }
+    }
+    if digits == 0 { return .None }
+    .Some(whole * 1440 + (part * 1440 + scale / 2) / scale)
+}
+
+/// A length in inches, to two places at most.
+pub fn inches_text(twips: u64) -> str {
+    let hundredths = (twips * 100 + 720) / 1440
+    let whole = hundredths / 100
+    let rest = hundredths % 100
+    if rest == 0 { return "${whole}" }
+    if rest % 10 == 0 { return "${whole}.${rest / 10}" }
+    if rest < 10 { return "${whole}.0${rest}" }
+    "${whole}.${rest}"
+}

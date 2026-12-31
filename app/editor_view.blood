@@ -92,6 +92,8 @@ pub enum Act {
     /// Highlight it, or with "" stop.
     Highlight { name: str },
     Unlink,
+    /// Change the paper, its orientation or the margins.
+    Setup { page: PageSetup },
 }
 
 @derive(Copy)
@@ -161,6 +163,11 @@ pub enum Msg {
     LinkCancel { page: ui.Id },
     /// Ctrl+click on a link.
     Follow { url: str },
+    /// Open the Custom Margins bar and put the keyboard in its first box.
+    MarginsOpen { field: ui.Id },
+    MarginText { which: u64, text: str },
+    MarginsOk { page: ui.Id },
+    MarginsCancel { page: ui.Id },
     /// The pointer went onto a link, or with "" off one.
     Over { url: str },
     /// Time to update the recovery copy.
@@ -219,13 +226,13 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
 
 /// How far down its page a header or footer starts.
 priv fn story_top(heads: Heads, at: u64, height: f32, page: Geometry) -> f32 {
-    if at < FOOTER { return heads.header_at.to_f64().to_f32() / 15.0 }
-    page.height - heads.footer_at.to_f64().to_f32() / 15.0 - height
+    if at < FOOTER { return page.header }
+    page.height - page.footer - height
 }
 
 priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
     let heads = s.heads_now()
-    let page = geometry(body_setup(s.page, heads, s.fonts))
+    let page = geometry(body_setup(s.page(), heads, s.fonts))
     let text = s.body_rich()
     let body = page_view(mut v, text, s.fonts, page)
     let pages = body.lines[body.lines.len() - 1].page + 1

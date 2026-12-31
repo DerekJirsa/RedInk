@@ -15,7 +15,12 @@ pub struct State {
     /// The bytes of the .docx behind this document, empty for a new one.
     pub original: Vec<u8> = [],
     /// The paper and margins of the document.
-    pub page: PageSetup = PageSetup {},
+    /// The page setup on disk, and in the recovery copy.
+    pub saved_page: PageSetup = PageSetup {},
+    pub kept_page: PageSetup = PageSetup {},
+    /// The Custom Margins bar: top, bottom, left, right, header and footer, in inches.
+    pub setting: bool = false,
+    pub margin_text: Vec<str> = [],
     /// The file, empty when there is none yet.
     pub path: str = "",
     /// True when the file holds content a PDF export would leave out.
@@ -106,7 +111,10 @@ pub fn blank() -> State {
     State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
 }
 
-pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || !s.heads_now().same(s.saved_heads) }
+pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || !s.heads_now().same(s.saved_heads) || s.page() != s.saved_page }
+
+/// The paper and margins of the body, whatever is being edited.
+pub fn State.page(s: State) -> PageSetup { if s.part == 0 { s.ed.page } else { s.body.page } }
 
 priv fn State.show(mut s: State, text: Rich) {
     s.part = 0
@@ -115,6 +123,8 @@ priv fn State.show(mut s: State, text: Rich) {
     s.saved_heads = no_heads()
     s.ed = Editor.open_rich(text)
     s.saved = s.ed.rich()
+    s.saved_page = PageSetup {}
+    s.setting = false
     s.top = 0
     s.stale = true
     s.follow = true
@@ -139,7 +149,8 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             s.show(doc.rich())
             s.heads = read_heads(data.view_of())
             s.saved_heads = s.heads.duplicate()
-            s.page = doc.page
+            s.ed.page = doc.page
+            s.saved_page = doc.page
             s.partial = doc.has_other_content
             s.original = data.clone()
             s.path = path.clone()
@@ -151,7 +162,6 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
 pub fn new_document(mut s: State) {
     let paragraphs: Vec<str> = [""]
     s.show(Rich.plain(paragraphs))
-    s.page = PageSetup {}
     s.original = []
     s.path = ""
     s.partial = false
@@ -176,7 +186,7 @@ pub fn add_picture(mut s: State, path: str) needs { std.sys.Fs } {
         s.status = "Could not read ${path}"
         return
     }
-    let room = geometry(s.page)
+    let room = geometry(s.page())
     let wide = room.text_w.to_f64().to_u64() * EMU_PER_PX
     let tall = room.text_h.to_f64().to_u64() * EMU_PER_PX
     s.follow = true
@@ -199,12 +209,13 @@ pub fn choose_picture(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     let text = s.body_rich()
     let body = if s.original.is_empty() {
-        new_docx_for(text, s.page)?
+        new_docx_for(text, s.page())?
     } else {
         save_docx(s.original.view_of(), text)?
     }
     let heads = s.heads_now()
-    let data = write_heads(body.view_of(), heads)?
+    let headed = write_heads(body.view_of(), heads)?
+    let data = write_page(headed.view_of(), s.page())?
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
     let written = read_heads(data.view_of())
@@ -248,7 +259,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 return
             }
             // A different file may get the text alone; the original stays as it was.
-            let .Ok(plain) = try new_docx_for(s.body_rich(), s.page) else {
+            let .Ok(plain) = try new_docx_for(s.body_rich(), s.page()) else {
                 s.status = "Not saved: the document could not be written"
                 return
             }
@@ -288,6 +299,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
     let written = read_heads(s.original.view_of())
     if s.part == 0 { s.heads = written.duplicate() } else { s.heads = s.heads_now() }
     s.saved_heads = move written
+    s.saved_page = s.page()
     s.status = "Saved ${s.path}${note}"
 }
 
@@ -331,7 +343,7 @@ pub fn load_fonts(mut s: State) needs { std.sys.Fs } {
 pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
     let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
     load_fonts(mut s)
-    let made = export_pdf_heads(s.body_rich(), s.page, s.fonts, s.heads_now())
+    let made = export_pdf_heads(s.body_rich(), s.page(), s.fonts, s.heads_now())
     let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
     let left_out = if s.partial { " (some content is not laid out)" } else { "" }
     if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
@@ -397,6 +409,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             s.ed.set_highlight(name)
         }
         .Unlink => s.ed.remove_link(),
+        .Setup { page } => change_page(mut s, page),
         .Type { text } => {
             let ends = text == " "
             s.ed.insert(text)
@@ -448,7 +461,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             match what {
                 // Word's button offers a grid to pick from; RedInk starts with three by three.
                 .Insert => {
-                    let room = geometry(s.page).text_w * 15.0
+                    let room = geometry(s.page()).text_w * 15.0
                     s.ed.insert_table(3, 3, room.to_f64().to_u64())
                 }
                 .AddRow => s.ed.insert_row(),
@@ -542,6 +555,60 @@ pub fn replace_everywhere(mut s: State) {
     s.status = if count == 0 { "No match for ${s.query}" } else if count == 1 { "Made 1 replacement" } else { "Made ${count} replacements" }
 }
 
+/// Puts the body on `page`, unless nothing would be left for text.
+pub fn change_page(mut s: State, page: PageSetup) {
+    if !page.fits() {
+        s.status = "Those margins leave no room for text"
+        return
+    }
+    leave_story(mut s)
+    s.ed.set_page(page)
+    s.follow = true
+}
+
+pub fn open_margins_bar(mut s: State) {
+    let p = s.page()
+    s.margin_text = [inches_text(p.top), inches_text(p.bottom), inches_text(p.left), inches_text(p.right), inches_text(p.header_at), inches_text(p.footer_at)]
+    s.setting = true
+    s.linking = false
+}
+
+/// Takes what is typed into the margins bar. The bar stays when it cannot be used.
+pub fn apply_margins(mut s: State) {
+    let was = s.page()
+    let next = was
+    let shown: Vec<str> = [inches_text(was.top), inches_text(was.bottom), inches_text(was.left), inches_text(was.right), inches_text(was.header_at), inches_text(was.footer_at)]
+    for i in 0..s.margin_text.len() {
+        // A box left as it was keeps the file's exact length.
+        if s.margin_text[i] == shown[i] { continue }
+        let .Some(length) = parse_inches(s.margin_text[i]) else {
+            s.status = "Type each length in inches, such as 1 or 0.75"
+            return
+        }
+        if i == 0 {
+            next.top = length
+            next.top_fixed = false
+        } else if i == 1 {
+            next.bottom = length
+            next.bottom_fixed = false
+        } else if i == 2 {
+            next.left = length
+        } else if i == 3 {
+            next.right = length
+        } else if i == 4 {
+            next.header_at = length
+        } else {
+            next.footer_at = length
+        }
+    }
+    if !next.fits() {
+        s.status = "Those margins leave no room for text"
+        return
+    }
+    change_page(mut s, next)
+    s.setting = false
+}
+
 /// Fills the Link bar from the link at the caret, or from the selected text.
 fn open_link_bar(mut s: State) {
     let (n, lo, hi) = s.ed.link_around()
@@ -555,6 +622,7 @@ fn open_link_bar(mut s: State) {
         s.link_text = move selected
     }
     s.linking = true
+    s.setting = false
 }
 
 /// Goes where a link points: to a bookmark, or out to the web browser or the mail program.
@@ -613,6 +681,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .Edit { .. } | .Tick | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
         .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
         .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
+        .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
         .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
         _ => true,
     }
@@ -724,6 +793,22 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         }
         .Follow { url } => follow_link(mut s, url),
         .Over { url } => s.over = url.clone(),
+        .MarginsOpen { field } => {
+            s.menu = 0u8
+            open_margins_bar(mut s)
+            cmds.focus(field)
+        }
+        .MarginText { which, text } => {
+            if which < s.margin_text.len() { s.margin_text[which] = text.clone() }
+        }
+        .MarginsOk { page } => {
+            apply_margins(mut s)
+            if !s.setting { cmds.focus(page) }
+        }
+        .MarginsCancel { page } => {
+            s.setting = false
+            cmds.focus(page)
+        }
         .Menu { which, page } => {
             s.menu = if s.menu == which { 0u8 } else { which }
             cmds.focus(page)

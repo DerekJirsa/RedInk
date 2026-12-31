@@ -102,12 +102,12 @@ pub fn body_setup(setup: PageSetup, heads: Heads, library: Vec<Family>) -> PageS
     }
     let out = setup
     let half = setup.height / 2 - 720
-    if above > 0.0 {
-        let need = heads.header_at + (above * 15.0).to_f64().to_u64()
+    if above > 0.0 && !setup.top_fixed {
+        let need = setup.header_at + (above * 15.0).to_f64().to_u64()
         if need > out.top { out.top = if need > half { half } else { need } }
     }
-    if below > 0.0 {
-        let need = heads.footer_at + (below * 15.0).to_f64().to_u64()
+    if below > 0.0 && !setup.bottom_fixed {
+        let need = setup.footer_at + (below * 15.0).to_f64().to_u64()
         if need > out.bottom { out.bottom = if need > half { half } else { need } }
     }
     out

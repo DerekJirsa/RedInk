@@ -15,9 +15,10 @@ priv const STANDARD_COLORS: [str; 10] = ["C00000", "FF0000", "FFC000", "FFFF00",
 pub const TAB_FILE: u8 = 0
 pub const TAB_HOME: u8 = 1
 pub const TAB_INSERT: u8 = 2
-pub const TAB_VIEW: u8 = 3
+pub const TAB_LAYOUT: u8 = 3
+pub const TAB_VIEW: u8 = 4
 /// Shown only while the caret is in a table, like Word's Table Layout.
-pub const TAB_TABLE: u8 = 4
+pub const TAB_TABLE: u8 = 5
 
 pub const MENU_FONT: u8 = 1
 pub const MENU_SIZE: u8 = 2
@@ -25,6 +26,9 @@ pub const MENU_ZOOM: u8 = 3
 pub const MENU_NUMBERS: u8 = 4
 pub const MENU_COLOR: u8 = 5
 pub const MENU_MARKER: u8 = 6
+pub const MENU_MARGINS: u8 = 7
+pub const MENU_ORIENT: u8 = 8
+pub const MENU_PAPER: u8 = 9
 
 /// The fonts the list offers.
 priv const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
@@ -41,7 +45,7 @@ priv enum Icon {
     Bullets, Numbers, Outdent, Indent,
     Table, Picture, PageBreak, Mode,
     RowAdd, RowRemove, ColumnAdd, ColumnRemove,
-    Header, Footer, PageNumber, Link,
+    Header, Footer, PageNumber, Link, Margins, Orientation, Paper,
 }
 
 priv fn grey(level: u8) -> ui.Color { ui.Color.srgb(level, level, level, 1.0) }
@@ -196,6 +200,19 @@ priv fn paint(mut c: ui.canvas.Ctx, icon: Icon) {
         .Link => {
             frame(mut c, 1.5, 6.0, 8.0, 5.0, ink)
             frame(mut c, 6.5, 6.0, 8.0, 5.0, blue)
+        }
+        .Margins => {
+            frame(mut c, 3.0, 2.0, 11.0, 14.0, ink)
+            frame(mut c, 5.0, 4.0, 7.0, 10.0, blue)
+        }
+        .Orientation => {
+            frame(mut c, 2.0, 2.0, 8.0, 12.0, ink)
+            frame(mut c, 6.0, 9.0, 12.0, 8.0, blue)
+        }
+        .Paper => {
+            frame(mut c, 3.0, 2.0, 11.0, 14.0, ink)
+            stroke(mut c, 6.0, 6.0, 11.0, 6.0, blue)
+            stroke(mut c, 6.0, 9.0, 11.0, 9.0, blue)
         }
         .PageBreak => {
             stroke(mut c, 3.5, 1.5, 3.5, 5.5, ink)
@@ -367,6 +384,71 @@ priv fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     v.on_click(Msg.Menu { which: s.menu, page: page })
 }
 
+priv fn layout_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    group(mut v, "setup", "Page Setup", 214.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "margins", "Margins", .Margins, 62.0, Msg.Menu { which: MENU_MARGINS, page: page })
+            large(mut v, mut hint, "orient", "Orientation", .Orientation, 76.0, Msg.Menu { which: MENU_ORIENT, page: page })
+            large(mut v, mut hint, "paper", "Size", .Paper, 56.0, Msg.Menu { which: MENU_PAPER, page: page })
+        }
+    }
+}
+
+/// What the three Page Setup buttons offer. The choice in use is marked.
+priv fn setup_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id) {
+    let now = s.page()
+    let which = s.menu
+    let count: u64 = if which == MENU_MARGINS { 5 } else if which == MENU_ORIENT { 2 } else { 10 }
+    let w: f32 = if which == MENU_ORIENT { 130.0 } else { 300.0 }
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.rect("above", sized_box(1.0, TAB_H + RIBBON_H - 6.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(if which == MENU_MARGINS { 8.0 } else if which == MENU_ORIENT { 70.0 } else { 146.0 }, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..count {
+                    let custom = which == MENU_MARGINS && i == 4
+                    let next = if which == MENU_MARGINS && !custom { now.with_preset(i) } else if which == MENU_ORIENT { now.turned(i == 1) } else if which == MENU_PAPER { now.on_paper(i) } else { now }
+                    let name = if custom {
+                        "Custom Margins..."
+                    } else if which == MENU_MARGINS {
+                        "${MARGIN_NAMES[i]}   top and bottom ${inches_text(next.top)}\", sides ${inches_text(next.left)}\""
+                    } else if which == MENU_ORIENT {
+                        if i == 0 { "Portrait" } else { "Landscape" }
+                    } else {
+                        "${PAPER_NAMES[i]}   ${inches_text(next.width)}\" x ${inches_text(next.height)}\""
+                    }
+                    let msg = if custom { Msg.MarginsOpen { field: address } } else { Msg.Command { act: Act.Setup { page: next }, page: page } }
+                    let used = !custom && next == now
+                    let base = pressable(mut v, used)
+                    v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w - 8.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: base }) { mut v =>
+                        label(mut v, "text", name, w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
+                    }
+                    v.on_click(move msg)
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// Word's Page Setup margins as a bar above the pages.
+priv fn margins_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let names: [str; 6] = ["Top:", "Bottom:", "Left:", "Right:", "Header:", "Footer:"]
+    let keys: [str; 6] = ["m0", "m1", "m2", "m3", "m4", "m5"]
+    let labels: [str; 6] = ["l0", "l1", "l2", "l3", "l4", "l5"]
+    v.row("marginbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..s.margin_text.len() {
+            v.text_box(labels[i].clone(), names[i].clone(), ui.Sizing.Fixed { pt: 52.0 }, ui.Sizing.Hug, ink)
+            v.field(keys[i].clone(), names[i].clone(), s.margin_text[i].clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 56.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.MarginText { which: i, text: text } })
+        }
+        v.button("ok", "OK", Msg.MarginsOk { page: page })
+        v.button("cancel", "Cancel", Msg.MarginsCancel { page: page })
+    }
+}
+
 /// Word's Insert Hyperlink dialog as a bar above the pages.
 priv fn link_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
@@ -420,13 +502,13 @@ priv fn tabs(s: State, mut v: ui.View<Msg>, mut hint: str, tab: u8, page: ui.Id)
         tool(mut v, mut hint, "qundo", "Undo (Ctrl+Z)", .Undo, false, Msg.Command { act: Act.Undo, page: page })
         tool(mut v, mut hint, "qredo", "Redo (Ctrl+Y)", .Redo, false, Msg.Command { act: Act.Redo, page: page })
         v.rect("space", sized_box(18.0, 1.0))
-        let names: [str; 5] = ["File", "Home", "Insert", "View", "Table Layout"]
-        let count: u64 = if s.ed.in_table() { 5 } else { 4 }
+        let names: [str; 6] = ["File", "Home", "Insert", "Layout", "View", "Table Layout"]
+        let count: u64 = if s.ed.in_table() { 6 } else { 5 }
         for i in 0..count {
             let id = i.to_u32().to_u8()
             let shown = id == tab
             let look = v.style(ui.Style { bg: if shown { .Some(grey(51u8)) } else { .None }, hover_bg: .Some(grey(if shown { 51u8 } else { 60u8 })) })
-            let w: f32 = if i == 4 { 100.0 } else { 62.0 }
+            let w: f32 = if i == 5 { 100.0 } else { 62.0 }
             v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: TAB_H }, align: ui.Align.Center, justify: ui.Justify.Center, gap: 2.0, style: look }) { mut v =>
                 label(mut v, "name", names[i].clone(), w - 4.0, 18.0, grey(if shown { 255u8 } else { 205u8 }), ui.Font.sized(13.0, if shown { VIEW_FACE + 1u8 } else { VIEW_FACE }))
                 let under = v.style(ui.Style { bg: if shown { .Some(accent()) } else { .None } })
@@ -832,6 +914,8 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
     let search = center.child("nav").child("search")
     let put_with = center.child("nav").child("with")
     let address = v.scope_id().child("window").child("root").child("linkbar").child("address")
+    // The first box of the margins bar.
+    let margin = v.scope_id().child("window").child("root").child("marginbar").child("m0")
 
     v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.New { page: page })
     v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, Msg.Open { page: page })
@@ -846,7 +930,7 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
     if s.stale || s.nav == NAV_RESULTS || !s.found.is_empty() { refresh_found(mut s) }
 
     let asking = !(s.pending is .Nothing)
-    let height = v.vp().h - TAB_H - RIBBON_H - STATUS_H - (if asking { ASK_H } else { 0.0 }) - (if s.linking { ASK_H } else { 0.0 })
+    let height = v.vp().h - TAB_H - RIBBON_H - STATUS_H - (if asking { ASK_H } else { 0.0 }) - (if s.linking { ASK_H } else { 0.0 }) - (if s.setting { ASK_H } else { 0.0 })
     let room = if height > LINE_H * 2.0 { height } else { LINE_H * 2.0 }
     // A table's tab goes when the caret leaves the table.
     let tab = if s.tab == TAB_TABLE && !s.ed.in_table() { TAB_HOME } else { s.tab }
@@ -860,10 +944,12 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
                 if tab == TAB_FILE { file_tab(mut v, mut hint, page) }
                 if tab == TAB_HOME { home(s, mut v, mut hint, page, search, put_with) }
                 if tab == TAB_INSERT { insert_tab(s, mut v, mut hint, page, address) }
+                if tab == TAB_LAYOUT { layout_tab(mut v, mut hint, page) }
                 if tab == TAB_VIEW { view_tab(s, mut v, mut hint, page) }
                 if tab == TAB_TABLE { table_tab(mut v, mut hint, page) }
             }
             if s.linking { link_bar(s, mut v, page) }
+            if s.setting { margins_bar(s, mut v, page) }
             if asking {
                 v.row("ask", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
                     v.text_box("q", "Save changes first?", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Hug, ui.StyleId.none())
@@ -884,6 +970,7 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
         if s.menu == MENU_ZOOM { zoom_menu(s, mut v, page) }
         if s.menu == MENU_NUMBERS { numbers_menu(s, mut v, page) }
         if s.menu == MENU_COLOR || s.menu == MENU_MARKER { palette(s, mut v, page) }
+        if s.menu == MENU_MARGINS || s.menu == MENU_ORIENT || s.menu == MENU_PAPER { setup_menu(s, mut v, page, margin) }
     }
 }
 

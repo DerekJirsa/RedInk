@@ -529,22 +529,25 @@ pub struct Geometry {
     pub top: f32,
     pub text_w: f32,
     pub text_h: f32,
+    /// From the edge to the header's top and the footer's bottom.
+    pub header: f32,
+    pub footer: f32,
 }
 
 priv fn pixels(twips: u64) -> f32 { twips.to_f64().to_f32() / 15.0 }
 
 /// The page in pixels. Numbers that leave no room for text give the default page.
 pub fn geometry(p: PageSetup) -> Geometry {
-    let usable = p.width <= 31680 && p.height <= 31680
-        && p.width >= p.left + p.right + 720 && p.height >= p.top + p.bottom + 720
-    let s = if usable { p } else { PageSetup {} }
+    let s = if p.fits() { p } else { PageSetup {} }
     Geometry {
         width: pixels(s.width),
         height: pixels(s.height),
-        left: pixels(s.left),
+        left: pixels(s.left + s.gutter),
         top: pixels(s.top),
-        text_w: pixels(s.width - s.left - s.right),
+        text_w: pixels(s.width - s.left - s.right - s.gutter),
         text_h: pixels(s.height - s.top - s.bottom),
+        header: pixels(s.header_at),
+        footer: pixels(s.footer_at),
     }
 }
 

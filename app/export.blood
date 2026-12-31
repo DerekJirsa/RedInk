@@ -485,9 +485,9 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
             let shown = filled(heads.stories[at].text, number_text(heads.start + on, heads.number_style), "${last + 1}")
             let laid = lay_story(shown, page, library, 1, w)
             let top = if part == 0 {
-                heads.header_at.to_f64().to_f32() / 15.0
+                page.header
             } else {
-                page.height - heads.footer_at.to_f64().to_f32() / 15.0 - laid.height
+                page.height - page.footer - laid.height
             }
             for i in 0..laid.lines.len() {
                 let line = laid.lines[i]

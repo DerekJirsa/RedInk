@@ -15,6 +15,7 @@ pub struct Snapshot {
     props: Vec<u32>,
     caret: Pos,
     anchor: Pos,
+    page: PageSetup,
 }
 
 pub const UNDO_LIMIT: u64 = 200
@@ -27,6 +28,8 @@ pub struct Editor {
     pub props: Vec<u32> = [],
     pub paras: Vec<ParaFormat> = [],
     pub sheet: Sheet = Sheet {},
+    /// The paper and margins. It is here so that Undo reaches a change of them.
+    pub page: PageSetup = PageSetup {},
     /// The format chosen with nothing selected, for what is typed next.
     pending: Option<u32> = .None,
     pub caret: Pos = Pos { para: 0, off: 0 },
@@ -387,7 +390,7 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
 }
 
 priv fn Editor.snapshot(e: Editor) -> Snapshot {
-    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor }
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page }
 }
 
 priv fn Editor.restore(mut e: Editor, s: Snapshot) {
@@ -397,6 +400,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.pending = .None
     e.caret = s.caret
     e.anchor = s.anchor
+    e.page = s.page
     e.typing = false
 }
 
@@ -408,6 +412,13 @@ fn Editor.checkpoint(mut e: Editor, typed: bool) {
     }
     e.redone.clear()
     e.typing = typed
+}
+
+/// Changes the paper or the margins, as one step to undo.
+pub fn Editor.set_page(mut e: Editor, page: PageSetup) {
+    if e.page == page { return }
+    e.checkpoint(false)
+    e.page = page
 }
 
 pub fn Editor.undo(mut e: Editor) {

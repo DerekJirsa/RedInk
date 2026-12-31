@@ -34,10 +34,6 @@ pub struct Heads {
     pub start: u64 = 1,
     /// How page numbers are written: the `w:fmt` of `w:pgNumType`.
     pub number_style: str = "",
-    /// From the paper's edge to the header's top and the footer's bottom, in twentieths
-    /// of a point.
-    pub header_at: u64 = 720,
-    pub footer_at: u64 = 720,
 }
 
 priv fn empty_text() -> Rich {
@@ -56,7 +52,7 @@ pub fn Heads.duplicate(h: Heads) -> Heads {
     for i in 0..h.stories.len() {
         slots.push(Story { used: h.stories[i].used, text: h.stories[i].text.clone(), path: h.stories[i].path.clone(), locked: h.stories[i].locked })
     }
-    Heads { stories: move slots, title_page: h.title_page, even_odd: h.even_odd, start: h.start, number_style: h.number_style.clone(), header_at: h.header_at, footer_at: h.footer_at }
+    Heads { stories: move slots, title_page: h.title_page, even_odd: h.even_odd, start: h.start, number_style: h.number_style.clone() }
 }
 
 /// True when both would be written the same.
@@ -414,9 +410,6 @@ pub fn read_heads(data: [u8]) -> Heads {
             } else if kids[i].name == "pgNumType" {
                 heads.number_style = attr_of(element, "fmt") ?? ""
                 heads.start = number(attr_of(element, "start") ?? "", 1)
-            } else if kids[i].name == "pgMar" {
-                heads.header_at = number(attr_of(element, "header") ?? "", heads.header_at)
-                heads.footer_at = number(attr_of(element, "footer") ?? "", heads.footer_at)
             }
         }
     }
@@ -479,6 +472,63 @@ priv fn edit_section(body: str, refs: str, title_page: bool) -> str fails { Docx
         out = "${out[0..root + 11]} xmlns:r=\"${RELATIONS}\"${out[root + 11..out.len()]}"
     }
     out
+}
+
+/// `section` with the paper and margins of `page` in place of its own.
+priv fn with_page(section: str, page: PageSetup) -> str fails { DocxError } {
+    let .Some(open_end) = find_from(section, ">", 0) else { fail DocxError.BadXml }
+    // What a section lists after its paper and margins.
+    let later: Vec<str> = ["paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    let out = section[0..open_end + 1].clone()
+    let placed = false
+    let kids = children(section)
+    for i in 0..kids.len() {
+        if kids[i].name == "pgSz" || kids[i].name == "pgMar" { continue }
+        if !placed && later.contains(kids[i].name.clone()) {
+            out.push(page_elements(page))
+            placed = true
+        }
+        out.push(section[kids[i].start..kids[i].end])
+    }
+    if !placed { out.push(page_elements(page)) }
+    out.push("</w:sectPr>")
+    out
+}
+
+/// A copy of the .docx `data` on the paper and with the margins of `page`, in every
+/// section. A file that already has them is left byte for byte.
+pub fn write_page(data: [u8], page: PageSetup) -> Vec<u8> fails { DocxError } {
+    if read_docx(data)?.page == page { return data.to_vec() }
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let path = main_part(archive)?
+    let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
+    if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
+    let text = body.clone()
+    if find_from(text, "<w:sectPr", 0) is .None {
+        let marks: Vec<str> = ["</w:body>"]
+        text = put_before(text, marks, "<w:sectPr></w:sectPr>")
+    }
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let .Some(at) = find_from(text, "<w:sectPr", from) else { break }
+        let .Some(gt) = find_from(text, ">", at) else { fail DocxError.BadXml }
+        let section = ""
+        let after = gt + 1
+        if text[at..gt].ends_with("/") {
+            section = "${text[at..gt - 1]}></w:sectPr>"
+        } else {
+            let .Some(close) = find_from(text, "</w:sectPr>", gt) else { fail DocxError.BadXml }
+            section = text[at..close + 11].clone()
+            after = close + 11
+        }
+        out.push(text[from..at])
+        out.push(with_page(section, page)?)
+        from = after
+    }
+    out.push(text[from..text.len()])
+    add_part(mut archive, path, out)?
+    zip.Archive.to_bytes(archive)
 }
 
 /// Switches `w:evenAndOddHeaders` in the settings.

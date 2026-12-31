@@ -848,3 +848,50 @@ Limits:
 - Links in headers and footers are kept but cannot be added.
 - Links written as `HYPERLINK` fields are not recognised as links.
 - The PDF shows the look of a link but cannot be clicked.
+
+## 26. Paper size, orientation and margins (2027-01-01)
+
+Method: a string scan of WWLIB.DLL (`docs/evidence/scan_layout.js`) and a controlled experiment that changed
+page settings in Word and read the XML of the saved files (`docs/evidence/experiment_layout.ps1`).
+
+### What static analysis showed
+
+WWLIB holds the element names `pgSz`, `pgMar`, `orient`, `gutter` and `mirrorMargins`, the binary properties
+`sprmSXaPage`, `sprmSDxaLeft` and their siblings, and the names of the Layout tab's three galleries. The
+margin preset values were not found.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| A new document | 612 x 792 pt, margins 72 pt, header and footer 36 pt from the edge, no gutter |
+| Orientation | `w:pgSz` swaps `w:w` and `w:h` and gains `w:orient="landscape"` |
+| Margins on turning | they turn with the paper: new top = old left, right = old top, bottom = old right, left = old bottom; turning back restores them |
+| Changing the paper | the orientation and margins stay |
+| Limits | a side of at most 1584 pt (22"); margins that leave no room for text are refused |
+| Negative top margin | accepted (the header then does not move the body) |
+| Table columns, Header style tab stops | unchanged by new margins |
+| Mirrored margins | `w:mirrorMargins` in `settings.xml`; the gutter is `w:gutter` |
+
+Paper sizes reported by automation: Letter 612 x 792, Legal 612 x 1008, Executive 522 x 756, A3 842 x 1191,
+A4 595 x 842, A5 420 x 595, B4 (JIS) 728.5 x 1032, B5 (JIS) 516 x 729. RedInk uses the standard sizes in
+twentieths of a point, such as 11906 x 16838 for A4.
+
+### What RedInk does
+
+- A Layout tab with Margins (Normal, Narrow, Moderate, Wide, Custom Margins), Orientation and Size (ten
+  papers). The preset values are Office's published ones, not measured.
+- Custom Margins: top, bottom, left, right, header and footer, in inches.
+- Undo and Redo cover page settings. Turning the paper turns the margins as measured.
+- Saving rewrites only `w:pgSz` and `w:pgMar`, in every section, and only when they were changed.
+- Negative margins and the gutter are read, shown and kept. `app/pagesetup.blood` holds the rules.
+
+Checked: in a real window, Narrow, Landscape, A4 and a custom top margin; Word read the same values from the
+recovery copy. Word also opened one of its own files after RedInk changed its page. 144 automated tests pass.
+
+Limits:
+
+- The whole document gets one setting; there is no "apply to this section".
+- No mirrored margins preset or display, and the gutter cannot be set in the app.
+- No columns, breaks or section breaks. The ruler cannot be dragged to set margins.
+- Tables keep their widths when the text gets narrower, as in Word, and can then reach past the margin.

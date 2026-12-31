@@ -12,7 +12,7 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 - [x] Headers, footers and page numbers (24)
 - [x] Text colour, highlight and hyperlinks (25)
-- [ ] Page layout: margins, paper size, orientation
+- [x] Page layout: margins, paper size, orientation (26)
 - [ ] Spell check
 - [ ] Footnotes
 - [ ] Comments
@@ -22,6 +22,7 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+- [ ] Page layout (26): Undo, the header and footer boxes, saving with Save As, a landscape PDF
 - [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web
   address in the browser, Remove Link, the Insert tab's Link button
 - [ ] Highlighting (25): in the exported PDF, and in a header or footer
@@ -48,7 +49,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Headers, footers and page numbers (24)
 
-- [ ] Page number format and starting number; header and footer distance from the edge
+- [ ] Page number format and starting number
 - [ ] A different body start for first, even and other pages
 - [ ] Pictures and tables in headers; content controls, frames and other fields (date, file name)
 - [ ] Headers of earlier sections; Undo that reaches back into a header
@@ -59,6 +60,12 @@ These have automated tests or were built, but were not confirmed in a real windo
 - [ ] Screen tips, picking a bookmark in the Link bar, making bookmarks
 - [ ] Adding links in headers and footers; recognising `HYPERLINK` fields
 - [ ] Clickable links in the PDF
+
+### Page layout (26)
+
+- [ ] Page settings per section, section breaks and columns
+- [ ] Mirrored margins and setting the gutter; margins in centimetres
+- [ ] Dragging margins on the rulers
 
 ### Window and view (21, 22)
 
