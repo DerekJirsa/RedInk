@@ -1,0 +1,364 @@
+namespace redink
+
+// Paragraph styles (`word/styles.xml`) and what they make a paragraph look like.
+// Sizes are in half-points, as `w:sz` has them; spacing is in twentieths of a point.
+
+pub const WORD_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+/// The styles RedInk offers. Sizes, spacing and keep-with-next of the headings are Word's;
+/// the font and the body text are RedInk's own.
+pub const NORMAL_STYLE: str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
+pub const H1_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"360\" w:after=\"80\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/></w:rPr></w:style>"
+pub const H2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+pub const H3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>"
+pub const TITLE_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:spacing w:after=\"80\"/></w:pPr><w:rPr><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/></w:rPr></w:style>"
+pub const LIST_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\"><w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:ind w:left=\"720\"/><w:contextualSpacing/></w:pPr></w:style>"
+priv const DEFAULTS: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl/><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
+
+/// The `styles.xml` of a new document.
+pub fn builtin_styles_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}</w:styles>"
+}
+
+pub struct Style {
+    pub id: str = "",
+    pub name: str = "",
+    pub based_on: str = "",
+    /// The style of the paragraph that Enter starts at this one's end.
+    pub next: str = "",
+    pub ppr: str = "",
+    pub rpr: str = "",
+    /// True for the paragraph style that paragraphs without one have.
+    pub is_default: bool = false,
+}
+
+pub struct Sheet {
+    pub list: Vec<Style> = [],
+    pub ppr_default: str = "",
+    pub rpr_default: str = "",
+    /// The lists of the numbering part.
+    pub numbering: Numbering = Numbering {},
+}
+
+/// A child element of a properties element.
+pub struct Child {
+    pub name: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The value of the attribute with this local name on the first element of `element`.
+pub fn attr_of(element: str, key: str) -> Option<str> {
+    if element.is_empty() { return .None }
+    let data = std.bytes.of_str(element)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(local) = try a.local(buf).to_str() else { break }
+                    if local == key { return .Some(a.value(buf).clone()) }
+                }
+                break
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    .None
+}
+
+/// The direct children of the element `element`.
+pub fn children(element: str) -> Vec<Child> {
+    let out: Vec<Child> = []
+    if element.is_empty() { return out }
+    let data = std.bytes.of_str(element)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let depth: u64 = 0
+    let name = ""
+    let start: u64 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                let opens = token.kind is .StartTag
+                let closes = token.kind is .EndTag
+                let empty = token.kind is .EmptyTag
+                if !(opens || closes || empty) { continue }
+                if (opens || empty) && depth == 1 {
+                    start = token.start
+                    let .Ok(local) = try token.local(buf).to_str() else { break }
+                    name = local.clone()
+                }
+                if (empty && depth == 1) || (closes && depth == 2) {
+                    out.push(Child { name: name.clone(), start: start, end: token.end })
+                }
+                if opens { depth += 1 }
+                if closes && depth > 0 { depth -= 1 }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// The text of the first child called `name`, empty when there is none.
+pub fn child(element: str, name: str) -> str {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name == name { return element[kids[i].start..kids[i].end].clone() }
+    }
+    ""
+}
+
+/// Reads a `styles.xml`. Table and list styles are left out.
+pub fn parse_sheet(data: str) -> Sheet {
+    let sheet = Sheet {}
+    let top = children(data_root(data))
+    let root = data_root(data)
+    for i in 0..top.len() {
+        let element = root[top[i].start..top[i].end].clone()
+        if top[i].name == "docDefaults" {
+            sheet.rpr_default = child(child(element, "rPrDefault"), "rPr")
+            sheet.ppr_default = child(child(element, "pPrDefault"), "pPr")
+        }
+        if top[i].name != "style" { continue }
+        let kind = attr_of(element, "type") ?? "paragraph"
+        if kind != "paragraph" && kind != "character" { continue }
+        let flag = attr_of(element, "default") ?? "0"
+        sheet.list.push(Style {
+            id: attr_of(element, "styleId") ?? "",
+            name: attr_of(child(element, "name"), "val") ?? "",
+            based_on: attr_of(child(element, "basedOn"), "val") ?? "",
+            next: attr_of(child(element, "next"), "val") ?? "",
+            ppr: child(element, "pPr"),
+            rpr: child(element, "rPr"),
+            is_default: kind == "paragraph" && (flag == "1" || flag == "true" || flag == "on"),
+        })
+    }
+    sheet
+}
+
+/// The document element, without the XML declaration before it.
+fn data_root(data: str) -> str {
+    if !data.starts_with("<?xml") { return data.clone() }
+    let at = data.find("?>") catch { _ => return data.clone() }
+    let rest = data[at + 2..data.len()].clone()
+    rest.trim().clone()
+}
+
+pub fn builtin_sheet() -> Sheet { parse_sheet(builtin_styles_xml()) }
+
+pub fn Sheet.find(s: Sheet, id: str) -> Option<u64> {
+    for i in 0..s.list.len() {
+        if s.list[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The id of the style paragraphs have when they name none.
+pub fn Sheet.default_id(s: Sheet) -> str {
+    for i in 0..s.list.len() {
+        if s.list[i].is_default { return s.list[i].id.clone() }
+    }
+    "Normal"
+}
+
+/// The id this document uses for one of RedInk's styles. Word translates ids but not
+/// names, so the name decides.
+pub fn Sheet.local_id(s: Sheet, id: str) -> str {
+    let ours = builtin_sheet()
+    let .Some(at) = ours.find(id) else { return id.clone() }
+    let wanted = std.text.ascii_lower_str(ours.list[at].name)
+    for i in 0..s.list.len() {
+        if std.text.ascii_lower_str(s.list[i].name) == wanted { return s.list[i].id.clone() }
+    }
+    id.clone()
+}
+
+/// RedInk's id for the style `id` of this document, empty when it is not one of ours.
+pub fn Sheet.builtin_id(s: Sheet, id: str) -> str {
+    let ours = builtin_sheet()
+    let name = ""
+    if s.find(id) is .Some(at) { name = std.text.ascii_lower_str(s.list[at].name) }
+    for i in 0..ours.list.len() {
+        if ours.list[i].id == id || std.text.ascii_lower_str(ours.list[i].name) == name { return ours.list[i].id.clone() }
+    }
+    ""
+}
+
+/// How a paragraph is laid out, and what its text looks like before direct formatting.
+@derive(Copy)
+pub struct ParaLook {
+    /// Space before and after, in pixels.
+    pub before: f32 = 0.0,
+    pub after: f32 = 0.0,
+    /// Line spacing: a multiple of single (rule 0), or exact (1) or least (2) pixels.
+    pub line: f32 = 1.0,
+    pub rule: u8 = 0,
+    pub keep_next: bool = false,
+    pub page_before: bool = false,
+    pub widow: bool = true,
+    /// LEFT, CENTER, RIGHT or JUSTIFY.
+    pub align: u8 = 0,
+    /// Indents in pixels; `first` is added to `left` on the first line.
+    pub left: f32 = 0.0,
+    pub right: f32 = 0.0,
+    pub first: f32 = 0.0,
+    /// The list (0 for none) and level.
+    pub num: u64 = 0,
+    pub level: u8 = 0,
+    /// No space to a neighbour of the same style, which `style` numbers.
+    pub contextual: bool = false,
+    pub style: u64 = 0,
+    pub flags: u8 = 0,
+    pub size: u16 = 20,
+    pub color: u32 = 0,
+}
+
+priv fn on_off(element: str) -> bool {
+    let val = attr_of(element, "val") ?? "1"
+    !(val == "0" || val == "false" || val == "off")
+}
+
+priv fn twips(element: str, key: str) -> Option<f32> {
+    let value = attr_of(element, key)?
+    let n = std.num.parse_u64(value) catch { _ => return .None }
+    .Some(n.to_f64().to_f32() / 15.0)
+}
+
+/// A length that may be negative.
+priv fn signed_twips(element: str, key: str) -> Option<f32> {
+    let value = attr_of(element, key)?
+    let below = value.starts_with("-")
+    let digits = if below { value[1..value.len()].clone() } else { value.clone() }
+    let n = std.num.parse_u64(digits) catch { _ => return .None }
+    // Word's limit is 22 inches.
+    if n > 31680 { return .None }
+    let px = n.to_f64().to_f32() / 15.0
+    .Some(if below { 0.0 - px } else { px })
+}
+
+priv fn apply_ind(mut look: ParaLook, element: str) {
+    if signed_twips(element, "left") is .Some(v) { look.left = v }
+    if signed_twips(element, "start") is .Some(v) { look.left = v }
+    if signed_twips(element, "right") is .Some(v) { look.right = v }
+    if signed_twips(element, "end") is .Some(v) { look.right = v }
+    if signed_twips(element, "firstLine") is .Some(v) { look.first = v }
+    if signed_twips(element, "hanging") is .Some(v) { look.first = 0.0 - v }
+}
+
+/// Applies what a `w:pPr` states.
+pub fn apply_ppr(mut look: ParaLook, ppr: str) {
+    let kids = children(ppr)
+    for i in 0..kids.len() {
+        let element = ppr[kids[i].start..kids[i].end].clone()
+        if kids[i].name == "keepNext" { look.keep_next = on_off(element) }
+        if kids[i].name == "pageBreakBefore" { look.page_before = on_off(element) }
+        if kids[i].name == "widowControl" { look.widow = on_off(element) }
+        if kids[i].name == "contextualSpacing" { look.contextual = on_off(element) }
+        if kids[i].name == "numPr" {
+            if attr_of(child(element, "numId"), "val") is .Some(value) {
+                let n = std.num.parse_u64(value) catch { _ => 0 }
+                look.num = n
+            }
+            if attr_of(child(element, "ilvl"), "val") is .Some(value) {
+                let n = std.num.parse_u64(value) catch { _ => 0 }
+                look.level = if n < 9 { (n % 16).to_u32().to_u8() } else { 8u8 }
+            }
+        }
+        if kids[i].name == "ind" { apply_ind(mut look, element) }
+        if kids[i].name == "jc" {
+            let val = attr_of(element, "val") ?? ""
+            look.align = if val == "center" { 1u8 } else if val == "right" || val == "end" { 2u8 } else if val == "both" || val == "distribute" { 3u8 } else { 0u8 }
+        }
+        if kids[i].name != "spacing" { continue }
+        if twips(element, "before") is .Some(v) { look.before = v }
+        if twips(element, "after") is .Some(v) { look.after = v }
+        if attr_of(element, "line") is .Some(value) {
+            let n = std.num.parse_u64(value) catch { _ => 240 }
+            let rule = attr_of(element, "lineRule") ?? "auto"
+            look.rule = if rule == "exact" { 1u8 } else if rule == "atLeast" { 2u8 } else { 0u8 }
+            look.line = n.to_f64().to_f32() / (if look.rule == 0u8 { 240.0 } else { 15.0 })
+        }
+    }
+}
+
+/// Applies what a `w:rPr` of a style states.
+priv fn apply_rpr(mut look: ParaLook, rpr: str) {
+    let run = run_of(rpr)
+    look.flags = (look.flags & (255u8 ^ run.set)) | (run.flags & run.set)
+    if run.size != 0u16 { look.size = run.size }
+    if run.color is .Some(c) { look.color = c }
+}
+
+/// The look of style `id` (empty for the default one), from the defaults through the
+/// styles it is based on. A style the document lacks is taken from RedInk's own.
+pub fn style_look(sheet: Sheet, id: str) -> ParaLook {
+    let look = ParaLook {}
+    apply_ppr(mut look, sheet.ppr_default)
+    apply_rpr(mut look, sheet.rpr_default)
+
+    let ours = builtin_sheet()
+    let ppr: Vec<str> = []
+    let rpr: Vec<str> = []
+    let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
+    for _ in 0..12u64 {
+        if at.is_empty() { break }
+        if sheet.find(at) is .Some(i) {
+            ppr.push(sheet.list[i].ppr.clone())
+            rpr.push(sheet.list[i].rpr.clone())
+            at = sheet.list[i].based_on.clone()
+        } else if ours.find(at) is .Some(i) {
+            ppr.push(ours.list[i].ppr.clone())
+            rpr.push(ours.list[i].rpr.clone())
+            // Its base is the document's own default style.
+            at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
+        } else {
+            break
+        }
+    }
+    // The base first, so that the style itself has the last word.
+    let n = ppr.len()
+    for i in 0..n {
+        apply_ppr(mut look, ppr[n - 1 - i])
+        apply_rpr(mut look, rpr[n - 1 - i])
+    }
+    look
+}
+
+/// How a paragraph is laid out: its style, then its list level, then what it says itself.
+pub fn para_look(sheet: Sheet, style: str, rest: str) -> ParaLook {
+    let look = style_look(sheet, style)
+    if !rest.is_empty() { apply_ppr(mut look, "<w:pPr>${rest}</w:pPr>") }
+    if look.num == 0 { return look }
+    let level = sheet.numbering.level_ppr(look.num, look.level)
+    if level.is_empty() { return look }
+    apply_ppr(mut look, level)
+    // The paragraph's own settings have the last word.
+    if !rest.is_empty() { apply_ppr(mut look, "<w:pPr>${rest}</w:pPr>") }
+    look
+}
+
+/// The style Enter gives the next paragraph at the end of one with style `id`.
+pub fn next_style(sheet: Sheet, id: str) -> str {
+    if id.is_empty() { return "" }
+    let next = ""
+    if sheet.find(id) is .Some(i) {
+        next = sheet.list[i].next.clone()
+    } else {
+        let ours = builtin_sheet()
+        if ours.find(id) is .Some(i) { next = ours.list[i].next.clone() }
+    }
+    if next.is_empty() || next == id { return id.clone() }
+    if next == sheet.default_id() || next == "Normal" { "" } else { next }
+}

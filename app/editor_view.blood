@@ -1,16 +1,13 @@
 namespace redink
 
 // Draws the page and turns mouse and keyboard input into editing actions.
-// Sizes are Word's at 100% zoom: US Letter at 96 dots per inch, 1 inch side margins, 11pt text.
+// Sizes are Word's at 100% zoom: 96 dots per inch, 11pt text, the document's page and margins.
 
-pub const VIEW_PAGE_W: f32 = 816.0
-pub const VIEW_MARGIN_X: f32 = 96.0
-pub const VIEW_MARGIN_Y: f32 = 48.0
-pub const VIEW_TEXT_W: f32 = 624.0
-pub const VIEW_LINE_H: f32 = 20.0
+/// The dark space between two pages.
+pub const VIEW_GAP: f32 = 14.0
 pub const VIEW_TEXT_PT: f32 = 14.667
-/// Window height taken by the buttons, the status line and the page margins.
-pub const VIEW_CHROME_H: f32 = 190.0
+/// Window height taken by the buttons, the status line and the padding.
+pub const VIEW_CHROME_H: f32 = 176.0
 
 /// The first of the four font slots: regular, bold, italic, bold italic.
 pub const VIEW_FACE: u8 = 16
@@ -20,6 +17,7 @@ pub enum Act {
     Type { text: str },
     Enter,
     LineBreak,
+    PageBreak,
     Erase { forward: bool, word: bool },
     Arrow { forward: bool, word: bool, extend: bool },
     /// Up, Down, Page Up, Page Down: `goal` is the x the caret tries to keep.
@@ -39,6 +37,22 @@ pub enum Act {
     Paste { text: str },
     /// Switch bold, italic or underline.
     Toggle { bit: u8 },
+    /// Grow or shrink the font, by one point or along Word's list.
+    Size { grow: bool, one: bool },
+    /// Apply a paragraph style.
+    Style { name: str },
+    /// Align the paragraphs.
+    Align { to: u8 },
+    /// Increase or decrease their indent.
+    Indent { more: bool },
+    /// Move the lines after the first.
+    Hang { more: bool },
+    /// Back to the style's alignment and indents.
+    ResetParagraph,
+    /// The Bullets and Numbering buttons.
+    List { kind: u8 },
+    /// Tab, and Shift+Tab when `back`.
+    Tab { back: bool },
 }
 
 @derive(Copy)
@@ -56,8 +70,8 @@ pub enum Msg {
     Save { page: ui.Id },
     SaveAs { page: ui.Id },
     Export { page: ui.Id },
-    /// The B, I and U buttons.
-    Toggle { bit: u8, page: ui.Id },
+    /// The formatting buttons.
+    Command { act: Act, page: ui.Id },
     /// Needs the system clipboard, so the window loop handles it.
     Clip { what: ClipKind, top: u64, page: Option<ui.Id> },
     /// The answer to "save changes?".
@@ -70,99 +84,135 @@ pub enum Msg {
 
 /// What the input handler needs to know about the frame it was drawn in.
 struct Frame {
-    flags: Vec<Vec<u8>>,
+    inks: Vec<Vec<Ink>>,
+    marks: Vec<Mark>,
     lines: Vec<Line>,
     widths: Widths,
+    page: Geometry,
     /// For each line on screen: its true width divided by its width from the table.
     scales: Vec<f32>,
     top: u64,
+    /// How far down the pages the view starts, and how high it is.
+    scroll: f32,
+    room: f32,
     visible: u64,
     caret_line: u64,
     caret_x: f32,
 }
 
-priv fn text_font(flags: u8) -> ui.Font { ui.Font.sized(VIEW_TEXT_PT, VIEW_FACE + (flags & 3u8)) }
+priv fn text_font(ink: Ink) -> ui.Font { ui.Font.sized(size_px(ink.size), VIEW_FACE + (ink.flags & 3u8)) }
 
 /// The drawn width of `text`, including trailing spaces.
-priv fn exact_width(mut v: ui.View<Msg>, text: str, flags: u8) -> f32 {
+priv fn exact_width(mut v: ui.View<Msg>, text: str, ink: Ink) -> f32 {
     if text.is_empty() { return 0.0 }
-    let marked = "${shown(text)}|"
-    v.measure_text(marked, text_font(flags)) - v.measure_text("|", text_font(flags))
+    let marked = "${text}|"
+    v.measure_text(marked, text_font(ink)) - v.measure_text("|", text_font(ink))
 }
 
+priv fn color_of(rgb: u32) -> ui.Color {
+    ui.Color.srgb(((rgb >> 16u32) & 255u32).to_u8(), ((rgb >> 8u32) & 255u32).to_u8(), (rgb & 255u32).to_u8(), 1.0)
+}
+
+priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color }
+
+priv fn is_gap(piece: str) -> bool { piece == "\t" || piece == PAGE_BREAK }
+
 /// Where the stretch of equal formatting that starts at `from` ends, at most `hi`.
-priv fn stretch_end(flags: Vec<Vec<u8>>, p: u64, from: u64, hi: u64) -> u64 {
-    let look = flags_at(flags, p, from)
-    let to = from + 1
-    while to < hi && flags_at(flags, p, to) == look { to += 1 }
+/// A tab or a page break is a stretch of its own, and so is a space on a justified line.
+priv fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64, hi: u64, justified: bool) -> u64 {
+    let text = paragraphs[p]
+    let to = next_off(text, from)
+    if is_gap(text[from..to]) || (justified && text[from..to] == " ") { return to }
+    let look = ink_at(inks, p, from)
+    while to < hi && same_ink(ink_at(inks, p, to), look) && !is_gap(text[to..next_off(text, to)]) && !(justified && text[to..next_off(text, to)] == " ") {
+        to = next_off(text, to)
+    }
     to
 }
 
-/// The drawn width of bytes `lo..hi` of paragraph `p`.
-priv fn exact_span(mut v: ui.View<Msg>, paragraphs: Vec<str>, flags: Vec<Vec<u8>>, p: u64, lo: u64, hi: u64) -> f32 {
-    let total: f32 = 0.0
-    let from = lo
+/// Where the pen is after drawing one stretch from `x`. `after_tab` is where the layout
+/// puts the text after a tab: the screen takes it from there, so that text a hair wider
+/// than the table says cannot push a tab on to the next stop.
+priv fn stretch_right(mut v: ui.View<Msg>, x: f32, after_tab: f32, piece: str, ink: Ink) -> f32 {
+    if piece == "\t" { return after_tab }
+    if piece == PAGE_BREAK { return x }
+    x + exact_width(mut v, piece, ink)
+}
+
+/// Where the pen is, as drawn, at offset `hi` of the line.
+priv fn exact_pen(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, line: Line, hi: u64, w: Widths) -> f32 {
+    let x = line.indent
+    let from = line.start
     while from < hi {
-        let to = stretch_end(flags, p, from, hi)
-        total += exact_width(mut v, paragraphs[p][from..to].clone(), flags_at(flags, p, from))
+        let to = stretch_end(paragraphs, inks, line.para, from, hi, line.gap > 0.0)
+        let piece = paragraphs[line.para][from..to].clone()
+        let after_tab = if piece == "\t" { pen_at(paragraphs, inks, line.para, line.start, to, line.indent, line.hang, w) } else { 0.0 }
+        x = stretch_right(mut v, x, after_tab, piece, ink_at(inks, line.para, from))
         from = to
     }
-    total
+    x
 }
 
-/// Bold, italic and underline of every byte.
-priv fn shown_flags(ed: Editor) -> Vec<Vec<u8>> {
-    let out: Vec<Vec<u8>> = []
-    for p in 0..ed.styles.len() {
-        let row: Vec<u8> = []
-        for k in 0..ed.styles[p].len() { row.push(ed.formats[ed.styles[p][k].to_u64()].flags) }
-        out.push(move row)
-    }
-    out
+/// Where offset `off` of the line is on screen, from the left margin.
+priv fn exact_x(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, line: Line, off: u64, w: Widths) -> f32 {
+    drawn_x(line, paragraphs[line.para], exact_pen(mut v, paragraphs, inks, line, off, w), off)
 }
 
-priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, flags: Vec<Vec<u8>>) -> Widths {
-    let advance = std.Map.new<u32, f32>()
-    for face in 0u8..4u8 {
-        advance.insert(width_key(32u32, face), exact_width(mut v, " ", face))
-    }
+/// A distance that a rectangle can have: none when it would be to the left of the page.
+priv fn onto(x: f32) -> f32 { if x > 0.0 { x } else { 0.0 } }
+
+/// The same widths the PDF uses, so both break lines alike. Characters the
+/// table lacks are measured.
+priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>) -> Widths {
+    let w = helvetica_widths()
     for p in 0..paragraphs.len() {
         let off: u64 = 0
         for c in paragraphs[p].chars() {
             let code: u32 = c
             let one = std.text.from_scalar(code)
-            let face = flags_at(flags, p, off) & 3u8
+            let face = ink_at(inks, p, off).flags & 3u8
             off += one.len()
-            if code < 32u32 || advance.contains(width_key(code, face)) { continue }
-            advance.insert(width_key(code, face), exact_width(mut v, one, face))
+            if code < 32u32 || w.advance.contains(width_key(code, face)) { continue }
+            w.advance.insert(width_key(code, face), exact_width(mut v, one, Ink { flags: face }))
         }
     }
-    Widths { advance: move advance, other: exact_width(mut v, "n", 0u8) }
+    w
 }
 
-/// The first line to show, so that a caret that just moved is on screen.
-pub fn first_line(top: u64, follow: bool, caret: u64, visible: u64, count: u64) -> u64 {
-    let most = if count > visible { count - visible } else { 0 }
+/// Where line `i` is, measured from the top of the first page.
+priv fn line_y(line: Line, page: Geometry) -> f32 {
+    line.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + line.y
+}
+
+/// The scroll position that puts line `i` at the top: its page's edge when it is the first there.
+priv fn scroll_of(line: Line, page: Geometry) -> f32 {
+    if line.y < 30.0 { line_y(line, page) - page.top - line.y } else { line_y(line, page) - 4.0 }
+}
+
+/// The first line to show, so that a caret that just moved is on screen. `starts` is
+/// the scroll position for each line at the top, `ends` where each line ends.
+pub fn first_line(top: u64, follow: bool, caret: u64, starts: Vec<f32>, ends: Vec<f32>, room: f32) -> u64 {
+    let count = starts.len()
+    // Scrolling stops once the last line is on screen.
+    let most: u64 = 0
+    while most + 1 < count && ends[count - 1] - starts[most] > room { most += 1 }
     if !follow { return if top < most { top } else { most } }
     if caret < top { return caret }
-    if caret >= top + visible { return caret - visible + 1 }
-    top
+    let at = if top < count { top } else { count - 1 }
+    while at < caret && ends[caret] - starts[at] > room { at += 1 }
+    at
 }
 
-/// The position under a point given relative to the page.
+/// The position under a point given relative to the view.
 priv fn hit(paragraphs: Vec<str>, f: Frame, x: f32, y: f32) -> Pos {
-    let row: u64 = 0
-    let edge = VIEW_MARGIN_Y + VIEW_LINE_H
-    while y >= edge && row < f.visible {
-        row += 1
-        edge += VIEW_LINE_H
-    }
-    let i = f.top + row
-    // Dragging above the page selects upwards.
-    if y < VIEW_MARGIN_Y && i > 0 { i -= 1 }
-    if i >= f.lines.len() { i = f.lines.len() - 1 }
+    let at = y + f.scroll
+    // The first line on screen that ends below the point.
+    let i = f.top
+    while i + 1 < f.lines.len() && i + 1 < f.top + f.visible && line_y(f.lines[i], f.page) + f.lines[i].h <= at { i += 1 }
+    // Dragging above the view selects upwards.
+    if y < 0.0 && i > 0 { i -= 1 }
     let scale = if i >= f.top && i - f.top < f.scales.len() { f.scales[i - f.top] } else { 1.0 }
-    pos_at(paragraphs, f.flags, f.lines, i, x - VIEW_MARGIN_X, scale, f.widths)
+    pos_at(paragraphs, f.inks, f.lines, i, x - f.page.left, scale, f.widths)
 }
 
 priv fn vertical(paragraphs: Vec<str>, f: Frame, goal: Option<f32>, down: bool, by: u64, extend: bool) -> Act {
@@ -173,7 +223,7 @@ priv fn vertical(paragraphs: Vec<str>, f: Frame, goal: Option<f32>, down: bool, 
         if f.caret_line < by { 0 } else { f.caret_line - by }
     }
     let x = goal ?? f.caret_x
-    Act.Vertical { at: pos_at(paragraphs, f.flags, f.lines, i, x, 1.0, f.widths), extend: extend, goal: x }
+    Act.Vertical { at: pos_at(paragraphs, f.inks, f.lines, i, x, 1.0, f.widths), extend: extend, goal: x }
 }
 
 priv fn line_start_pos(f: Frame) -> Pos {
@@ -190,8 +240,8 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
     let word = mods.cmd || mods.ctrl
     let shift = mods.shift
     match key {
-        .Enter => .Some(if shift { Act.LineBreak } else { Act.Enter }),
-        .Tab => if word { .None } else { .Some(Act.Type { text: "\t" }) },
+        .Enter => .Some(if word { Act.PageBreak } else if shift { Act.LineBreak } else { Act.Enter }),
+        .Tab => if word { .None } else { .Some(Act.Tab { back: shift }) },
         .Space => if word { .None } else { .Some(Act.Type { text: " " }) },
         .Backspace => .Some(Act.Erase { forward: false, word: word }),
         .Delete => .Some(Act.Erase { forward: true, word: word }),
@@ -215,7 +265,26 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
             .Some(Act.Jump { at: at, extend: shift })
         }
         .Char { ch } => {
-            if !word || mods.opt { return .None }
+            if !word { return .None }
+            if mods.opt {
+                // Word's shortcuts for the headings.
+                if ch == '1' { return .Some(Act.Style { name: "Heading1" }) }
+                if ch == '2' { return .Some(Act.Style { name: "Heading2" }) }
+                if ch == '3' { return .Some(Act.Style { name: "Heading3" }) }
+                return .None
+            }
+            if shift && (ch == 'n' || ch == 'N') { return .Some(Act.Style { name: "Normal" }) }
+            // Word's shortcut for bullets.
+            if shift && (ch == 'l' || ch == 'L') { return .Some(Act.List { kind: BULLETS }) }
+            if ch == 'l' || ch == 'L' { return .Some(Act.Align { to: LEFT }) }
+            if ch == 'e' || ch == 'E' { return .Some(Act.Align { to: CENTER }) }
+            if ch == 'r' || ch == 'R' { return .Some(Act.Align { to: RIGHT }) }
+            if ch == 'j' || ch == 'J' { return .Some(Act.Align { to: JUSTIFY }) }
+            if ch == 'm' || ch == 'M' { return .Some(Act.Indent { more: !shift }) }
+            if ch == 't' || ch == 'T' { return .Some(Act.Hang { more: !shift }) }
+            if ch == 'q' || ch == 'Q' { return .Some(Act.ResetParagraph) }
+            if ch == ']' { return .Some(Act.Size { grow: true, one: true }) }
+            if ch == '[' { return .Some(Act.Size { grow: false, one: true }) }
             if ch == 'a' || ch == 'A' { return .Some(Act.SelectAll) }
             if ch == 'z' || ch == 'Z' { return .Some(if shift { Act.Redo } else { Act.Undo }) }
             if ch == 'y' || ch == 'Y' { return .Some(Act.Redo) }
@@ -254,10 +323,10 @@ priv fn scroll_target(f: Frame, dy: f32, precise: bool) -> u64 {
     let size = if dy < 0.0 { 0.0 - dy } else { dy }
     let steps: u64 = 1
     if precise {
-        let covered = VIEW_LINE_H * 2.0
+        let covered = LINE_H * 2.0
         while size >= covered && steps < f.visible {
             steps += 1
-            covered += VIEW_LINE_H
+            covered += LINE_H
         }
     } else {
         steps = 3
@@ -318,18 +387,19 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64) {
     let line = f.lines[i]
     let text = s.ed.paragraphs[line.para]
     let (from, to) = s.ed.ordered()
-    let black_ink = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
-    let tall = ui.Sizing.Fixed { pt: VIEW_LINE_H }
+    let tall = ui.Sizing.Fixed { pt: line.h }
+    // Text of different sizes stands on one baseline.
+    let baseline = size_px(line.size) * ASCENT_PART + line.raise
 
     v.stack("s", ui.Box { h: tall }) { mut v =>
         if s.ed.has_selection() && line.para >= from.para && line.para <= to.para {
             let lo = if line.para == from.para && from.off > line.start { from.off } else { line.start }
             let hi = if line.para == to.para && to.off < line.end { to.off } else { line.end }
             // A selected paragraph break shows as a small block after the last line.
-            let breaks = line.para < to.para && line.end == text.len()
+            let breaks = line.para < to.para && (line.end == text.len() || (line.breaks && line.end + 1 == text.len()))
             if lo < hi || (breaks && lo <= hi) {
-                let x0 = exact_span(mut v, s.ed.paragraphs, f.flags, line.para, line.start, lo)
-                let x1 = exact_span(mut v, s.ed.paragraphs, f.flags, line.para, line.start, hi) + (if breaks { 5.0 } else { 0.0 })
+                let x0 = onto(f.page.left + exact_x(mut v, s.ed.paragraphs, f.inks, line, lo, f.widths))
+                let x1 = onto(f.page.left + exact_x(mut v, s.ed.paragraphs, f.inks, line, hi, f.widths)) + (if breaks { 5.0 } else { 0.0 })
                 let blue = v.style(ui.Style { bg: .Some(ui.Color.srgb(180u8, 213u8, 254u8, 1.0)) })
                 v.row("sel", ui.Box { h: tall }) { mut v =>
                     v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 }, h: tall })
@@ -337,89 +407,174 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64) {
                 }
             }
         }
-        // Each stretch of equal formatting is its own piece of text, placed after the ones before.
-        let from = line.start
-        let x: f32 = 0.0
-        let n: u64 = 0
-        while from < line.end {
-            let to = stretch_end(f.flags, line.para, from, line.end)
-            let look = flags_at(f.flags, line.para, from)
-            let wide = exact_width(mut v, text[from..to].clone(), look)
-            let ink = v.style(ui.Style { color: .Some(black_ink), font: text_font(look) })
-            v.row_ix(n * 2, ui.Box { h: tall }) { mut v =>
-                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: tall })
-                v.text_box("t", shown(text[from..to].clone()), ui.Sizing.Fixed { pt: VIEW_TEXT_W + 80.0 }, tall, ink)
-            }
-            if (look & UNDERLINE) != 0u8 {
-                let rule = v.style(ui.Style { bg: .Some(black_ink) })
-                v.col_ix(n * 2 + 1, ui.Box { h: tall }) { mut v =>
-                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: VIEW_LINE_H - 3.0 } })
-                    v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
-                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: 1.0 } })
-                        v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: 1.0 }, style: rule })
+        if line.start == 0 {
+            for m in 0..f.marks.len() {
+                if f.marks[m].para != line.para { continue }
+                let look = f.marks[m].ink
+                let x = onto(f.page.left + f.marks[m].x + line.shift)
+                let above = baseline - size_px(look.size) * ASCENT_PART
+                let box_h = size_px(look.size) * 1.15
+                let ink = v.style(ui.Style { color: .Some(color_of(look.color)), font: text_font(look) })
+                v.col("mark", ui.Box { h: tall }) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above } })
+                    v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: box_h } })
+                        v.text_box("t", f.marks[m].text.clone(), ui.Sizing.Fixed { pt: 120.0 }, ui.Sizing.Fixed { pt: box_h }, ink)
                     }
                 }
             }
-            x += wide
-            from = to
+        }
+        // Each stretch of equal formatting is its own piece of text, placed after the ones before.
+        let start = line.start
+        let pen = line.indent
+        let n: u64 = 0
+        while start < line.end {
+            let end = stretch_end(s.ed.paragraphs, f.inks, line.para, start, line.end, line.gap > 0.0)
+            let look = ink_at(f.inks, line.para, start)
+            let piece = text[start..end].clone()
+            let after_tab = if piece == "\t" { pen_at(s.ed.paragraphs, f.inks, line.para, line.start, end, line.indent, line.hang, f.widths) } else { 0.0 }
+            let next = stretch_right(mut v, pen, after_tab, piece, look)
+            let x = onto(f.page.left + drawn_x(line, text, pen, start))
+            // A stretched space is wider than the pen's step.
+            let wide = onto(f.page.left + drawn_x(line, text, next, end)) - x
+            let above = baseline - size_px(look.size) * ASCENT_PART
+            let box_h = size_px(look.size) * 1.15
+            if piece != "\t" {
+                let ink = v.style(ui.Style { color: .Some(color_of(look.color)), font: text_font(look) })
+                v.col_ix(n * 2, ui.Box { h: tall }) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above } })
+                    v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: box_h } })
+                        v.text_box("t", piece.clone(), ui.Sizing.Fixed { pt: f.page.text_w + 80.0 }, ui.Sizing.Fixed { pt: box_h }, ink)
+                    }
+                }
+            }
+            if (look.flags & UNDERLINE) != 0u8 {
+                let rule = v.style(ui.Style { bg: .Some(color_of(look.color)) })
+                let thick = size_px(look.size) / 15.0
+                v.col_ix(n * 2 + 1, ui.Box { h: tall }) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: baseline + 1.5 } })
+                    v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: thick } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: thick } })
+                        v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: thick }, style: rule })
+                    }
+                }
+            }
+            pen = next
+            start = end
             n += 1
+        }
+        if line.breaks {
+            let grey = v.style(ui.Style { color: .Some(ui.Color.srgb(120u8, 120u8, 120u8, 1.0)), font: text_font(Ink {}) })
+            v.row("break", ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(f.page.left + drawn_x(line, text, pen, line.end)) + 6.0 }, h: tall })
+                v.text_box("t", "- - - - - - - -  Page break  - - - - - - - -", ui.Sizing.Fixed { pt: 320.0 }, tall, grey)
+            }
         }
         if i == f.caret_line {
             let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
             v.row("caret", ui.Box { h: tall }) { mut v =>
-                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: f.caret_x }, h: tall })
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(f.page.left + f.caret_x) }, h: tall })
                 v.rect("bar", ui.Box { w: ui.Sizing.Fixed { pt: 1.5 }, h: tall, style: black })
             }
         }
     }
 }
 
-/// The white page with the text on it.
+/// The white pages with the text on them.
 pub fn draw_page(s: State, mut v: ui.View<Msg>) {
-    let flags = shown_flags(s.ed)
-    let widths = measure_widths(mut v, s.ed.paragraphs, flags)
-    let lines = wrap(s.ed.paragraphs, flags, VIEW_TEXT_W, widths)
+    let text = s.ed.rich()
+    let (looks, inks) = rich_looks(text)
+    let widths = measure_widths(mut v, s.ed.paragraphs, inks)
+    let marks = list_marks(text, mut looks, inks, widths)
+    let page = geometry(s.page)
+    let lines = wrap(s.ed.paragraphs, inks, looks, page.text_w, widths)
+    make_room(mut lines, marks)
+    paginate(mut lines, looks, page.text_h)
 
-    let room = v.vp().h - VIEW_CHROME_H
-    let visible: u64 = 1
-    let used = VIEW_LINE_H * 2.0
-    while used <= room {
-        visible += 1
-        used += VIEW_LINE_H
+    let asking = if s.pending is .Nothing { 0.0 } else { 40.0 }
+    let height = v.vp().h - VIEW_CHROME_H - asking
+    let room = if height > LINE_H * 2.0 { height } else { LINE_H * 2.0 }
+    let starts: Vec<f32> = []
+    let ends: Vec<f32> = []
+    for i in 0..lines.len() {
+        starts.push(scroll_of(lines[i], page))
+        ends.push(line_y(lines[i], page) + lines[i].h)
     }
 
     let caret_line = line_of(lines, s.ed.caret)
-    let top = first_line(s.top, s.follow, caret_line, visible, lines.len())
+    let top = first_line(s.top, s.follow, caret_line, starts, ends, room)
+    let scroll = starts[top]
     let at = lines[caret_line]
-    let caret_x = exact_span(mut v, s.ed.paragraphs, flags, at.para, at.start, s.ed.caret.off)
+    let caret_x = exact_x(mut v, s.ed.paragraphs, inks, at, s.ed.caret.off, widths)
 
     let scales: Vec<f32> = []
-    for row in 0..visible {
-        if top + row >= lines.len() { break }
-        let line = lines[top + row]
-        let table = span_width(s.ed.paragraphs, flags, line.para, line.start, line.end, widths)
-        let drawn = exact_span(mut v, s.ed.paragraphs, flags, line.para, line.start, line.end)
+    let i = top
+    while i < lines.len() && ends[i] - scroll <= room {
+        let line = lines[i]
+        let table = pen_at(s.ed.paragraphs, inks, line.para, line.start, line.end, line.indent, line.hang, widths) - line.indent
+        let drawn = exact_pen(mut v, s.ed.paragraphs, inks, line, line.end, widths) - line.indent
         scales.push(if table > 0.0 { drawn / table } else { 1.0 })
+        i += 1
     }
+    let visible = if scales.is_empty() { 1 } else { scales.len() }
+    let pages = lines[lines.len() - 1].page + 1
+    let where = "Page ${at.page + 1} of ${pages}"
 
     let frame = Frame {
-        flags: move flags,
+        inks: move inks,
+        marks: move marks,
         lines: move lines,
         widths: move widths,
+        page: page,
         scales: move scales,
         top: top,
+        scroll: scroll,
+        room: room,
         visible: visible,
         caret_line: caret_line,
         caret_x: caret_x,
     }
 
-    let paper = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
-        pad: ui.Insets { left: VIEW_MARGIN_X, top: VIEW_MARGIN_Y, right: VIEW_MARGIN_X, bottom: VIEW_MARGIN_Y },
-    })
-    v.col("page", ui.Box { w: ui.Sizing.Fixed { pt: VIEW_PAGE_W }, h: .Fill, style: paper }) { mut v =>
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
+    let wide = ui.Sizing.Fixed { pt: page.width }
+    v.stack("page", ui.Box { w: wide, h: .Fill }) { mut v =>
+        // The sheets that are at least partly on screen.
+        v.stack("sheets", ui.Box { w: wide, h: .Fill }) { mut v =>
+            let sheet: f32 = 0.0
+            for p in 0..pages {
+                let y0 = if sheet > scroll { sheet - scroll } else { 0.0 }
+                let under = sheet + page.height - scroll
+                let y1 = if under < room { under } else { room }
+                if y1 > y0 {
+                    v.col_ix(p, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: y0 } })
+                        v.rect("sheet", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: y1 - y0 }, style: paper })
+                    }
+                }
+                sheet += page.height + VIEW_GAP
+            }
+        }
         for row in 0..frame.scales.len() {
-            v.col_ix(row, ui.Box {}) { mut v => draw_line(s, mut v, frame, frame.top + row) }
+            let line = frame.lines[frame.top + row]
+            v.col_ix(row, ui.Box {}) { mut v =>
+                v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) - scroll } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h } }) { mut v =>
+                    draw_line(s, mut v, frame, frame.top + row)
+                }
+            }
+        }
+        let chip = v.style(ui.Style {
+            color: .Some(ui.Color.srgb(200u8, 200u8, 200u8, 1.0)),
+            font: text_font(Ink {}),
+        })
+        // Below the pages, so that it never covers text.
+        v.col("where", ui.Box {}) { mut v =>
+            v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: room + 3.0 } })
+            v.row("at", ui.Box {}) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: page.width - 108.0 }, h: ui.Sizing.Fixed { pt: 18.0 } })
+                v.text_box("t", where.clone(), ui.Sizing.Fixed { pt: 100.0 }, ui.Sizing.Fixed { pt: 18.0 }, chip)
+            }
         }
     }
     v.on_input(|move e| on_page(s, frame, e))

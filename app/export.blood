@@ -1,21 +1,10 @@
 namespace redink
 
 // Module 4: export paragraphs to PDF.
-// US Letter, one-inch margins, 11 pt Helvetica in its four styles (built-in PDF fonts,
-// so nothing is embedded).
-// Lengths are whole thousandths of a point, so glyph widths need no fractions.
+// The document's page and margins, 11 pt Helvetica in its four styles (built-in PDF fonts,
+// so nothing is embedded). Lines and pages are broken by layout.blood, as on screen.
+// Output lengths are thousandths of a point.
 
-priv const PAGE_W: u64 = 612000
-priv const PAGE_H: u64 = 792000
-priv const MARGIN: u64 = 72000
-priv const SIZE: u64 = 11
-priv const LEADING: u64 = 14000
-priv const PARAGRAPH_GAP: u64 = 6000
-priv const TAB: u64 = 36000
-/// Baseline of a page's first line.
-priv const TOP: u64 = 706000
-
-/// Helvetica advance widths for WinAnsi bytes 32..=255, per 1000 units of font size.
 priv const WIDTHS: [u64; 224] = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 0, 556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 552, 400, 549, 333, 333, 333, 576, 537, 333, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 549, 611, 556, 556, 556, 556, 500, 556, 500]
 
 /// Helvetica-Bold advance widths, taken from Arial Bold, which has the same ones.
@@ -33,9 +22,31 @@ priv fn win_ansi(u: u32) -> u8 {
     }
 }
 
-priv fn width(code: u8, flags: u8) -> u64 {
+/// The characters outside Latin-1 that WinAnsi has.
+priv const SPECIAL: [u32; 27] = [8364, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 381, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 382, 376]
+
+priv fn units(code: u8, face: u8) -> u64 {
     let at = code.to_u64() - 32
-    (if (flags & BOLD) != 0u8 { BOLD_WIDTHS[at] } else { WIDTHS[at] }) * SIZE
+    if (face & BOLD) != 0u8 { BOLD_WIDTHS[at] } else { WIDTHS[at] }
+}
+
+/// Thousandths of the font size as pixels at 96 per inch.
+priv fn to_pixels(n: u64) -> f32 { n.to_f64().to_f32() * 11.0 * 96.0 / 72.0 / 1000.0 }
+
+priv fn add_width(mut w: Widths, u: u32) {
+    let code = win_ansi(u)
+    for face in 0u8..4u8 {
+        w.advance.insert(width_key(u, face), to_pixels(units(code, face)))
+    }
+}
+
+/// The widths of the PDF's fonts, in pixels, as the layout wants them.
+pub fn helvetica_widths() -> Widths {
+    let w = Widths { advance: std.Map.new<u32, f32>(), other: to_pixels(556) }
+    for u in 32u32..127u32 { add_width(mut w, u) }
+    for u in 160u32..256u32 { add_width(mut w, u) }
+    for u in SPECIAL { add_width(mut w, u) }
+    w
 }
 
 /// A finished PDF, and how many characters had to be shown as '?'.
@@ -43,16 +54,6 @@ pub struct Exported {
     pub data: Vec<u8>,
     pub pages: u64,
     pub replaced: u64,
-}
-
-/// The page being filled, and the pages already full.
-priv struct Layout {
-    pages: Vec<Vec<u8>> = [],
-    page: std.bytes.Bytes,
-    /// Baseline of the current line, measured from the bottom of the page.
-    y: u64 = TOP,
-    x: u64 = MARGIN,
-    replaced: u64 = 0,
 }
 
 priv fn push_length(mut out: std.bytes.Bytes, v: u64) {
@@ -64,111 +65,130 @@ priv fn push_length(mut out: std.bytes.Bytes, v: u64) {
     out.push_byte('0' + (part % 10).to_u8())
 }
 
-/// A line under `wide` thousandths of the current line.
-priv fn underline(mut l: Layout, at: u64, wide: u64) {
-    push_length(mut l.page, at)
-    l.page.push_byte(' ')
-    push_length(mut l.page, l.y - 1600)
-    l.page.push_byte(' ')
-    push_length(mut l.page, wide)
-    l.page.push_str(" 0.6 re f\n")
+/// A line under `wide` thousandths of the baseline `y`, for text of `size` half-points.
+priv fn underline(mut page: std.bytes.Bytes, at: u64, y: u64, wide: u64, size: u16) {
+    let points_: u64 = size.to_u64() * 500
+    push_length(mut page, at)
+    page.push_byte(' ')
+    push_length(mut page, y - points_ * 145 / 1000)
+    page.push_byte(' ')
+    push_length(mut page, wide)
+    page.push_byte(' ')
+    push_length(mut page, points_ * 55 / 1000)
+    page.push_str(" re f\n")
 }
 
-/// Writes `text` (WinAnsi bytes) in one style at `at` on the current line.
-priv fn place(mut l: Layout, at: u64, text: [u8], flags: u8) {
+/// Sets the fill colour from 0xRRGGBB.
+priv fn color(mut page: std.bytes.Bytes, rgb: u32) {
+    for shift in [16u32, 8u32, 0u32] {
+        push_length(mut page, ((rgb >> shift) & 255u32).to_u64() * 1000 / 255)
+        page.push_byte(' ')
+    }
+    page.push_str("rg\n")
+}
+
+/// Writes `text` (WinAnsi bytes) in one look at `at` on the baseline `y`.
+priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) {
     if text.is_empty() { return }
     // /F1 to /F4: regular, bold, italic, bold italic.
-    l.page.push_str("BT /F")
-    l.page.push_u64((flags & 3u8).to_u64() + 1)
-    l.page.push_byte(' ')
-    l.page.push_u64(SIZE)
-    l.page.push_str(" Tf ")
-    push_length(mut l.page, at)
-    l.page.push_byte(' ')
-    push_length(mut l.page, l.y)
-    l.page.push_str(" Td (")
-    let wide: u64 = 0
+    page.push_str("BT /F")
+    page.push_u64((ink.flags & 3u8).to_u64() + 1)
+    page.push_byte(' ')
+    page.push_u64(ink.size.to_u64() / 2)
+    if ink.size % 2u16 == 1u16 { page.push_str(".5") }
+    page.push_str(" Tf ")
+    push_length(mut page, at)
+    page.push_byte(' ')
+    push_length(mut page, y)
+    page.push_str(" Td (")
     for i in 0..text.len() {
-        if text[i] == '(' || text[i] == ')' || text[i] == '\\' { l.page.push_byte('\\') }
-        l.page.push_byte(text[i])
-        wide += width(text[i], flags)
+        if text[i] == '(' || text[i] == ')' || text[i] == '\\' { page.push_byte('\\') }
+        page.push_byte(text[i])
     }
-    l.page.push_str(") Tj ET\n")
-    if (flags & UNDERLINE) != 0u8 { underline(mut l, at, wide) }
+    page.push_str(") Tj ET\n")
 }
 
-priv fn finish_page(mut l: Layout) {
-    l.pages.push(l.page.view_of().to_vec())
-    l.page.clear()
-    l.y = TOP
-}
+/// Pixels at 96 per inch as thousandths of a point.
+priv fn points(px: f32) -> u64 { (px * 750.0 + 0.5).to_f64().to_u64() }
 
-priv fn new_line(mut l: Layout) {
-    l.x = MARGIN
-    if l.y < MARGIN + LEADING {
-        finish_page(mut l)
-    } else {
-        l.y -= LEADING
-    }
-}
+priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color }
 
-/// Adds one word, moving it to the next line when it does not fit.
-/// A word wider than a whole line is split between characters.
-priv fn add_word(mut l: Layout, word: [u8], looks: [u8]) {
-    let total: u64 = 0
-    for i in 0..word.len() { total += width(word[i], looks[i]) }
-    if l.x > MARGIN && l.x + total > PAGE_W - MARGIN { new_line(mut l) }
-
-    let from: u64 = 0
-    let at = l.x
-    for i in 0..word.len() {
-        let w = width(word[i], looks[i])
-        let wraps = l.x > MARGIN && l.x + w > PAGE_W - MARGIN
-        if wraps || (i > from && looks[i] != looks[from]) {
-            place(mut l, at, word[from..i], looks[from])
-            if wraps { new_line(mut l) }
-            from = i
-            at = l.x
-        }
-        l.x += w
-    }
-    if from < word.len() { place(mut l, at, word[from..word.len()], looks[from]) }
-}
-
-/// Lays out paragraph `p`, starting on the current line.
-priv fn add_paragraph(mut l: Layout, text: Rich, p: u64) {
+/// Draws one line of the layout; returns how many characters had to be shown as '?'.
+priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64) -> u64 {
+    let whole = text.paragraphs[line.para]
+    let replaced: u64 = 0
     let word = std.bytes.Bytes.new()
-    let looks = std.bytes.Bytes.new()
-    let off: u64 = 0
-    for c in text.paragraphs[p].chars() {
-        let u: u32 = c
-        let flags = text.formats[text.styles[p][off].to_u64()].flags
-        let one = std.text.from_scalar(u)
-        off += one.len()
-        if u == ' ' || u == '\t' || u == '\n' {
-            add_word(mut l, word.view_of(), looks.view_of())
+    // The stretch being collected: where it starts and ends, and how it looks.
+    let start_x: f32 = 0.0
+    let end_x: f32 = 0.0
+    let look = Ink {}
+    let pen = line.indent
+    let off = line.start
+    loop {
+        let done = off >= line.end
+        let end = if done { off } else { next_off(whole, off) }
+        let piece = whole[off..end]
+        let now = ink_at(inks, line.para, off)
+        // A stretched space ends a word: the next one starts further on.
+        let spread = line.gap > 0.0 && piece == " "
+        let gap = done || piece == "\t" || spread
+        if !word.is_empty() && (gap || !same_look(now, look)) {
+            if look.color != 0u32 { color(mut page, look.color) }
+            place(mut page, points(left + start_x), y, word.view_of(), look)
+            if (look.flags & UNDERLINE) != 0u8 { underline(mut page, points(left + start_x), y, points(end_x - start_x), look.size) }
+            if look.color != 0u32 { color(mut page, 0u32) }
             word.clear()
-            looks.clear()
-            if u == '\n' {
-                new_line(mut l)
-                continue
-            }
-            let before = l.x
-            if u == '\t' {
-                // Tab stops every half inch, like Word's default.
-                l.x = MARGIN + ((l.x - MARGIN) / TAB + 1) * TAB
-            } else {
-                l.x += width(' ', flags)
-            }
-            if (flags & UNDERLINE) != 0u8 && l.x <= PAGE_W - MARGIN { underline(mut l, before, l.x - before) }
-        } else if u >= 32 {
-            let code = win_ansi(u)
-            if code == '?' && u != '?' { l.replaced += 1 }
-            word.push_byte(code)
-            looks.push_byte(flags)
         }
+        if done { break }
+        let next = pen_step(pen, piece, now, line.hang, w)
+        let x = drawn_x(line, whole, pen, off)
+        if piece == "\t" || spread {
+            let wide = drawn_x(line, whole, next, end) - x
+            if (now.flags & UNDERLINE) != 0u8 { underline(mut page, points(left + x), y, points(wide), now.size) }
+        } else {
+            for c in piece.chars() {
+                let u: u32 = c
+                if u < 32 { continue }
+                let code = win_ansi(u)
+                if code == '?' && u != '?' { replaced += 1 }
+                if word.is_empty() {
+                    start_x = x
+                    look = now
+                }
+                word.push_byte(code)
+                end_x = drawn_x(line, whole, next, end)
+            }
+        }
+        pen = next
+        off = end
     }
-    add_word(mut l, word.view_of(), looks.view_of())
+    replaced
+}
+
+/// A list marker on the baseline `y`.
+priv fn draw_mark(mut page: std.bytes.Bytes, mark: Mark, left: f32, y: u64) {
+    let ink = mark.ink
+    if ink.color != 0u32 { color(mut page, ink.color) }
+    let at = points(left + mark.x)
+    if mark.text == SQUARE {
+        let side = ink.size.to_u64() * 500 * 28 / 100
+        push_length(mut page, at)
+        page.push_byte(' ')
+        push_length(mut page, y + side / 2)
+        page.push_byte(' ')
+        push_length(mut page, side)
+        page.push_byte(' ')
+        push_length(mut page, side)
+        page.push_str(" re f\n")
+    } else {
+        let bytes = std.bytes.Bytes.new()
+        for c in mark.text.chars() {
+            let u: u32 = c
+            bytes.push_byte(win_ansi(u))
+        }
+        place(mut page, at, y, bytes.view_of(), ink)
+    }
+    if ink.color != 0u32 { color(mut page, 0u32) }
 }
 
 priv fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
@@ -178,7 +198,7 @@ priv fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
 }
 
 /// Assembles the file: objects 1 catalog, 2 page tree, 3-6 fonts, then a page and its content each.
-priv fn write_file(pages: Vec<Vec<u8>>) -> Vec<u8> {
+priv fn write_file(pages: Vec<Vec<u8>>, width: u64, height: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     let offsets: Vec<u64> = []
     out.push_str("%PDF-1.4\n")
@@ -204,9 +224,9 @@ priv fn write_file(pages: Vec<Vec<u8>>) -> Vec<u8> {
     for i in 0..pages.len() {
         begin_object(mut out, mut offsets)
         out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
-        out.push_u64(PAGE_W / 1000)
+        push_length(mut out, width)
         out.push_byte(' ')
-        out.push_u64(PAGE_H / 1000)
+        push_length(mut out, height)
         out.push_str("] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ")
         out.push_u64(8 + i * 2)
         out.push_str(" 0 R >>\nendobj\n")
@@ -239,18 +259,47 @@ priv fn write_file(pages: Vec<Vec<u8>>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// The text on the default page.
+pub fn export_pdf(text: Rich) -> Exported { export_pdf_on(text, PageSetup {}) }
+
 /// Lays the text out on pages and returns the PDF.
-pub fn export_pdf(text: Rich) -> Exported {
-    let l = Layout { page: std.bytes.Bytes.new() }
-    for i in 0..text.paragraphs.len() {
-        if i > 0 {
-            new_line(mut l)
-            // No gap at the top of a fresh page.
-            if l.y < TOP && l.y >= MARGIN + PARAGRAPH_GAP { l.y -= PARAGRAPH_GAP }
+pub fn export_pdf_on(text: Rich, setup: PageSetup) -> Exported {
+    let page = geometry(setup)
+    let (looks, inks) = rich_looks(text)
+    let w = helvetica_widths()
+    // A character the fonts lack is drawn as '?', so it takes that width here.
+    for p in 0..text.paragraphs.len() {
+        for c in text.paragraphs[p].chars() {
+            let u: u32 = c
+            if u >= 32 && !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
         }
-        add_paragraph(mut l, text, i)
     }
-    finish_page(mut l)
-    let pages = l.pages.len()
-    Exported { data: write_file(l.pages), pages, replaced: l.replaced }
+    let marks = list_marks(text, mut looks, inks, w)
+    let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
+    make_room(mut lines, marks)
+    paginate(mut lines, looks, page.text_h)
+
+    let pages: Vec<Vec<u8>> = []
+    let current = std.bytes.Bytes.new()
+    let replaced: u64 = 0
+    let on: u64 = 0
+    let height = points(page.height)
+    for i in 0..lines.len() {
+        let line = lines[i]
+        while on < line.page {
+            pages.push(current.view_of().to_vec())
+            current.clear()
+            on += 1
+        }
+        let y = height - points(page.top + line.y + line.raise + size_px(line.size) * ASCENT_PART)
+        replaced += draw_text(mut current, text, inks, line, w, page.left, y)
+        if line.start == 0 {
+            for m in 0..marks.len() {
+                if marks[m].para == line.para { draw_mark(mut current, marks[m], page.left + line.shift, y) }
+            }
+        }
+    }
+    pages.push(current.view_of().to_vec())
+    let count = pages.len()
+    Exported { data: write_file(pages, points(page.width), height), pages: count, replaced }
 }

@@ -1,0 +1,150 @@
+namespace redink
+
+// Font sizes and paragraph styles. The Enter and Backspace rules are what Word 16.0 did
+// in docs/evidence/experiment_styles.ps1.
+
+priv fn empty() -> Editor {
+    let none: Vec<str> = []
+    Editor.open(none)
+}
+
+priv fn select_all_of(mut e: Editor, p: u64) {
+    e.place(Pos { para: p, off: 0 }, false)
+    e.place(Pos { para: p, off: e.paragraphs[p].len() }, true)
+}
+
+test "a heading is larger, coloured and followed by ordinary text" {
+    let e = empty()
+    e.insert("Head")
+    e.set_style("Heading1")
+    assert e.current_style() == "Heading1" && e.shown_size() == 40u16
+    let (looks, inks) = rich_looks(e.rich())
+    assert inks[0][0].size == 40u16 && inks[0][0].color == 0x2F5496u32 && looks[0].keep_next
+    e.enter()
+    assert e.current_style() == "Normal" && e.shown_size() == 22u16
+    e.insert("body")
+    assert e.style_of(0) == "Heading1" && e.style_of(1).is_empty()
+}
+
+test "Enter inside a heading or at its start keeps the style" {
+    let e = empty()
+    e.insert("Head")
+    e.set_style("Heading2")
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.enter()
+    assert e.style_of(0) == "Heading2" && e.style_of(1) == "Heading2"
+    e.undo()
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.enter()
+    assert e.style_of(0) == "Heading2" && e.style_of(1) == "Heading2"
+}
+
+test "joined paragraphs take the first one's style, unless it was empty" {
+    let e = empty()
+    e.insert("Head")
+    e.set_style("Heading1")
+    e.enter()
+    e.insert("body")
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.erase(false, false)
+    assert e.paragraphs.len() == 1 && e.style_of(0) == "Heading1"
+    e.undo()
+    assert e.style_of(1).is_empty()
+
+    let f = empty()
+    f.enter()
+    f.insert("Head")
+    f.set_style("Heading1")
+    f.place(Pos { para: 1, off: 0 }, false)
+    f.erase(false, false)
+    assert f.paragraphs.len() == 1 && f.style_of(0) == "Heading1"
+}
+
+test "Grow and Shrink go along Word's sizes, or by one point" {
+    assert stepped_size(22u16, true, false) == 24u16
+    assert stepped_size(24u16, true, false) == 28u16
+    assert stepped_size(22u16, false, false) == 20u16
+    assert stepped_size(144u16, true, false) == 160u16
+    assert stepped_size(22u16, true, true) == 24u16
+    assert stepped_size(16u16, false, false) == 14u16
+    assert stepped_size(2u16, false, true) == 2u16
+}
+
+test "a size is written only where it differs, and survives saving" {
+    let e = empty()
+    e.insert("big small")
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 3 }, true)
+    e.resize(true, false)
+    assert e.formats[e.styles[0][0].to_u64()].size == 24u16
+    e.resize(false, false)
+    // Back at the style's size, nothing needs saying.
+    assert e.formats[e.styles[0][0].to_u64()].size == 0u16
+    e.resize(true, false)
+
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert same_shown(back.rich(), e.rich())
+    let (_, inks) = rich_looks(back.rich())
+    assert inks[0][0].size == 24u16 && inks[0][4].size == 22u16
+}
+
+test "styles survive saving, and bold can be switched off in one that is bold" {
+    let e = empty()
+    e.insert("Head")
+    e.set_style("Title")
+    e.enter()
+    e.insert("text")
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert back.paras[back.props[0].to_u64()].style == "Title"
+    assert same_rich(back.rich(), e.rich())
+
+    let strong = Editor.open_rich(back.rich())
+    strong.sheet = parse_sheet("<w:styles xmlns:w=\"${WORD_NS}\"><w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:rPr><w:b/></w:rPr></w:style></w:styles>")
+    assert (strong.shown_flags() & BOLD) != 0u8 || strong.caret.para != 0
+    select_all_of(mut strong, 0)
+    strong.toggle(BOLD)
+    assert run_props(strong.formats[strong.styles[0][0].to_u64()], "w") == "<w:rPr><w:b w:val=\"0\"/></w:rPr>"
+}
+
+test "a style the file lacks is added to it, under the file's own default" {
+    let words: Vec<str> = ["one"]
+    let made = new_docx(Rich.plain(words))?
+    // A file whose style part knows only its own default style.
+    let archive = zip.Archive.from_bytes(made.view_of()) catch { _ => fail DocxError.NotAPackage }
+    let only = std.bytes.of_str("<w:styles xmlns:w=\"${WORD_NS}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Standard\"><w:name w:val=\"Normal\"/></w:style></w:styles>")
+    zip.Archive.put(mut archive, "word/styles.xml", only.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
+    let original = zip.Archive.to_bytes(archive)
+
+    let doc = read_docx(original.view_of())?
+    let e = Editor.open_rich(doc.rich())
+    e.set_style("Heading1")
+    let saved = save_docx(original.view_of(), e.rich())?
+    let back = read_docx(saved.view_of())?
+    assert back.paras[back.props[0].to_u64()].style == "Heading1"
+    assert back.sheet.find("Heading1") is .Some(_)
+    let look = style_look(back.sheet, "Heading1")
+    assert look.size == 40u16 && look.keep_next
+}
+
+test "a heading stays with the paragraph after it" {
+    let lines: Vec<Line> = []
+    for i in 0..12u64 { lines.push(Line { para: i, start: 0, end: 0 }) }
+    let looks: Vec<ParaLook> = []
+    for i in 0..12u64 { looks.push(ParaLook { keep_next: i == 9 }) }
+    paginate(mut lines, looks, 10.0 * LINE_H)
+    assert lines[8].page == 0 && lines[9].page == 1 && lines[10].page == 1
+}
+
+test "the space between paragraphs is the larger one, and none at a page's top" {
+    let lines: Vec<Line> = []
+    for i in 0..3u64 { lines.push(Line { para: i, start: 0, end: 0 }) }
+    let looks: Vec<ParaLook> = []
+    looks.push(ParaLook { after: 10.0 })
+    looks.push(ParaLook { before: 20.0 })
+    looks.push(ParaLook { before: 20.0, page_before: true })
+    paginate(mut lines, looks, 500.0)
+    assert lines[1].y == LINE_H + 20.0
+    assert lines[2].page == 1 && lines[2].y == 0.0
+}

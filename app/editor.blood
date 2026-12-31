@@ -12,6 +12,7 @@ pub struct Pos {
 pub struct Snapshot {
     paragraphs: Vec<str>,
     styles: Vec<Vec<u32>>,
+    props: Vec<u32>,
     caret: Pos,
     anchor: Pos,
 }
@@ -23,6 +24,9 @@ pub struct Editor {
     /// The formatting of `paragraphs`, as in `Rich`.
     pub styles: Vec<Vec<u32>> = [],
     pub formats: Vec<Format> = [],
+    pub props: Vec<u32> = [],
+    pub paras: Vec<ParaFormat> = [],
+    pub sheet: Sheet = Sheet {},
     /// The format chosen with nothing selected, for what is typed next.
     pending: Option<u32> = .None,
     pub caret: Pos = Pos { para: 0, off: 0 },
@@ -50,16 +54,24 @@ pub fn next_off(text: str, off: u64) -> u64 {
     at
 }
 
-priv fn is_blank(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" }
+priv fn is_blank(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK }
 
 /// A document always has at least one paragraph, so the caret has somewhere to be.
 pub fn Editor.open_rich(text: Rich) -> Editor {
-    let e = Editor { paragraphs: text.paragraphs.clone(), styles: text.styles.clone(), formats: text.formats.clone() }
+    let e = Editor {
+        paragraphs: text.paragraphs.clone(),
+        styles: text.styles.clone(),
+        formats: text.formats.clone(),
+        props: text.props.clone(),
+        paras: text.paras.clone(),
+        sheet: text.sheet.clone(),
+    }
     if e.paragraphs.is_empty() {
         e.paragraphs.push("")
         let row: Vec<u32> = []
         row.push(0u32)
         e.styles.push(move row)
+        e.props.push(0u32)
     }
     e
 }
@@ -67,7 +79,14 @@ pub fn Editor.open_rich(text: Rich) -> Editor {
 pub fn Editor.open(paragraphs: Vec<str>) -> Editor { Editor.open_rich(Rich.plain(paragraphs)) }
 
 pub fn Editor.rich(e: Editor) -> Rich {
-    Rich { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), formats: e.formats.clone() }
+    Rich {
+        paragraphs: e.paragraphs.clone(),
+        styles: e.styles.clone(),
+        formats: e.formats.clone(),
+        props: e.props.clone(),
+        paras: e.paras.clone(),
+        sheet: e.sheet.clone(),
+    }
 }
 
 /// The format that typed text gets: the chosen one, else that of the first selected
@@ -80,53 +99,193 @@ pub fn Editor.typing_format(e: Editor) -> u32 {
     row[from.off - 1]
 }
 
-/// Bold, italic and underline as the buttons should show them.
-pub fn Editor.shown_flags(e: Editor) -> u8 { e.formats[e.typing_format().to_u64()].flags }
+/// The style id of paragraph `p`, empty for the default one.
+pub fn Editor.style_of(e: Editor, p: u64) -> str { e.paras[e.props[p].to_u64()].style.clone() }
 
-priv fn Editor.with_flag(mut e: Editor, format: u32, bit: u8, on: bool) -> u32 {
+/// RedInk's name for the style at the caret, empty when it is another one.
+pub fn Editor.current_style(e: Editor) -> str {
+    let id = e.style_of(e.caret.para)
+    if id.is_empty() { return "Normal" }
+    e.sheet.builtin_id(id)
+}
+
+/// What a format looks like in paragraph `p` before anything set directly on it.
+priv fn Editor.base_look(e: Editor, p: u64, format: u32) -> (u8, u16) {
+    let look = style_look(e.sheet, e.style_of(p))
+    let flags = look.flags
+    let size = look.size
+    let named = run_of(e.formats[format.to_u64()].rpr).style
+    if !named.is_empty() {
+        if e.sheet.find(named) is .Some(at) {
+            let run = run_of(e.sheet.list[at].rpr)
+            flags = (flags & (255u8 ^ run.set)) | (run.flags & run.set)
+            if run.size != 0u16 { size = run.size }
+        }
+    }
+    (flags, size)
+}
+
+/// Bold, italic, underline and size as `format` shows in paragraph `p`.
+priv fn Editor.effective(e: Editor, p: u64, format: u32) -> (u8, u16) {
+    let (flags, size) = e.base_look(p, format)
+    let f = format.to_u64()
+    let own = e.formats[f].set
+    ((flags & (255u8 ^ own)) | (e.formats[f].flags & own), if e.formats[f].size != 0u16 { e.formats[f].size } else { size })
+}
+
+/// Bold, italic and underline as the buttons should show them.
+pub fn Editor.shown_flags(e: Editor) -> u8 {
+    let (flags, _) = e.effective(e.caret.para, e.typing_format())
+    flags
+}
+
+/// The size at the caret, in half-points.
+pub fn Editor.shown_size(e: Editor) -> u16 {
+    let (_, size) = e.effective(e.caret.para, e.typing_format())
+    size
+}
+
+priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) -> u32 {
+    let (base, _) = e.base_look(p, format)
     let old = format.to_u64()
-    let flags = if on { e.formats[old].flags | bit } else { e.formats[old].flags & (255u8 ^ bit) }
-    let next = Format { flags: flags, rpr: e.formats[old].rpr.clone(), own: e.formats[old].own }
+    let flags = e.formats[old].flags & (255u8 ^ bit)
+    let set = e.formats[old].set & (255u8 ^ bit)
+    // Nothing needs saying when the style already does it, unless the file said it.
+    let stated = (run_of(e.formats[old].rpr).set & bit) != 0u8
+    if stated || on != ((base & bit) != 0u8) {
+        set = set | bit
+        if on { flags = flags | bit }
+    }
+    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone() }
     intern(mut e.formats, move next)
 }
 
-/// Drops everything but bold, italic and underline from the formatting.
+priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
+    let (_, base) = e.base_look(p, format)
+    let old = format.to_u64()
+    let stated = run_of(e.formats[old].rpr).size != 0u16
+    let own = if stated || size != base { size } else { 0u16 }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone() }
+    intern(mut e.formats, move next)
+}
+
+/// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size }) }
+    let kinds: Vec<ParaFormat> = []
+    for i in 0..e.paras.len() {
+        let id = e.sheet.builtin_id(e.paras[i].style)
+        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(e.paras[i].rest) })
+    }
     e.formats = move next
+    e.paras = move kinds
+    let lists = e.sheet.numbering.clone()
+    all_fresh(mut lists)
+    e.sheet = builtin_sheet()
+    e.sheet.numbering = move lists
+}
+
+/// The part of paragraph `p` that is selected; the end mark counts when the selection
+/// goes on into the next paragraph.
+priv fn Editor.selected_range(e: Editor, p: u64) -> (u64, u64) {
+    let (from, to) = e.ordered()
+    let lo = if p == from.para { from.off } else { 0 }
+    let hi = if p == to.para { to.off } else { e.paragraphs[p].len() + 1 }
+    (lo, hi)
 }
 
 /// Ctrl+B, Ctrl+I, Ctrl+U. A selection that is only partly formatted gets all of it;
 /// one that has it everywhere loses it. With nothing selected it applies to typing.
 pub fn Editor.toggle(mut e: Editor, bit: u8) {
     if !e.has_selection() {
+        let at = e.caret.para
         let now = e.typing_format()
-        let next = e.with_flag(now, bit, (e.formats[now.to_u64()].flags & bit) == 0u8)
+        let (flags, _) = e.effective(at, now)
+        let next = e.with_flag(at, now, bit, (flags & bit) == 0u8)
         e.pending = .Some(next)
         // An empty line remembers it on its end mark.
-        if e.paragraphs[e.caret.para].is_empty() { e.styles[e.caret.para][0] = next }
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
         e.typing = false
         return
     }
     let (from, to) = e.ordered()
     let everywhere = true
     for p in from.para..to.para + 1 {
-        let lo = if p == from.para { from.off } else { 0 }
-        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        let (lo, hi) = e.selected_range(p)
         for k in lo..hi {
-            if (e.formats[e.styles[p][k].to_u64()].flags & bit) == 0u8 { everywhere = false }
+            if k == e.paragraphs[p].len() { continue }
+            let (flags, _) = e.effective(p, e.styles[p][k])
+            if (flags & bit) == 0u8 { everywhere = false }
         }
     }
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
-        let lo = if p == from.para { from.off } else { 0 }
-        // A selected paragraph break takes the end mark with it.
-        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() + 1 }
+        let (lo, hi) = e.selected_range(p)
         let row = e.styles[p].clone()
-        for k in lo..hi { row[k] = e.with_flag(row[k], bit, !everywhere) }
+        for k in lo..hi { row[k] = e.with_flag(p, row[k], bit, !everywhere) }
         e.styles[p] = move row
     }
+}
+
+/// The next size up or down: by one point, or along Word's list.
+pub fn stepped_size(size: u16, grow: bool, one: bool) -> u16 {
+    if one {
+        if grow { return if size < 3274u16 { size + 2u16 } else { 3276u16 } }
+        return if size > 3u16 { size - 2u16 } else { 2u16 }
+    }
+    if grow {
+        for step in SIZE_STEPS {
+            if step > size { return step }
+        }
+        // Above the list Word goes on in steps of ten points.
+        let up = (size / 20u16 + 1u16) * 20u16
+        return if up < 3276u16 { up } else { 3276u16 }
+    }
+    let below: u16 = if size > 2u16 { size - 2u16 } else { 2u16 }
+    for step in SIZE_STEPS {
+        if step < size { below = step }
+    }
+    if size > 160u16 && size > 192u16 { below = (size - 1u16) / 20u16 * 20u16 }
+    below
+}
+
+/// Grow and shrink the font of the selection, or of what is typed next.
+pub fn Editor.resize(mut e: Editor, grow: bool, one: bool) {
+    if !e.has_selection() {
+        let at = e.caret.para
+        let now = e.typing_format()
+        let (_, size) = e.effective(at, now)
+        let next = e.with_size(at, now, stepped_size(size, grow, one))
+        e.pending = .Some(next)
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let (lo, hi) = e.selected_range(p)
+        let row = e.styles[p].clone()
+        for k in lo..hi {
+            let (_, size) = e.effective(p, row[k])
+            row[k] = e.with_size(p, row[k], stepped_size(size, grow, one))
+        }
+        e.styles[p] = move row
+    }
+}
+
+/// Gives the paragraphs of the selection one of RedInk's styles.
+pub fn Editor.set_style(mut e: Editor, name: str) {
+    let id = e.sheet.local_id(name)
+    if id == e.sheet.default_id() || id == "Normal" { id = "" }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone() }
+        e.props[p] = intern_para(mut e.paras, move next)
+    }
+    e.pending = .None
 }
 
 pub fn Editor.has_selection(e: Editor) -> bool { !same(e.caret, e.anchor) }
@@ -137,12 +296,13 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
 }
 
 priv fn Editor.snapshot(e: Editor) -> Snapshot {
-    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), caret: e.caret, anchor: e.anchor }
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor }
 }
 
 priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.paragraphs = s.paragraphs.clone()
     e.styles = s.styles.clone()
+    e.props = s.props.clone()
     e.pending = .None
     e.caret = s.caret
     e.anchor = s.anchor
@@ -150,7 +310,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
 }
 
 /// Remembers the current state before a change.
-priv fn Editor.checkpoint(mut e: Editor, typed: bool) {
+fn Editor.checkpoint(mut e: Editor, typed: bool) {
     if !(typed && e.typing && !e.has_selection()) {
         e.undone.push(e.snapshot())
         if e.undone.len() > UNDO_LIMIT { e.undone = e.undone.slice(1, e.undone.len()) }
@@ -193,19 +353,25 @@ priv fn Editor.cut(mut e: Editor, from: Pos, to: Pos) {
     let row = part_of(e.styles[from.para], 0, from.off)
     let rest = part_of(e.styles[to.para], to.off, e.styles[to.para].len())
     add_all(mut row, rest)
+    // As in Word, the first paragraph's style wins, unless it was an empty line.
+    let settings = if from.para != to.para && e.paragraphs[from.para].is_empty() { e.props[to.para] } else { e.props[from.para] }
     let next: Vec<str> = []
     let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
     for i in 0..e.paragraphs.len() {
         if i == from.para {
             next.push("${head}${tail}")
             styles.push(row.clone())
+            props.push(settings)
         } else if i < from.para || i > to.para {
             next.push(e.paragraphs[i].clone())
             styles.push(e.styles[i].clone())
+            props.push(e.props[i])
         }
     }
     e.paragraphs = move next
     e.styles = move styles
+    e.props = move props
     e.caret = from
     e.anchor = from
 }
@@ -236,7 +402,7 @@ priv fn clean(text: str) -> str {
     let out = ""
     for c in flat.chars() {
         let code: u32 = c
-        let wanted = code >= 32u32 || code == 9u32 || code == 10u32 || code == 11u32
+        let wanted = code >= 32u32 || code == 9u32 || code == 10u32 || code == 11u32 || code == 12u32
         if wanted && code != 65534u32 && code != 65535u32 {
             let one = std.text.from_scalar(code)
             out.push(one)
@@ -287,11 +453,13 @@ pub fn Editor.paste(mut e: Editor, raw: str) {
     let after = part_of(e.styles[at.para], at.off, old.len() + 1)
     let next: Vec<str> = []
     let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
     let caret = at
     for i in 0..e.paragraphs.len() {
         if i != at.para {
             next.push(e.paragraphs[i].clone())
             styles.push(e.styles[i].clone())
+            props.push(e.props[i])
             continue
         }
         for k in 0..lines.len() {
@@ -310,10 +478,12 @@ pub fn Editor.paste(mut e: Editor, raw: str) {
                 row.push(format)
             }
             styles.push(move row)
+            props.push(e.props[i])
         }
     }
     e.paragraphs = move next
     e.styles = move styles
+    e.props = move props
     e.caret = caret
     e.anchor = caret
 }
@@ -325,18 +495,34 @@ pub fn Editor.delete_selection(mut e: Editor) {
     e.drop_selection()
 }
 
-/// Enter: splits the paragraph at the caret. The formatting carries to the new line.
+/// Enter: splits the paragraph at the caret. The formatting carries to the new line,
+/// except that a heading is followed by ordinary text.
 pub fn Editor.enter(mut e: Editor) {
+    // Enter on an empty item leaves its level, and at the top level the list.
+    let p = e.caret.para
+    if !e.has_selection() && e.paragraphs[p].is_empty() && e.list_kind(p) != NO_LIST {
+        let (_, level) = e.list_of(p)
+        if level > 0u8 {
+            let _moved = e.shift_level(false)
+        } else {
+            e.checkpoint(false)
+            e.unlist(p, false)
+        }
+        return
+    }
     let format = e.typing_format()
     e.checkpoint(false)
     e.drop_selection()
     let at = e.caret
     let next: Vec<str> = []
     let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let carried = format
     for i in 0..e.paragraphs.len() {
         if i != at.para {
             next.push(e.paragraphs[i].clone())
             styles.push(e.styles[i].clone())
+            props.push(e.props[i])
             continue
         }
         let text = e.paragraphs[i].clone()
@@ -345,15 +531,51 @@ pub fn Editor.enter(mut e: Editor) {
         let first = part_of(e.styles[i], 0, at.off)
         first.push(format)
         styles.push(move first)
+        props.push(e.props[i])
+
+        let settings = e.props[i]
+        let style = e.style_of(i)
+        let follow = next_style(e.sheet, style)
+        if at.off == text.len() && at.off > 0 && follow != style {
+            settings = intern_para(mut e.paras, ParaFormat { style: move follow })
+            carried = 0u32
+        }
         let second = part_of(e.styles[i], at.off, text.len() + 1)
-        if at.off == text.len() { second[0] = format }
+        if at.off == text.len() { second[0] = carried }
         styles.push(move second)
+        props.push(settings)
     }
     e.paragraphs = move next
     e.styles = move styles
+    e.props = move props
     e.caret = Pos { para: at.para + 1, off: 0 }
     e.anchor = e.caret
-    e.pending = .Some(format)
+    e.pending = .Some(carried)
+}
+
+/// Ctrl+Enter, as Word does it: the break gets a paragraph of its own.
+pub fn Editor.page_break(mut e: Editor) {
+    e.enter()
+    // Nothing before the caret: the empty paragraph that Enter made takes the break.
+    let before = e.caret.para - 1
+    if !e.paragraphs[before].is_empty() {
+        e.enter_again()
+        before += 1
+    }
+    let format = e.styles[before][0]
+    e.paragraphs[before] = PAGE_BREAK.clone()
+    e.props[before] = 0u32
+    let row: Vec<u32> = []
+    row.push(format)
+    row.push(format)
+    e.styles[before] = move row
+}
+
+/// Another paragraph break at the caret, part of the same undo step.
+priv fn Editor.enter_again(mut e: Editor) {
+    let kept = e.undone.len()
+    e.enter()
+    while e.undone.len() > kept { let _ = try e.undone.pop() }
 }
 
 /// The position one character, or one word, away.
@@ -390,6 +612,12 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
     if e.has_selection() {
         e.checkpoint(false)
         e.drop_selection()
+        return
+    }
+    // Backspace before an item's text takes its marker away first.
+    if !forward && e.caret.off == 0 && e.list_kind(e.caret.para) != NO_LIST {
+        e.checkpoint(false)
+        e.unlist(e.caret.para, true)
         return
     }
     let other = e.step(e.caret, forward, word)

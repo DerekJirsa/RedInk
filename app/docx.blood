@@ -3,6 +3,24 @@ namespace redink
 // Module 1: read the paragraphs of a .docx file (ECMA-376).
 // A .docx is a ZIP package; `_rels/.rels` names the part that holds the body text.
 
+/// A manual page break inside a paragraph's text.
+pub const PAGE_BREAK: str = "\u{c}"
+
+/// The paper and margins of a document, in twentieths of a point, as `w:sectPr` states them.
+/// The default is US Letter with one-inch margins.
+@derive(Copy)
+pub struct PageSetup {
+    pub width: u64 = 12240,
+    pub height: u64 = 15840,
+    pub left: u64 = 1440,
+    pub right: u64 = 1440,
+    pub top: u64 = 1440,
+    pub bottom: u64 = 1440,
+}
+
+/// The value of the attribute with this local name, or `other` when it is not a number.
+priv fn number(value: str, other: u64) -> u64 { std.num.parse_u64(value) catch { _ => other } }
+
 /// What we read from a document.
 pub struct Document {
     /// One entry per `w:p`, in document order. Tabs are '\t', line breaks '\n'.
@@ -10,6 +28,11 @@ pub struct Document {
     /// The formatting, as in `Rich`.
     pub styles: Vec<Vec<u32>>,
     pub formats: Vec<Format>,
+    pub props: Vec<u32>,
+    pub paras: Vec<ParaFormat>,
+    pub sheet: Sheet,
+    /// From the last section.
+    pub page: PageSetup,
     /// True when the file holds content we do not model (tables, pictures, fields,
     /// tracked changes...). Saving such a file must not rewrite that content.
     pub has_other_content: bool,
@@ -27,12 +50,12 @@ pub enum DocxError {
     Unsupported,
 }
 
-priv fn part(archive: zip.Archive, path: str) -> Vec<u8> fails { DocxError } {
+fn part(archive: zip.Archive, path: str) -> Vec<u8> fails { DocxError } {
     zip.Archive.bytes(archive, path, zip.Options.default()) catch { _ => fail DocxError.NoDocument }
 }
 
 /// The path of the main document part, taken from the package relationships.
-priv fn main_part(archive: zip.Archive) -> str fails { DocxError } {
+fn main_part(archive: zip.Archive) -> str fails { DocxError } {
     let data = part(archive, "_rels/.rels")?
     let scanner = xml.Scanner.new()
     scanner.push(data.view_of())
@@ -86,8 +109,25 @@ pub struct Scan {
 priv fn format_at(mut formats: Vec<Format>, data: [u8], from: u64, to: u64) -> u32 fails { DocxError } {
     if to <= from { return 0u32 }
     let rpr = std.text.from_utf8_slice(data[from..to]) catch { _ => fail DocxError.BadXml }
-    let flags = flags_of(rpr)
-    intern(mut formats, Format { flags: flags, rpr: move rpr, own: flags })
+    intern(mut formats, format_of(move rpr))
+}
+
+/// The settings in the `w:pPr` element at `data[from..to]`. The end mark's formatting is
+/// kept with the characters; a section break is never copied to another paragraph.
+priv fn para_at(mut paras: Vec<ParaFormat>, data: [u8], from: u64, to: u64) -> u32 fails { DocxError } {
+    if to <= from { return 0u32 }
+    let ppr = std.text.from_utf8_slice(data[from..to]) catch { _ => fail DocxError.BadXml }
+    let settings = ParaFormat {}
+    let kids = children(ppr)
+    for i in 0..kids.len() {
+        let element = ppr[kids[i].start..kids[i].end].clone()
+        if kids[i].name == "pStyle" {
+            settings.style = attr_of(element, "val") ?? ""
+        } else if kids[i].name != "rPr" && kids[i].name != "sectPr" && kids[i].name != "pPrChange" {
+            settings.rest.push(element)
+        }
+    }
+    intern_para(mut paras, move settings)
 }
 
 /// Parses the main document XML.
@@ -113,11 +153,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let props_is_ppr = false
     let styles: Vec<Vec<u32>> = []
     let formats = plain_formats()
+    let settings: Vec<u32> = []
+    let kinds = plain_paras()
     // The formats of the paragraph being read, the current run's, and where its rPr starts.
     let row: Vec<u32> = []
     let run: u32 = 0
     let rpr_start: u64 = 0
     let mark_open: u64 = 0
+    let page = PageSetup {}
+    // Inside a tracked change of the section, whose numbers are the old ones.
+    let old_section = false
     // Depth inside subtrees whose text is not part of the body flow.
     let skip: u64 = 0
 
@@ -201,6 +246,22 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
                 if skip > 0 { continue }
 
+                if name == "sectPrChange" { old_section = opens }
+                if (name == "pgSz" || name == "pgMar") && !closes && !old_section {
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        let value = a.value(buf)
+                        if name == "pgSz" && key == "w" { page.width = number(value, page.width) }
+                        if name == "pgSz" && key == "h" { page.height = number(value, page.height) }
+                        if name == "pgMar" && key == "left" { page.left = number(value, page.left) }
+                        if name == "pgMar" && key == "right" { page.right = number(value, page.right) }
+                        if name == "pgMar" && key == "top" { page.top = number(value, page.top) }
+                        if name == "pgMar" && key == "bottom" { page.bottom = number(value, page.bottom) }
+                    }
+                }
+
                 if name == "p" {
                     if opens || empty {
                         para = Para { start: token.start, in_body: level == 3 }
@@ -213,6 +274,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         paras.push(para)
                         row.push(format_at(mut formats, data, para.mark_start, para.mark_end)?)
                         styles.push(row.clone())
+                        settings.push(para_at(mut kinds, data, para.ppr_start, para.ppr_end)?)
                         paragraphs.push(current.to_str() catch { _ => fail DocxError.BadXml })
                         current.clear()
                     }
@@ -252,9 +314,17 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     }
                     "br" => {
                         if in_run && !closes {
-                            current.push_str("\n")
-                            // Page and column breaks carry attributes we would lose.
-                            if token.attr_count > 0 { para.simple = false }
+                            let breaks_page = false
+                            let others = false
+                            let attrs = token.attrs(buf)
+                            loop {
+                                let .Some(a) = attrs.next(buf) else { break }
+                                let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                                if key == "type" && a.value(buf) == "page" { breaks_page = true } else { others = true }
+                            }
+                            current.push_str(if breaks_page { PAGE_BREAK } else { "\n" })
+                            // Column breaks and the like carry attributes we would lose.
+                            if others { para.simple = false }
                             row.push(run)
                         }
                     }
@@ -269,7 +339,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
         }
     }
     if !body_closed { fail DocxError.BadXml }
-    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, has_other_content: other }, paras: move paras, prefix: move prefix }
+    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: builtin_sheet(), page: page, has_other_content: other }, paras: move paras, prefix: move prefix }
 }
 
 /// The text, formatting and flags of the main document XML.
@@ -279,12 +349,64 @@ pub fn parse_body(data: [u8]) -> Document fails { DocxError } {
         paragraphs: scan.doc.paragraphs.clone(),
         styles: scan.doc.styles.clone(),
         formats: scan.doc.formats.clone(),
+        props: scan.doc.props.clone(),
+        paras: scan.doc.paras.clone(),
+        sheet: scan.doc.sheet.clone(),
+        page: scan.doc.page,
         has_other_content: scan.doc.has_other_content,
     }
 }
 
 pub fn Document.rich(d: Document) -> Rich {
-    Rich { paragraphs: d.paragraphs.clone(), styles: d.styles.clone(), formats: d.formats.clone() }
+    Rich { paragraphs: d.paragraphs.clone(), styles: d.styles.clone(), formats: d.formats.clone(), props: d.props.clone(), paras: d.paras.clone(), sheet: d.sheet.clone() }
+}
+
+/// The path of the part that relationship type `kind` of the part `path` points to.
+fn related(archive: zip.Archive, path: str, kind: str) -> Option<str> {
+    let parts = path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let rels = "${folder}_rels/${parts[parts.len() - 1]}.rels"
+    let .Ok(data) = try part(archive, rels) else { return .None }
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !token.named(buf, "Relationship") { continue }
+                let .Some(type_) = token.attr(buf, "Type") else { continue }
+                if !type_.value(buf).ends_with(kind) { continue }
+                let .Some(target) = token.attr(buf, "Target") else { continue }
+                let to = target.value(buf)
+                if to.starts_with("/") { return .Some(to[1..to.len()].clone()) }
+                return .Some("${folder}${to}")
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    .None
+}
+
+/// The text of a part, when it is there and is UTF-8.
+fn part_text(archive: zip.Archive, path: str) -> Option<str> {
+    let .Ok(data) = try part(archive, path) else { return .None }
+    let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else { return .None }
+    .Some(move text)
+}
+
+/// The styles of the document; with no style part, only what the standard says.
+priv fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
+    let sheet = Sheet {}
+    if related(archive, body, "/styles") is .Some(path) {
+        if part_text(archive, path) is .Some(text) { sheet = parse_sheet(text) }
+    }
+    if related(archive, body, "/numbering") is .Some(path) {
+        if part_text(archive, path) is .Some(text) { sheet.numbering = parse_numbering(data_root(text)) }
+    }
+    sheet
 }
 
 /// Reads a whole .docx file from its bytes.
@@ -292,5 +414,7 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
     let body = part(archive, path)?
-    parse_body(body.view_of())?
+    let doc = parse_body(body.view_of())?
+    doc.sheet = sheet_of(archive, path)
+    doc
 }

@@ -1,0 +1,142 @@
+namespace redink
+
+// Lists. The rules are what Word 16.0 did in docs/evidence/experiment_lists.ps1 and
+// experiment_list_templates.ps1.
+
+priv fn items(text: str) -> Editor {
+    let out: Vec<str> = []
+    let words = text.split(" ")
+    for i in 0..words.len() { out.push(words[i].clone()) }
+    Editor.open(out)
+}
+
+priv fn everything(mut e: Editor) {
+    let last = e.paragraphs.len() - 1
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: last, off: e.paragraphs[last].len() }, true)
+}
+
+/// The markers of the document, separated by spaces.
+priv fn markers(e: Editor) -> str {
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let marks = list_marks(text, mut looks, inks, helvetica_widths())
+    let out = ""
+    for i in 0..marks.len() {
+        if i > 0 { out.push(" ") }
+        out.push(marks[i].text)
+    }
+    out
+}
+
+test "numbers are written the way their level says" {
+    assert format_number(3, "decimal") == "3"
+    assert format_number(2, "lowerLetter") == "b"
+    assert format_number(28, "lowerLetter") == "bb"
+    assert format_number(14, "lowerRoman") == "xiv"
+    assert format_number(4, "upperRoman") == "IV"
+}
+
+test "items are counted, and a deeper level starts again under each one" {
+    let e = items("a b c d e")
+    everything(mut e)
+    e.toggle_list(NUMBERS)
+    assert markers(e) == "1. 2. 3. 4. 5."
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.tab(false)
+    e.place(Pos { para: 2, off: 0 }, false)
+    e.tab(false)
+    assert markers(e) == "1. a. b. 2. 3."
+    e.tab(false)
+    assert markers(e) == "1. a. i. 2. 3."
+    e.tab(true)
+    assert markers(e) == "1. a. b. 2. 3."
+}
+
+test "a list after an ordinary paragraph starts again, one right after continues" {
+    let e = items("a b c d")
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.toggle_list(NUMBERS)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.toggle_list(NUMBERS)
+    e.place(Pos { para: 3, off: 0 }, false)
+    e.toggle_list(NUMBERS)
+    assert markers(e) == "1. 2. 1."
+    e.toggle_list(NUMBERS)
+    assert markers(e) == "1. 2." && e.style_of(3).is_empty()
+}
+
+test "the marker hangs before the text, which starts at half an inch" {
+    let e = items("a")
+    e.toggle_list(BULLETS)
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let marks = list_marks(text, mut looks, inks, helvetica_widths())
+    assert marks[0].x == 24.0
+    let lines = wrap(text.paragraphs, inks, looks, 600.0, helvetica_widths())
+    assert lines[0].indent == 48.0
+}
+
+test "Enter on an empty item goes up a level and then leaves the list" {
+    let e = items("a")
+    e.toggle_list(BULLETS)
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.enter()
+    assert e.list_kind(1) == BULLETS
+    e.tab(false)
+    let (_, level) = e.list_of(1)
+    assert level == 1u8
+    e.enter()
+    let (_, up) = e.list_of(1)
+    assert up == 0u8 && e.paragraphs.len() == 2
+    e.enter()
+    assert e.list_kind(1) == NO_LIST && e.paragraphs.len() == 2
+}
+
+test "Backspace before an item takes the marker away and leaves the text in place" {
+    let e = items("a b")
+    everything(mut e)
+    e.toggle_list(BULLETS)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.erase(false, false)
+    assert e.paragraphs.len() == 2 && e.list_kind(1) == NO_LIST
+    assert e.paras[e.props[1].to_u64()].rest == "<w:ind w:left=\"720\"/>"
+    e.erase(false, false)
+    assert e.paragraphs.len() == 1
+}
+
+test "Tab elsewhere in an item types a tab" {
+    let e = items("ab")
+    e.toggle_list(BULLETS)
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.tab(false)
+    assert e.paragraphs[0] == "a\tb"
+}
+
+test "lists survive saving, in a new file and in one that had none" {
+    let e = items("a b c")
+    everything(mut e)
+    e.toggle_list(NUMBERS)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.tab(false)
+    let back = read_docx(new_docx(e.rich())?.view_of())?
+    assert same_rich(back.rich(), e.rich()) && same_shown(back.rich(), e.rich())
+    assert markers(Editor.open_rich(back.rich())) == "1. a. 2."
+
+    let words: Vec<str> = ["x", "y"]
+    let plain = new_docx(Rich.plain(words))?
+    let open = Editor.open_rich(read_docx(plain.view_of())?.rich())
+    everything(mut open)
+    open.toggle_list(BULLETS)
+    let saved = save_docx(plain.view_of(), open.rich())?
+    let again = read_docx(saved.view_of())?
+    assert again.sheet.numbering.kind(1) == BULLETS
+    assert markers(Editor.open_rich(again.rich())) == "\u{2022} \u{2022}"
+    // Saving once more adds nothing twice, and a second list joins the file's part.
+    let more = Editor.open_rich(again.rich())
+    more.place(Pos { para: 1, off: 0 }, false)
+    more.toggle_list(NUMBERS)
+    let twice = read_docx(save_docx(saved.view_of(), more.rich())?.view_of())?
+    assert twice.sheet.numbering.nums.len() == 2
+    assert markers(Editor.open_rich(twice.rich())) == "\u{2022} 1."
+}

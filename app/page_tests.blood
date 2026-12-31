@@ -1,0 +1,94 @@
+namespace redink
+
+// The rules here are what Word 16.0 did in docs/evidence/experiment_pages.ps1.
+
+priv fn narrow() -> Widths { Widths { advance: std.Map.new<u32, f32>(), other: 10.0 } }
+
+/// The pages of the lines of a `count`-line paragraph starting with `room` lines left.
+priv fn pages_of(count: u64, room: u64) -> str {
+    let lines: Vec<Line> = []
+    for i in 0..10 - room { lines.push(Line { para: i, start: 0, end: 0 }) }
+    let first = lines.len()
+    for _ in 0..count { lines.push(Line { para: 99, start: 0, end: 0 }) }
+    paginate(mut lines, [], 10.0 * LINE_H)
+    let out = ""
+    for i in first..lines.len() {
+        let n = lines[i].page + 1
+        out.push("${n}")
+    }
+    out
+}
+
+test "a single line of a paragraph is not left on either page, as in Word" {
+    assert pages_of(2, 1) == "22"
+    assert pages_of(3, 1) == "222"
+    assert pages_of(3, 2) == "222"
+    assert pages_of(4, 2) == "1122"
+    assert pages_of(4, 3) == "1122"
+    assert pages_of(5, 3) == "11122"
+}
+
+/// How many lines of 11 pt text fit on the first page.
+priv fn first_page(setup: PageSetup) -> u64 {
+    let lines: Vec<Line> = []
+    for i in 0..80u64 { lines.push(Line { para: i, start: 0, end: 0 }) }
+    paginate(mut lines, [], geometry(setup).text_h)
+    let n: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].page == 0 { n += 1 }
+    }
+    n
+}
+
+test "an A4 page holds 55 lines and a Letter page 51" {
+    assert first_page(PageSetup { width: 11906, height: 16838 }) == 55
+    assert first_page(PageSetup {}) == 51
+    assert geometry(PageSetup {}).width == 816.0
+}
+
+test "a page break ends the line, and at a paragraph's end adds none" {
+    let text: Vec<str> = ["a", PAGE_BREAK.clone(), "b\u{c}c"]
+    let lines = wrap(text, [], [], 100.0, narrow())
+    assert lines.len() == 4
+    paginate(mut lines, [], 10.0 * LINE_H)
+    assert lines[0].page == 0 && lines[1].page == 0
+    assert lines[2].page == 1 && lines[3].page == 2
+    assert lines[2].end == 1 && lines[3].start == 2
+}
+
+test "tabs go to the next half inch" {
+    assert advance(0.0, "\t", Ink {}, narrow()) == 48.0
+    assert advance(47.0, "\t", Ink {}, narrow()) == 48.0
+    assert advance(48.0, "\t", Ink {}, narrow()) == 96.0
+}
+
+test "Ctrl+Enter gives the break a paragraph of its own, as in Word" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("beforeafter")
+    e.place(Pos { para: 0, off: 6 }, false)
+    e.page_break()
+    assert e.paragraphs.len() == 3
+    assert e.paragraphs[0] == "before" && e.paragraphs[1] == PAGE_BREAK && e.paragraphs[2] == "after"
+    assert e.caret.para == 2 && e.caret.off == 0
+    for p in 0..3u64 { assert e.styles[p].len() == e.paragraphs[p].len() + 1 }
+    e.undo()
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "beforeafter"
+}
+
+test "page breaks and page setup survive saving" {
+    let words: Vec<str> = ["one", PAGE_BREAK.clone(), "two"]
+    let a4 = PageSetup { width: 11906, height: 16838, left: 1134 }
+    let data = new_docx_for(Rich.plain(words), a4)?
+    let back = read_docx(data.view_of())?
+    assert back.paragraphs == words
+    assert back.page.width == 11906 && back.page.height == 16838 && back.page.left == 1134
+    assert !back.has_other_content
+    // An edit next to the break keeps the page setup of the file.
+    let changed: Vec<str> = ["one!", PAGE_BREAK.clone(), "two"]
+    let again = read_docx(save_docx(data.view_of(), Rich.plain(changed))?.view_of())?
+    assert again.paragraphs == changed && again.page.width == 11906
+
+    let made = export_pdf_on(back.rich(), back.page)
+    assert made.pages == 2
+}

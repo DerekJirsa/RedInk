@@ -1,0 +1,467 @@
+namespace redink
+
+// Bulleted and numbered lists (`word/numbering.xml`). A paragraph says which list and
+// level it belongs to with `w:numPr`; the numbers are never stored, only counted.
+// The rules are what Word 16.0 did in docs/evidence/experiment_lists.ps1.
+
+pub const NO_LIST: u8 = 0
+pub const BULLETS: u8 = 1
+pub const NUMBERS: u8 = 2
+
+pub struct Level {
+    pub start: u64 = 1,
+    pub fmt: str = "decimal",
+    /// The marker, with %1 to %9 standing for the numbers of the levels.
+    pub text: str = "",
+    /// What follows the marker: "tab", "space" or "nothing".
+    pub suff: str = "tab",
+    pub right: bool = false,
+    /// All numbers shown as 1, 2, 3.
+    pub legal: bool = false,
+    pub ppr: str = "",
+    pub rpr: str = "",
+}
+
+pub struct Abstract {
+    pub id: u64,
+    pub levels: Vec<Level> = [],
+}
+
+pub struct Num {
+    pub id: u64,
+    pub abs: u64,
+    /// Levels that start somewhere else in this list, and where.
+    pub over_level: Vec<u64> = [],
+    pub over_start: Vec<u64> = [],
+    /// For a list RedInk made and the file does not have yet: BULLETS or NUMBERS.
+    pub fresh: u8 = 0,
+}
+
+pub struct Numbering {
+    pub abstracts: Vec<Abstract> = [],
+    pub nums: Vec<Num> = [],
+}
+
+priv fn value_in(element: str, name: str) -> Option<str> { attr_of(child(element, name), "val") }
+
+priv fn number_of(value: Option<str>, or: u64) -> u64 {
+    let .Some(text) = value else { return or }
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n ?? or
+}
+
+priv fn parse_level(element: str) -> Level {
+    Level {
+        start: number_of(value_in(element, "start"), 0),
+        fmt: value_in(element, "numFmt") ?? "decimal",
+        text: value_in(element, "lvlText") ?? "",
+        suff: value_in(element, "suff") ?? "tab",
+        right: (value_in(element, "lvlJc") ?? "left") == "right",
+        legal: !child(element, "isLgl").is_empty(),
+        ppr: child(element, "pPr"),
+        rpr: child(element, "rPr"),
+    }
+}
+
+/// Reads the numbering part. `root` is its document element.
+pub fn parse_numbering(root: str) -> Numbering {
+    let out = Numbering {}
+    let top = children(root)
+    for i in 0..top.len() {
+        let element = root[top[i].start..top[i].end].clone()
+        if top[i].name == "abstractNum" {
+            let list = Abstract { id: number_of(attr_of(element, "abstractNumId"), 0) }
+            for _ in 0..9u64 { list.levels.push(Level {}) }
+            let kids = children(element)
+            for k in 0..kids.len() {
+                if kids[k].name != "lvl" { continue }
+                let level = element[kids[k].start..kids[k].end].clone()
+                let at = number_of(attr_of(level, "ilvl"), 9)
+                if at < 9 { list.levels[at] = parse_level(level) }
+            }
+            out.abstracts.push(move list)
+        }
+        if top[i].name == "num" {
+            let num = Num { id: number_of(attr_of(element, "numId"), 0), abs: number_of(value_in(element, "abstractNumId"), 0) }
+            let kids = children(element)
+            for k in 0..kids.len() {
+                if kids[k].name != "lvlOverride" { continue }
+                let over = element[kids[k].start..kids[k].end].clone()
+                if value_in(over, "startOverride") is .Some(start) {
+                    num.over_level.push(number_of(attr_of(over, "ilvl"), 0))
+                    num.over_start.push(number_of(.Some(start), 1))
+                }
+            }
+            out.nums.push(move num)
+        }
+    }
+    out
+}
+
+priv fn Numbering.num_at(n: Numbering, id: u64) -> Option<u64> {
+    for i in 0..n.nums.len() {
+        if n.nums[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Numbering.abstract_at(n: Numbering, id: u64) -> Option<u64> {
+    for i in 0..n.abstracts.len() {
+        if n.abstracts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The paragraph settings that level `level` of list `id` adds, empty when unknown.
+pub fn Numbering.level_ppr(n: Numbering, id: u64, level: u8) -> str {
+    let .Some(at) = n.num_at(id) else { return "" }
+    let .Some(list) = n.abstract_at(n.nums[at].abs) else { return "" }
+    let l = level.to_u64()
+    if l < n.abstracts[list].levels.len() { n.abstracts[list].levels[l].ppr.clone() } else { "" }
+}
+
+/// Whether list `id` is bulleted or numbered.
+pub fn Numbering.kind(n: Numbering, id: u64) -> u8 {
+    let .Some(at) = n.num_at(id) else { return NO_LIST }
+    let .Some(list) = n.abstract_at(n.nums[at].abs) else { return NO_LIST }
+    if n.abstracts[list].levels[0].fmt == "bullet" { BULLETS } else { NUMBERS }
+}
+
+priv fn repeated(piece: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(piece) }
+    out
+}
+
+priv fn roman(value: u64) -> str {
+    let out = ""
+    let left = if value > 3999 { 3999 } else { value }
+    let steps: [u64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let names = "m cm d cd c xc l xl x ix v iv i".split(" ")
+    for i in 0..13u64 {
+        while left >= steps[i] {
+            out.push(names[i])
+            left -= steps[i]
+        }
+    }
+    out
+}
+
+/// A number the way a level's format writes it.
+pub fn format_number(value: u64, fmt: str) -> str {
+    if (fmt == "lowerLetter" || fmt == "upperLetter") && value > 0 {
+        // After z comes aa, bb and so on.
+        let code = ((value - 1) % 26).to_u32() + (if fmt == "lowerLetter" { 97u32 } else { 65u32 })
+        let times = (value - 1) / 26 + 1
+        return repeated(std.text.from_scalar(code), if times > 10 { 10 } else { times })
+    }
+    if fmt == "lowerRoman" { return roman(value) }
+    if fmt == "upperRoman" { return std.text.ascii_upper_str(roman(value)) }
+    "${value}"
+}
+
+/// The marker of one list item and where it goes.
+pub struct Mark {
+    pub para: u64,
+    pub text: str,
+    /// From the left margin, before alignment moves the line.
+    pub x: f32,
+    pub ink: Ink,
+    /// The line height the marker's font asks for, 0 when the text's is enough.
+    pub height: f32 = 0.0,
+}
+
+/// Word's square bullet. The PDF's fonts lack it, so it is drawn there as a square.
+pub const SQUARE: str = "\u{25aa}"
+
+/// What is drawn for a bullet level: Word names characters of symbol fonts.
+priv fn bullet_of(level: Level) -> str {
+    if level.text == "\u{f0a7}" { return SQUARE.clone() }
+    for c in level.text.chars() {
+        let code: u32 = c
+        if code >= 0xF000u32 { return "\u{2022}" }
+    }
+    level.text.clone()
+}
+
+priv fn marker_text(level: Level, list: Abstract, counts: Vec<i64>) -> str {
+    if level.fmt == "bullet" { return bullet_of(level) }
+    if level.fmt == "none" { return "" }
+    let out = level.text.clone()
+    for k in 0..9u64 {
+        let digit = k + 1
+        let name = "%${digit}"
+        if !out.contains(name) { continue }
+        let value = if counts[k] < 0 { list.levels[k].start } else { counts[k].to_u64() }
+        let fmt = if level.legal { "decimal" } else { list.levels[k].fmt.clone() }
+        out = out.replace(name, format_number(value, fmt))
+    }
+    out
+}
+
+/// Single line spacing of the Symbol font, as a part of its size.
+priv const SYMBOL_LINE: f32 = 1.225
+
+/// Makes the first line of each item tall enough for its marker. Call between `wrap`
+/// and `paginate`.
+pub fn make_room(mut lines: Vec<Line>, marks: Vec<Mark>) {
+    for i in 0..lines.len() {
+        if lines[i].start != 0 { continue }
+        for m in 0..marks.len() {
+            if marks[m].para != lines[i].para { continue }
+            let text = lines[i].size.to_u64().to_f64().to_f32() * LINE_H / 22.0
+            if marks[m].height > text { lines[i].raise = marks[m].height - text }
+        }
+    }
+}
+
+/// Counts the list items and places their markers. The first line of each item then
+/// starts after its marker.
+pub fn list_marks(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths) -> Vec<Mark> {
+    let marks: Vec<Mark> = []
+    let numbering = text.sheet.numbering.clone()
+    // Nine counters for each abstract list; -1 where it has not started.
+    let counts: Vec<Vec<i64>> = []
+    for _ in 0..numbering.abstracts.len() {
+        let row: Vec<i64> = []
+        for _ in 0..9u64 { row.push(0i64 - 1) }
+        counts.push(move row)
+    }
+    let seen: Vec<u64> = []
+    for p in 0..text.paragraphs.len() {
+        let look = looks[p]
+        if look.num == 0 { continue }
+        let .Some(n) = numbering.num_at(look.num) else { continue }
+        let .Some(a) = numbering.abstract_at(numbering.nums[n].abs) else { continue }
+        let at = look.level.to_u64()
+        if at >= 9 { continue }
+        let row = counts[a].clone()
+        if !seen.contains(look.num) {
+            // A list that restarts does so when it first appears.
+            seen.push(look.num)
+            for k in 0..numbering.nums[n].over_level.len() {
+                let l = numbering.nums[n].over_level[k]
+                if l < 9 { row[l] = numbering.nums[n].over_start[k].to_i64() - 1 }
+            }
+        }
+        let level = numbering.abstracts[a].levels[at].clone()
+        row[at] = if row[at] < 0 { level.start.to_i64() } else { row[at] + 1 }
+        for k in at + 1..9u64 { row[k] = 0i64 - 1 }
+        let shown = marker_text(level, numbering.abstracts[a], row)
+        counts[a] = move row
+
+        // The marker looks like the paragraph's end mark, changed by the level.
+        let ink = ink_at(inks, p, text.paragraphs[p].len())
+        let run = run_of(level.rpr)
+        ink.flags = ((ink.flags & (255u8 ^ run.set)) | (run.flags & run.set)) & (255u8 ^ UNDERLINE)
+        if run.size != 0u16 { ink.size = run.size }
+        if run.color is .Some(c) { ink.color = c }
+
+        let wide = width_of(w, shown, ink)
+        let x = look.left + look.first
+        if level.right { x = x - wide }
+        let end = x + wide
+        let start = if level.suff == "nothing" {
+            end
+        } else if level.suff == "space" {
+            end + width_of(w, " ", ink)
+        } else if end < look.left - 0.01 {
+            look.left
+        } else {
+            advance(end, "\t", ink, w)
+        }
+        looks[p].first = start - look.left
+        // Word's first bullet is from the Symbol font, which is taller than Arial.
+        let height = if level.rpr.contains("\"Symbol\"") { size_px(ink.size) * SYMBOL_LINE } else { 0.0 }
+        marks.push(Mark { para: p, text: move shown, x: x, ink: ink, height: height })
+    }
+    marks
+}
+
+// ---------- editing
+
+/// The list a paragraph is in (0 for none) and its level.
+pub fn Editor.list_of(e: Editor, p: u64) -> (u64, u8) {
+    let look = para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest)
+    (look.num, look.level)
+}
+
+pub fn Editor.list_kind(e: Editor, p: u64) -> u8 {
+    let (id, _) = e.list_of(p)
+    e.sheet.numbering.kind(id)
+}
+
+priv fn num_pr(id: u64, level: u8) -> str {
+    let l: u64 = level.to_u64()
+    "<w:numPr><w:ilvl w:val=\"${l}\"/><w:numId w:val=\"${id}\"/></w:numPr>"
+}
+
+priv fn Editor.set_para(mut e: Editor, p: u64, move style: str, move rest: str) {
+    let next = ParaFormat { style: move style, rest: move rest }
+    e.props[p] = intern_para(mut e.paras, move next)
+}
+
+/// Takes paragraph `p` out of its list, keeping the text where it was if `stay` is set.
+fn Editor.unlist(mut e: Editor, p: u64, stay: bool) {
+    let style = e.style_of(p)
+    let left = para_look(e.sheet, style, e.paras[e.props[p].to_u64()].rest).left
+    if style == e.sheet.local_id("ListParagraph") { style = "" }
+    let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "numPr", ""), "ind", "")
+    // A style that numbers its paragraphs has to be told not to.
+    if para_look(e.sheet, style, rest).num != 0 { rest = with_child(rest, "numPr", num_pr(0, 0u8)) }
+    if stay && left > 0.0 {
+        let twips = (left * 15.0 + 0.5).to_f64().to_u64()
+        rest = with_child(rest, "ind", "<w:ind w:left=\"${twips}\"/>")
+    }
+    e.set_para(p, move style, move rest)
+}
+
+priv fn Editor.set_level(mut e: Editor, p: u64, level: u8) {
+    let (id, _) = e.list_of(p)
+    let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "numPr", num_pr(id, level)), "ind", "")
+    e.set_para(p, e.style_of(p), move rest)
+}
+
+priv fn Numbering.add(mut n: Numbering, kind: u8) -> u64 {
+    let abs: u64 = 0
+    for i in 0..n.abstracts.len() {
+        if n.abstracts[i].id >= abs { abs = n.abstracts[i].id + 1 }
+    }
+    let id: u64 = 1
+    for i in 0..n.nums.len() {
+        if n.nums[i].id >= id { id = n.nums[i].id + 1 }
+    }
+    let list = parse_numbering("<w:numbering>${abstract_xml(abs, kind)}</w:numbering>")
+    n.abstracts.push(list.abstracts[0].clone())
+    n.nums.push(Num { id: id, abs: abs, fresh: kind })
+    id
+}
+
+/// The Bullets and Numbering buttons. A selection that already has that kind of list
+/// everywhere leaves it; otherwise it joins the list just above, or starts a new one.
+pub fn Editor.toggle_list(mut e: Editor, kind: u8) {
+    let (from, to) = e.ordered()
+    let everywhere = true
+    for p in from.para..to.para + 1 {
+        if e.list_kind(p) != kind { everywhere = false }
+    }
+    e.checkpoint(false)
+    e.pending = .None
+    if everywhere {
+        for p in from.para..to.para + 1 { e.unlist(p, false) }
+        return
+    }
+    let join: u64 = 0
+    if from.para > 0 && e.list_kind(from.para - 1) == kind {
+        let (id, _) = e.list_of(from.para - 1)
+        join = id
+    }
+    if join == 0 { join = e.sheet.numbering.add(kind) }
+    for p in from.para..to.para + 1 {
+        let (id, level) = e.list_of(p)
+        let style = e.style_of(p)
+        if style.is_empty() { style = e.sheet.local_id("ListParagraph") }
+        let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "numPr", num_pr(join, if id == 0 { 0u8 } else { level })), "ind", "")
+        e.set_para(p, move style, move rest)
+    }
+}
+
+/// Moves the selected list items a level down or up. False when none of them is one.
+pub fn Editor.shift_level(mut e: Editor, down: bool) -> bool {
+    let (from, to) = e.ordered()
+    let any = false
+    for p in from.para..to.para + 1 {
+        if e.list_kind(p) != NO_LIST { any = true }
+    }
+    if !any { return false }
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        if e.list_kind(p) == NO_LIST { continue }
+        let (_, level) = e.list_of(p)
+        let next = if down { if level < 8u8 { level + 1u8 } else { level } } else { if level > 0u8 { level - 1u8 } else { level } }
+        e.set_level(p, next)
+    }
+    true
+}
+
+/// Tab and Shift+Tab: at the start of a list item, or over a selection of them, they
+/// change the level; elsewhere Tab types a tab.
+pub fn Editor.tab(mut e: Editor, back: bool) {
+    if (e.has_selection() || e.caret.off == 0) && e.shift_level(!back) { return }
+    if !back { e.insert("\t") }
+}
+
+// ---------- XML of the lists RedInk makes
+
+/// A list definition the way Word lays out its own: half an inch a level, hanging.
+pub fn abstract_xml(id: u64, kind: u8) -> str {
+    let bullets = ["\u{f0b7}", "o", "\u{f0a7}"]
+    let fonts = ["Symbol", "Courier New", "Wingdings"]
+    let formats = ["decimal", "lowerLetter", "lowerRoman"]
+    let levels = ""
+    for i in 0..9u64 {
+        let turn = i % 3
+        let left = 720 * (i + 1)
+        let digit = i + 1
+        let roman_level = kind == NUMBERS && turn == 2
+        let hanging: u64 = if roman_level { 180 } else { 360 }
+        let side = if roman_level { "right" } else { "left" }
+        let fmt = if kind == BULLETS { "bullet" } else { formats[turn] }
+        let text = if kind == BULLETS { "${bullets[turn]}" } else { "%${digit}." }
+        let font = if kind == BULLETS { "<w:rPr><w:rFonts w:ascii=\"${fonts[turn]}\" w:hAnsi=\"${fonts[turn]}\" w:hint=\"default\"/></w:rPr>" } else { "" }
+        levels.push("<w:lvl w:ilvl=\"${i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"${fmt}\"/><w:lvlText w:val=\"${text}\"/><w:lvlJc w:val=\"${side}\"/><w:pPr><w:ind w:left=\"${left}\" w:hanging=\"${hanging}\"/></w:pPr>${font}</w:lvl>")
+    }
+    "<w:abstractNum w:abstractNumId=\"${id}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>${levels}</w:abstractNum>"
+}
+
+pub fn num_xml(id: u64, abs: u64) -> str {
+    "<w:num w:numId=\"${id}\"><w:abstractNumId w:val=\"${abs}\"/></w:num>"
+}
+
+/// The lists the paragraphs of `text` use.
+pub fn used_lists(text: Rich) -> Vec<u64> {
+    let used: Vec<u64> = []
+    for p in 0..text.props.len() {
+        let id = number_of(value_in(setting(text.paras[text.props[p].to_u64()].rest, "numPr"), "numId"), 0)
+        if id != 0 && !used.contains(id) { used.push(id) }
+    }
+    used
+}
+
+/// Definitions of `ids`, written afresh from what kind of list each is: all the
+/// abstract lists first, as the schema requires.
+pub fn list_definitions(n: Numbering, ids: Vec<u64>) -> (str, str) {
+    let abstracts = ""
+    let nums = ""
+    let written: Vec<u64> = []
+    for i in 0..ids.len() {
+        let .Some(at) = n.num_at(ids[i]) else { continue }
+        let abs = n.nums[at].abs
+        if !written.contains(abs) {
+            written.push(abs)
+            abstracts.push(abstract_xml(abs, n.kind(ids[i])))
+        }
+        nums.push(num_xml(ids[i], abs))
+    }
+    (move abstracts, move nums)
+}
+
+/// The lists of `text` that are RedInk's own and not yet in any file.
+pub fn fresh_lists(text: Rich) -> Vec<u64> {
+    let used = used_lists(text)
+    let out: Vec<u64> = []
+    for i in 0..used.len() {
+        if text.sheet.numbering.num_at(used[i]) is .Some(at) {
+            if text.sheet.numbering.nums[at].fresh != NO_LIST { out.push(used[i]) }
+        }
+    }
+    out
+}
+
+/// Marks every list as one a new file has to define.
+pub fn all_fresh(mut n: Numbering) {
+    for i in 0..n.nums.len() {
+        let kind = n.kind(n.nums[i].id)
+        n.nums[i].fresh = kind
+    }
+}

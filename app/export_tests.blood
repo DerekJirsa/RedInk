@@ -27,18 +27,16 @@ test "a short document makes one valid page" {
     let (pages, read) = inspect(made.data.view_of())?
     assert pages == 1
     assert read.contains("Hello") && read.contains("(world)") && read.contains("Second")
-    assert raw_has(made.data.view_of(), "(Hello) Tj")
-    assert raw_has(made.data.view_of(), "(\\(world\\)) Tj")
-    assert raw_has(made.data.view_of(), "(\\\\) Tj")
+    assert raw_has(made.data.view_of(), "(Hello \\(world\\) \\\\ here) Tj")
 }
 
 test "long text wraps and continues on new pages" {
     let paragraphs: Vec<str> = []
     for _ in 0..120u64 { paragraphs.push("line") }
     let made = export_pdf(Rich.plain(paragraphs))
-    assert made.pages == 4
+    assert made.pages == 3
     let (pages, _) = inspect(made.data.view_of())?
-    assert pages == 4
+    assert pages == 3
 }
 
 test "characters the font lacks are counted" {
@@ -50,7 +48,7 @@ test "characters the font lacks are counted" {
 test "bold and underline use their own font and draw a line" {
     let words: Vec<str> = ["ab cd"]
     let text = Rich.plain(words)
-    let bold = intern(mut text.formats, Format { flags: BOLD | UNDERLINE })
+    let bold = intern(mut text.formats, Format { flags: BOLD | UNDERLINE, set: BOLD | UNDERLINE })
     text.styles[0][3] = bold
     text.styles[0][4] = bold
     let made = export_pdf(text)

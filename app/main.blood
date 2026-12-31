@@ -14,6 +14,8 @@ pub struct State {
     pub saved: Rich,
     /// The bytes of the .docx behind this document, empty for a new one.
     pub original: Vec<u8> = [],
+    /// The paper and margins of the document.
+    pub page: PageSetup = PageSetup {},
     /// The file, empty when there is none yet.
     pub path: str = "",
     /// True when the file holds content a PDF export would leave out.
@@ -59,11 +61,36 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.button("cut", "Cut", Msg.Clip { what: .Cut, top: s.top, page: .Some(page) })
             v.button("copy", "Copy", Msg.Clip { what: .Copy, top: s.top, page: .Some(page) })
             v.button("paste", "Paste", Msg.Clip { what: .Paste, top: s.top, page: .Some(page) })
-            // Brackets mark what is on at the caret.
+        }
+        // Brackets mark what is on at the caret.
+        v.row("format", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
             let on = s.ed.shown_flags()
-            v.button("bold", if (on & BOLD) != 0u8 { "[B]" } else { "B" }, Msg.Toggle { bit: BOLD, page: page })
-            v.button("italic", if (on & ITALIC) != 0u8 { "[I]" } else { "I" }, Msg.Toggle { bit: ITALIC, page: page })
-            v.button("underline", if (on & UNDERLINE) != 0u8 { "[U]" } else { "U" }, Msg.Toggle { bit: UNDERLINE, page: page })
+            v.button("bold", if (on & BOLD) != 0u8 { "[B]" } else { "B" }, Msg.Command { act: Act.Toggle { bit: BOLD }, page: page })
+            v.button("italic", if (on & ITALIC) != 0u8 { "[I]" } else { "I" }, Msg.Command { act: Act.Toggle { bit: ITALIC }, page: page })
+            v.button("underline", if (on & UNDERLINE) != 0u8 { "[U]" } else { "U" }, Msg.Command { act: Act.Toggle { bit: UNDERLINE }, page: page })
+            v.button("smaller", "A-", Msg.Command { act: Act.Size { grow: false, one: false }, page: page })
+            let half: u64 = s.ed.shown_size().to_u64()
+            let points = if half % 2 == 0 { "${half / 2}" } else { "${half / 2}.5" }
+            v.text("size", "${points} pt", ui.StyleId.none())
+            v.button("bigger", "A+", Msg.Command { act: Act.Size { grow: true, one: false }, page: page })
+            let style = s.ed.current_style()
+            v.button("normal", if style == "Normal" { "[Normal]" } else { "Normal" }, Msg.Command { act: Act.Style { name: "Normal" }, page: page })
+            v.button("h1", if style == "Heading1" { "[Heading 1]" } else { "Heading 1" }, Msg.Command { act: Act.Style { name: "Heading1" }, page: page })
+            v.button("h2", if style == "Heading2" { "[Heading 2]" } else { "Heading 2" }, Msg.Command { act: Act.Style { name: "Heading2" }, page: page })
+            v.button("h3", if style == "Heading3" { "[Heading 3]" } else { "Heading 3" }, Msg.Command { act: Act.Style { name: "Heading3" }, page: page })
+            v.button("title", if style == "Title" { "[Title]" } else { "Title" }, Msg.Command { act: Act.Style { name: "Title" }, page: page })
+        }
+        v.row("paragraph", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
+            let now = s.ed.current_align()
+            v.button("left", if now == LEFT { "[Left]" } else { "Left" }, Msg.Command { act: Act.Align { to: LEFT }, page: page })
+            v.button("center", if now == CENTER { "[Center]" } else { "Center" }, Msg.Command { act: Act.Align { to: CENTER }, page: page })
+            v.button("right", if now == RIGHT { "[Right]" } else { "Right" }, Msg.Command { act: Act.Align { to: RIGHT }, page: page })
+            v.button("justify", if now == JUSTIFY { "[Justify]" } else { "Justify" }, Msg.Command { act: Act.Align { to: JUSTIFY }, page: page })
+            v.button("outdent", "Indent -", Msg.Command { act: Act.Indent { more: false }, page: page })
+            v.button("indent", "Indent +", Msg.Command { act: Act.Indent { more: true }, page: page })
+            let list = s.ed.list_kind(s.ed.caret.para)
+            v.button("bullets", if list == BULLETS { "[Bullets]" } else { "Bullets" }, Msg.Command { act: Act.List { kind: BULLETS }, page: page })
+            v.button("numbers", if list == NUMBERS { "[Numbering]" } else { "Numbering" }, Msg.Command { act: Act.List { kind: NUMBERS }, page: page })
         }
         if !(s.pending is .Nothing) {
             v.row("ask", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
@@ -103,6 +130,7 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             }
             s.status = "Opened ${path}${note}"
             s.show(doc.rich())
+            s.page = doc.page
             s.partial = doc.has_other_content
             s.original = data.clone()
             s.path = path.clone()
@@ -114,6 +142,7 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
 pub fn new_document(mut s: State) {
     let paragraphs: Vec<str> = [""]
     s.show(Rich.plain(paragraphs))
+    s.page = PageSetup {}
     s.original = []
     s.path = ""
     s.partial = false
@@ -135,7 +164,7 @@ pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 /// The .docx bytes for the current text, checked by reading them back.
 priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     let data = if s.original.is_empty() {
-        new_docx(s.ed.rich())?
+        new_docx_for(s.ed.rich(), s.page)?
     } else {
         save_docx(s.original.view_of(), s.ed.rich())?
     }
@@ -177,12 +206,12 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 return
             }
             // A different file may get the text alone; the original stays as it was.
-            let .Ok(plain) = try new_docx(s.ed.rich()) else {
+            let .Ok(plain) = try new_docx_for(s.ed.rich(), s.page) else {
                 s.status = "Not saved: the document could not be written"
                 return
             }
             data = plain.clone()
-            note = " with text, bold, italic and underline only: other formatting and pictures are not in this copy"
+            note = " with text, bold, italic, underline, size, headings, alignment, indents and lists only: other formatting and pictures are not in this copy"
         }
     }
 
@@ -237,7 +266,7 @@ pub fn file_name(path: str, ending: str) -> str {
 /// so an export can never overwrite a .docx.
 pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
     let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
-    let made = export_pdf(s.ed.rich())
+    let made = export_pdf_on(s.ed.rich(), s.page)
     let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
     let left_out = if s.partial { " (tables, pictures and other extras are not laid out)" } else { "" }
     if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
@@ -269,6 +298,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Type { text } => s.ed.insert(text),
         .Enter => s.ed.enter(),
         .LineBreak => s.ed.insert("\n"),
+        .PageBreak => s.ed.page_break(),
         .Erase { forward, word } => s.ed.erase(forward, word),
         .Arrow { forward, word, extend } => s.ed.arrow(forward, word, extend),
         .Vertical { at, extend, goal: x } => {
@@ -291,6 +321,14 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Cut => s.ed.delete_selection(),
         .Paste { text } => s.ed.paste(text),
         .Toggle { bit } => s.ed.toggle(bit),
+        .Size { grow, one } => s.ed.resize(grow, one),
+        .Style { name } => s.ed.set_style(name),
+        .Align { to } => s.ed.align(to),
+        .Indent { more } => s.ed.indent(more),
+        .Hang { more } => s.ed.hang(more),
+        .ResetParagraph => s.ed.reset_paragraph(),
+        .List { kind } => s.ed.toggle_list(kind),
+        .Tab { back } => s.ed.tab(back),
         .Undo => s.ed.undo(),
         .Redo => s.ed.redo(),
         .Scroll { to } => {
@@ -365,9 +403,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
             choose_save(mut s)
             cmds.focus(page)
         }
-        .Toggle { bit, page } => {
+        .Command { act, page } => {
             s.pending = .Nothing
-            apply(mut s, s.top, Act.Toggle { bit: bit })
+            apply(mut s, s.top, move act)
             cmds.focus(page)
         }
         .Export { page } => {

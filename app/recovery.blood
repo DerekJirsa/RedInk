@@ -41,7 +41,7 @@ priv fn write_copy(s: State) -> bool needs { std.sys.Fs } {
         }
     }
     if !built {
-        let .Ok(made) = try new_docx(s.ed.rich()) else { return false }
+        let .Ok(made) = try new_docx_for(s.ed.rich(), s.page) else { return false }
         text = made.clone()
     }
     if s.original.is_empty() {
@@ -103,6 +103,7 @@ pub fn restore(mut s: State) needs { std.sys.Fs } {
         .Err(_) => {}
     }
     s.ed = Editor.open_rich(doc.rich())
+    s.page = doc.page
     s.path = move path
     s.kept = s.ed.rich()
     s.status = "Recovered unsaved work from last time. Save it to keep it."

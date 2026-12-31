@@ -1,0 +1,190 @@
+namespace redink
+
+// Alignment and indents set on paragraphs. The rules are what Word 16.0 did in
+// docs/evidence/experiment_indents.ps1. Indents are in twentieths of a point.
+
+pub const LEFT: u8 = 0
+pub const CENTER: u8 = 1
+pub const RIGHT: u8 = 2
+pub const JUSTIFY: u8 = 3
+
+/// Half an inch: one step of Increase and Decrease Indent, and one tab stop.
+pub const INDENT_STEP: i64 = 720
+
+/// The children of `w:pPr` in the order ECMA-376 requires.
+priv const PPR_ORDER: str = "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle"
+
+priv fn place_of(name: str) -> u64 {
+    let names = PPR_ORDER.split(" ")
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}
+
+/// `rest` (the children of a `w:pPr`) with its child `name` replaced by `element`,
+/// or taken out when `element` is empty.
+pub fn with_child(rest: str, name: str, element: str) -> str {
+    let whole = "<w:pPr>${rest}</w:pPr>"
+    let kids = children(whole)
+    let out = ""
+    let added = element.is_empty()
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !added && place_of(kids[i].name) > place_of(name) {
+            out.push(element)
+            added = true
+        }
+        out.push(whole[kids[i].start..kids[i].end])
+    }
+    if !added { out.push(element) }
+    out
+}
+
+/// The value of one child of `rest`, empty when there is none.
+pub fn setting(rest: str, name: str) -> str { child("<w:pPr>${rest}</w:pPr>", name) }
+
+priv fn value_of(element: str, key: str) -> str {
+    let value = attr_of(element, key) ?? ""
+    value.clone()
+}
+
+/// The alignment and indents of `rest`, written afresh: what a new document carries over.
+pub fn kept_settings(rest: str) -> str {
+    if rest.is_empty() { return "" }
+    let out = ""
+    let list = setting(rest, "numPr")
+    if !list.is_empty() {
+        let level = attr_of(child(list, "ilvl"), "val") ?? "0"
+        let id = attr_of(child(list, "numId"), "val") ?? "0"
+        out.push("<w:numPr><w:ilvl w:val=\"${level}\"/><w:numId w:val=\"${id}\"/></w:numPr>")
+    }
+    let ind = setting(rest, "ind")
+    if !ind.is_empty() {
+        let attrs = ""
+        for pair in [("left", "start"), ("right", "end"), ("firstLine", "firstLine"), ("hanging", "hanging")] {
+            let (key, other) = pair
+            let value = value_of(ind, key)
+            if value.is_empty() { value = value_of(ind, other) }
+            if !value.is_empty() { attrs.push(" w:${key}=\"${value}\"") }
+        }
+        if !attrs.is_empty() { out.push("<w:ind${attrs}/>") }
+    }
+    let jc = value_of(setting(rest, "jc"), "val")
+    if !jc.is_empty() { out.push("<w:jc w:val=\"${jc}\"/>") }
+    out
+}
+
+priv fn twips_of(px: f32) -> i64 {
+    let t = px * 15.0
+    (if t < 0.0 { t - 0.5 } else { t + 0.5 }).to_f64().to_i64()
+}
+
+/// Where a paragraph's text goes.
+@derive(Copy)
+struct Place {
+    align: u8,
+    left: i64,
+    first: i64,
+}
+
+priv fn place_from(look: ParaLook) -> Place {
+    Place { align: look.align, left: twips_of(look.left), first: twips_of(look.first) }
+}
+
+priv fn Editor.place_of_para(e: Editor, p: u64) -> Place {
+    place_from(para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest))
+}
+
+/// The alignment at the caret.
+pub fn Editor.current_align(e: Editor) -> u8 { e.place_of_para(e.caret.para).align }
+
+priv fn Editor.keep(mut e: Editor, p: u64, move rest: str) {
+    let next = ParaFormat { style: e.style_of(p), rest: move rest }
+    e.props[p] = intern_para(mut e.paras, move next)
+}
+
+/// Ctrl+L, E, R, J. Asking again for what every selected paragraph has gives left.
+pub fn Editor.align(mut e: Editor, to: u8) {
+    let (from, last) = e.ordered()
+    let all = true
+    for p in from.para..last.para + 1 {
+        if e.place_of_para(p).align != to { all = false }
+    }
+    let wanted = if all { LEFT } else { to }
+    e.checkpoint(false)
+    for p in from.para..last.para + 1 {
+        let style = place_from(style_look(e.sheet, e.style_of(p)))
+        let value = if wanted == CENTER { "center" } else if wanted == RIGHT { "right" } else if wanted == JUSTIFY { "both" } else { "left" }
+        let element = if wanted == style.align { "" } else { "<w:jc w:val=\"${value}\"/>" }
+        let rest = with_child(e.paras[e.props[p].to_u64()].rest, "jc", element)
+        e.keep(p, move rest)
+    }
+}
+
+priv fn Editor.indent_to(mut e: Editor, p: u64, left: i64, first: i64) {
+    let rest = e.paras[e.props[p].to_u64()].rest.clone()
+    // What the paragraph would have with nothing said here: its style and list level.
+    let style = place_from(para_look(e.sheet, e.style_of(p), with_child(rest, "ind", "")))
+    let old = setting(rest, "ind")
+    let right = value_of(old, "right")
+    if right.is_empty() { right = value_of(old, "end") }
+    let element = ""
+    if !(left == style.left && first == style.first && right.is_empty()) {
+        element.push("<w:ind w:left=\"${left}\"")
+        if !right.is_empty() { element.push(" w:right=\"${right}\"") }
+        if first < 0 {
+            let out = 0 - first
+            element.push(" w:hanging=\"${out}\"")
+        } else if first > 0 || style.first != 0 {
+            element.push(" w:firstLine=\"${first}\"")
+        }
+        element.push("/>")
+    }
+    let next = with_child(rest, "ind", element)
+    e.keep(p, move next)
+}
+
+/// Increase or Decrease Indent: list items change level; other paragraphs go on to
+/// the next or back to the last half inch.
+pub fn Editor.indent(mut e: Editor, more: bool) {
+    if e.shift_level(more) { return }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let at = e.place_of_para(p)
+        let left = at.left
+        let below = if left >= 0 { left / INDENT_STEP * INDENT_STEP } else { 0 - (0 - left + INDENT_STEP - 1) / INDENT_STEP * INDENT_STEP }
+        if more {
+            left = below + INDENT_STEP
+        } else if left > 0 {
+            left = if below == left { below - INDENT_STEP } else { below }
+        }
+        e.indent_to(p, left, at.first)
+    }
+}
+
+/// Ctrl+T and Ctrl+Shift+T: the lines after the first move by half an inch.
+pub fn Editor.hang(mut e: Editor, more: bool) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let at = e.place_of_para(p)
+        if more {
+            e.indent_to(p, at.left + INDENT_STEP, at.first - INDENT_STEP)
+        } else if at.first < 0 {
+            let back = if 0 - at.first < INDENT_STEP { 0 - at.first } else { INDENT_STEP }
+            e.indent_to(p, at.left - back, at.first + back)
+        }
+    }
+}
+
+/// Ctrl+Q: back to the alignment and indents of the style.
+pub fn Editor.reset_paragraph(mut e: Editor) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "jc", ""), "ind", "")
+        e.keep(p, move rest)
+    }
+}

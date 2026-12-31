@@ -74,7 +74,7 @@ test "undo takes back a run of typing as one step, and redo returns it" {
 
 test "lines break at spaces, long words are split, and breaks start a line" {
     let text: Vec<str> = ["aaa bbb ccc", "", "abcdefgh", "a\nb"]
-    let lines = wrap(text, [], 70.0, fixed())
+    let lines = wrap(text, [], [], 70.0, fixed())
     assert lines.len() == 7
     assert text[0][lines[0].start..lines[0].end] == "aaa bbb "
     assert text[0][lines[1].start..lines[1].end] == "ccc"
@@ -85,7 +85,7 @@ test "lines break at spaces, long words are split, and breaks start a line" {
 
 test "the caret and the mouse agree on where a line is" {
     let text: Vec<str> = ["aaa bbb ccc"]
-    let lines = wrap(text, [], 70.0, fixed())
+    let lines = wrap(text, [], [], 70.0, fixed())
     assert line_of(lines, Pos { para: 0, off: 8 }) == 1
     assert line_end(text, lines, 0) == 7
     assert pos_at(text, [], lines, 0, 21.0, 1.0, fixed()).off == 2
@@ -93,10 +93,16 @@ test "the caret and the mouse agree on where a line is" {
 }
 
 test "the view follows the caret only when asked to" {
-    assert first_line(0, true, 12, 10, 40) == 3
-    assert first_line(20, true, 5, 10, 40) == 5
-    assert first_line(20, false, 0, 10, 40) == 20
-    assert first_line(99, false, 0, 10, 40) == 30
+    let starts: Vec<f32> = []
+    let ends: Vec<f32> = []
+    for i in 0..40u64 {
+        starts.push(i.to_f64().to_f32() * 10.0)
+        ends.push(i.to_f64().to_f32() * 10.0 + 10.0)
+    }
+    assert first_line(0, true, 12, starts, ends, 100.0) == 3
+    assert first_line(20, true, 5, starts, ends, 100.0) == 5
+    assert first_line(20, false, 0, starts, ends, 100.0) == 20
+    assert first_line(99, false, 0, starts, ends, 100.0) == 30
 }
 
 test "copy takes whole paragraphs, and pasting them splits paragraphs again" {

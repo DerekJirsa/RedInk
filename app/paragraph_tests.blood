@@ -1,0 +1,116 @@
+namespace redink
+
+// Alignment and indents. The rules are what Word 16.0 did in
+// docs/evidence/experiment_indents.ps1.
+
+/// Every character is 10 wide.
+priv fn even() -> Widths { Widths { advance: std.Map.new<u32, f32>(), other: 10.0 } }
+
+priv fn one(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(text.clone())
+    out
+}
+
+priv fn looking(move look: ParaLook) -> Vec<ParaLook> {
+    let out: Vec<ParaLook> = []
+    out.push(move look)
+    out
+}
+
+priv fn typed_as(text: str) -> Editor {
+    let e = Editor.open(one(""))
+    e.insert(text)
+    e
+}
+
+priv fn settings_of(e: Editor, p: u64) -> str { e.paras[e.props[p].to_u64()].rest.clone() }
+
+test "center and right leave trailing spaces out" {
+    let centred = wrap(one("ab  "), [], looking(ParaLook { align: CENTER }), 100.0, even())
+    assert centred[0].shift == 40.0
+    let right = wrap(one("ab  "), [], looking(ParaLook { align: RIGHT }), 100.0, even())
+    assert right[0].shift == 80.0
+    let empty = wrap(one(""), [], looking(ParaLook { align: CENTER }), 100.0, even())
+    assert empty[0].shift == 50.0
+}
+
+test "justify stretches the spaces of every line but the last" {
+    let lines = wrap(one("aa bb cc dd"), [], looking(ParaLook { align: JUSTIFY }), 90.0, even())
+    assert lines.len() == 2
+    // "aa bb cc " is 80 wide without its last space: one tenth to share between two.
+    assert lines[0].gap == 5.0 && lines[1].gap == 0.0
+    assert drawn_x(lines[0], "aa bb cc dd", 80.0, 8) == 90.0
+    // A line that ends in a manual break is stretched too.
+    let broken = wrap(one("a b\ncc"), [], looking(ParaLook { align: JUSTIFY }), 90.0, even())
+    assert broken[0].gap == 60.0 && broken[1].gap == 0.0
+}
+
+test "indents narrow the lines, and the first line has its own" {
+    let look = ParaLook { left: 20.0, right: 30.0, first: 40.0 }
+    let lines = wrap(one("aaaa bbbb cccc"), [], looking(look), 150.0, even())
+    assert lines[0].indent == 60.0 && lines[1].indent == 20.0
+    assert lines[0].end == 5
+    assert lines[1].end == 14
+}
+
+test "a hanging indent is a tab stop on the first line, others count from the margin" {
+    let hanging = ParaLook { left: 72.0, first: -48.0 }
+    let lines = wrap(one("a\tb"), [], looking(hanging), 400.0, even())
+    assert lines[0].indent == 24.0
+    assert pen_at(one("a\tb"), [], 0, 0, 2, lines[0].indent, lines[0].hang, even()) == 72.0
+    let plain = wrap(one("\tb"), [], looking(ParaLook { left: 24.0 }), 400.0, even())
+    assert pen_at(one("\tb"), [], 0, 0, 1, plain[0].indent, plain[0].hang, even()) == 48.0
+}
+
+test "a click lands on the character under it when the line is aligned" {
+    let text = one("abc")
+    let lines = wrap(text, [], looking(ParaLook { align: RIGHT }), 100.0, even())
+    assert pos_at(text, [], lines, 0, 81.0, 1.0, even()).off == 1
+    assert pos_at(text, [], lines, 0, 0.0, 1.0, even()).off == 0
+}
+
+test "align sets the paragraph and asking again gives left" {
+    let e = typed_as("text")
+    e.align(CENTER)
+    assert settings_of(e, 0) == "<w:jc w:val=\"center\"/>" && e.current_align() == CENTER
+    e.align(CENTER)
+    assert settings_of(e, 0).is_empty() && e.current_align() == LEFT
+    e.align(JUSTIFY)
+    e.undo()
+    assert e.current_align() == LEFT
+}
+
+test "indent goes to the next half inch and back, and hanging moves the other lines" {
+    let e = typed_as("text")
+    e.indent(true)
+    e.indent(true)
+    assert settings_of(e, 0) == "<w:ind w:left=\"1440\"/>"
+    e.indent(false)
+    e.indent(false)
+    e.indent(false)
+    assert settings_of(e, 0).is_empty()
+    e.hang(true)
+    e.hang(true)
+    assert settings_of(e, 0) == "<w:ind w:left=\"1440\" w:hanging=\"1440\"/>"
+    e.hang(false)
+    assert settings_of(e, 0) == "<w:ind w:left=\"720\" w:hanging=\"720\"/>"
+    e.reset_paragraph()
+    assert settings_of(e, 0).is_empty()
+}
+
+test "alignment and indents are written in order, survive saving and carry on at Enter" {
+    let e = typed_as("first")
+    e.align(RIGHT)
+    e.indent(true)
+    assert settings_of(e, 0) == "<w:ind w:left=\"720\"/><w:jc w:val=\"right\"/>"
+    e.enter()
+    e.insert("second")
+    assert e.current_align() == RIGHT
+    let back = read_docx(new_docx(e.rich())?.view_of())?
+    assert same_rich(back.rich(), e.rich()) && same_shown(back.rich(), e.rich())
+    let again = Editor.open_rich(back.rich())
+    again.align(CENTER)
+    let saved = read_docx(save_docx(new_docx(e.rich())?.view_of(), again.rich())?.view_of())?
+    assert same_rich(saved.rich(), again.rich())
+}

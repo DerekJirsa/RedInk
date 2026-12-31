@@ -292,3 +292,177 @@ Not tried there: the B and I buttons, saving over a formatted Word file.
 
 Limits: bold or italic that comes from a style (for example a heading) is not shown. Copy and paste is
 plain text. Fonts, sizes and colours are kept but not shown.
+
+## 14. Pages (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_pages.js`): `PTLS7::Fs*` page-break-record functions, `Repaginate`,
+`fDocWidowControl`, `sprmPFWidowControl`, `sprmPFPageBreakBefore`, `sprmPFKeep`, `sprmPFKeepFollow`, and the
+XML names `pgSz`, `pgMar`, `widowControl`, `keepNext`, `keepLines`, `pageBreakBefore`,
+`lastRenderedPageBreak`. Inferred: the page layout service of section 10 builds pages from records of where
+each one broke.
+
+Behaviour (`evidence/experiment_pages.ps1`):
+
+| Case | Result |
+|---|---|
+| Ctrl+Enter inside a paragraph (`InsertBreak`) | three paragraphs; `<w:br w:type="page"/>` alone in the middle one |
+| New document | widow control on, keep with next off, Letter with 1-inch margins |
+| A4, 11 pt Arial, single spacing | 55 lines per page (about 1.15 times the size per line) |
+| Widow control on | one line of a paragraph is never left at the bottom or top of a page |
+
+### What RedInk does
+
+- `app/layout.blood` breaks lines and pages for both the screen and the PDF: the document's page size and
+  margins (from the last `w:sectPr`), Word's line height, widow control, half-inch tab stops.
+- Manual page breaks are read, shown, added with Ctrl+Enter, saved and exported.
+- The window shows separate sheets and "Page x of y" for the caret.
+- New files now state Arial 11 pt, single spacing, widow control and the page, so Word lays them out alike.
+
+Tested: 52 automated tests. A generated A4 file (91 paragraphs, 4 pages, bold, tabs, a manual break) had the
+same number of lines and the same pages for every paragraph in Word and in RedInk's layout; the PDF showed
+the same four pages. In the real window: two page boundaries, scrolling, Ctrl+Enter.
+
+Not tried in the real window: clicking on a later page, Page Up and Down, A5 or landscape pages.
+
+Limits:
+- Only 11 pt, single spacing is laid out. A document with other sizes, spacing or heading styles will break
+  differently from Word.
+- Ignored: keep with next, keep lines together, page break before, headers, footers, columns, and the page
+  settings of earlier sections.
+- Scrolling moves a line at a time. A page wider than the window is cut off.
+
+## 15. Font sizes and paragraph styles (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_styles.js`): `sprmPIstd` (a paragraph's style), `sprmCIstd` (a run's),
+`sprmCHps` (size), `sprmCHpsInc` and `sprmCHpsInc1`, `sprmPDyaLine`/`Before`/`After`, the commands
+`GrowFont`, `ShrinkFont`, `GrowFontOnePoint`, `ShrinkFontOnePoint`, `NormalStyle`, `ApplyHeading1` to `3`,
+and the XML names `pStyle`, `rStyle`, `styleId`, `basedOn`, `docDefaults`, `pPrDefault`, `rPrDefault`,
+`outlineLvl`, `contextualSpacing`, `latentStyles`.
+
+Behaviour (`evidence/experiment_styles.ps1`):
+
+| Case | Result |
+|---|---|
+| Heading 1, 2, 3 | 20, 16, 14 pt, not bold, colour 2F5496, keep with next; next style Normal |
+| Title | 28 pt, next style Normal |
+| Enter at the end of a heading | the new paragraph is Normal |
+| Enter inside a heading, or at its start | both paragraphs keep the heading |
+| Backspace joining a Normal paragraph to a heading | the first paragraph's style wins |
+| Size on a selection | `<w:sz w:val="40"/>`, in half-points |
+| Grow from 8 pt | 9 10 11 12 14 16 18 20 22 24 26 28 36 48 72 80 |
+| Arial line height | about 1.15 times the size |
+| "After" 10 pt followed by "before" 20 pt | 20 pt between them, not 30 |
+
+### What RedInk does
+
+- `app/styles.blood` reads `styles.xml`: defaults, `basedOn` chains, size, bold, italic, underline, colour,
+  spacing, keep with next, page break before, widow control. A file's own styles are used when it has them.
+- Styles offered: Normal, Heading 1 to 3, Title (buttons; Ctrl+Alt+1 to 3, Ctrl+Shift+N). They are found by
+  name, so a translated Word file works. A style the file lacks is added to its `styles.xml` on saving.
+- Sizes: the A- and A+ buttons follow Word's list (above 80 pt the steps are RedInk's own); Ctrl+[ and
+  Ctrl+] go by one point.
+- Lines take the height of their largest text and share one baseline, on the screen and in the PDF.
+- RedInk's Normal stays Arial 11 pt, single spacing, no space after. It is not Word's current Normal.
+
+Tested: 61 automated tests. A generated A4 file (90 paragraphs, 6 pages, Title, three heading levels, mixed
+sizes) had the same number of lines and the same pages for every paragraph in Word and in RedInk's layout,
+and line positions within 0.61 pt. Word opened the file in compatibility mode 12; a mode 15 file was not
+compared. Word also opened a file it had saved after RedInk gave a paragraph Heading 2. In the real window:
+style buttons, size buttons while typing, mixed sizes on one line.
+
+Not tried in the real window: the keyboard shortcuts, resizing a selection, saving or opening a file.
+
+Limits:
+- Everything is drawn in Arial, so a document in another font breaks differently from Word.
+- Not laid out: indents, alignment, lists and numbering, contextual spacing, character spacing, style
+  settings from tables, themes (theme colours use the value stored beside them), headers and footers.
+- New documents made from an opened file (the fallback when saving in place is not possible) keep bold,
+  italic, underline, size and RedInk's own styles only.
+- Sections 13 and 14 list limits on sizes and styles that this section replaces.
+
+## 16. Alignment and indents (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_indents.js`): `sprmPJc`, `sprmPDxaLeft`, `sprmPDxaRight`, `sprmPDxaLeft1`,
+the commands `LeftPara`, `CenterPara`, `RightPara`, `JustifyPara`, `Indent`, `UnIndent`, `HangingIndent`,
+`UnHang`, `ResetPara`, and the XML names `jc`, `ind`, `firstLine`, `hanging`.
+
+Behaviour (`evidence/experiment_indents.ps1`, positions read from a selected point in print layout):
+
+| Case | Result |
+|---|---|
+| Center, right | trailing spaces take no part and hang past the margin |
+| Justify | spaces stretch on every line but the last, including a line ending in a manual break |
+| Indents | counted from the margin; may be negative; written as `w:ind` in twentieths of a point |
+| Tab | stops counted from the margin; before a hanging indent, a tab goes straight to the indent |
+| Indent, Outdent | to the next or previous multiple of half an inch, not below zero |
+| Hanging indent, one step | left +0.5", first line -0.5" |
+| Enter | alignment and indents carry to the new paragraph |
+
+Not determined: what Backspace and Tab at the start of a paragraph do in Word's window (the automation
+`TypeBackspace` did not change an indent). RedInk joins paragraphs and inserts a tab, as before.
+
+### What RedInk does
+
+- `app/layout.blood` gives each line its start, its alignment shift and the extra width of its spaces;
+  the screen, clicking and the PDF all use these.
+- `app/paragraph.blood`: Left, Center, Right, Justify and Indent -/+ buttons. Ctrl+L/E/R/J, Ctrl+M and
+  Ctrl+Shift+M, Ctrl+T and Ctrl+Shift+T, Ctrl+Q. Choosing an alignment a paragraph already has gives left
+  (chosen for RedInk, not measured in Word).
+
+Tested: 69 automated tests. In a generated A4 file (80 paragraphs, 5 pages; all four alignments, indents,
+hanging indents, tabs, headings, manual breaks) four characters per paragraph were compared: 317 of 320 were
+within 1.5 pt of Word. The other three are one paragraph where a word fits RedInk's line with 0.06 pt to
+spare and Word wraps it. In the real window: the buttons, clicking in a justified line, Enter.
+
+Not tried in the real window: the keyboard shortcuts, saving.
+
+Limits: distributed alignment is shown as justified; character-based indents, tab stops set in the file,
+right-to-left text and first-line indent buttons are not handled.
+
+## 17. Lists (2026-12-31)
+
+### What Word does
+
+Static (`WWLIB.DLL`, `evidence/scan_indents.js`): `sprmPIlvl` and `sprmPIlfo` (a paragraph's level and list),
+the commands `FormatBulletDefault`, `FormatNumberDefault`, `ListIndent`, `ListOutdent`, and the XML names
+`numPr`, `numId`, `ilvl`, `abstractNum`, `lvlText`, `numFmt`, `lvlJc`, `suff`, `isLgl`, `startOverride`.
+
+Behaviour (`evidence/experiment_lists.ps1`, `evidence/experiment_list_templates.ps1`):
+
+| Case | Result |
+|---|---|
+| A list item | `w:pStyle` ListParagraph and `w:numPr`; the number is not stored |
+| Definitions | `numbering.xml`: `w:abstractNum` (levels), then `w:num` naming one |
+| Level 1 | indent 0.5", marker hanging 0.25" |
+| Numbering again after an ordinary paragraph | a new list, starting at 1 |
+| Multilevel template | `%1.%2.` in `lvlText` gives 1.1. |
+| First-level bullet (Symbol font) | the line is about 1.225 times the size, not 1.15 |
+
+Not measured: Enter, Tab and Backspace pressed in Word's window. Posted key presses did not reach Word
+reliably, and `TypeParagraph` and `TypeBackspace` do not apply the keyboard rules. RedInk follows Word's
+familiar behaviour: Enter on an empty item goes up a level, then leaves the list; Tab and Shift+Tab at the
+start of an item change the level; Backspace there removes the marker.
+
+### What RedInk does
+
+- `app/lists.blood` reads and writes the numbering part, counts items and places markers.
+- Bullets and Numbering buttons (Ctrl+Shift+L for bullets). Indent -/+ change the level of list items.
+- Opened files keep their own list definitions. Saving adds only the lists RedInk made, and the part itself
+  if the file had none.
+- Contextual spacing is applied, so list items from Word files sit together.
+
+Tested: 77 automated tests. In a generated A4 file (90 paragraphs, 3 pages, five lists, three levels) all 90
+markers matched Word's and all 270 measured character positions were within 1.5 pt. In the real window: both
+buttons, levels with Tab, Enter on empty items, wrapping, Backspace.
+
+Not tried in the real window: Shift+Tab, Ctrl+Shift+L, saving, opening a Word file with lists. Seen there:
+clicking an empty part of the toolbar takes the keyboard away until the page is clicked.
+
+Limits: one bullet set and one numbering scheme to choose from; no restart or continue command; picture
+bullets and list styles (`numStyleLink`) are not shown; number formats other than 1, a, A, i, I show as 1.
