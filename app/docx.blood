@@ -19,7 +19,7 @@ pub struct PageSetup {
 }
 
 /// The value of the attribute with this local name, or `other` when it is not a number.
-priv fn number(value: str, other: u64) -> u64 { std.num.parse_u64(value) catch { _ => other } }
+fn number(value: str, other: u64) -> u64 { std.num.parse_u64(value) catch { _ => other } }
 
 /// What we read from a document.
 pub struct Document {
@@ -50,13 +50,13 @@ pub enum DocxError {
     Unsupported,
 }
 
-fn part(archive: zip.Archive, path: str) -> Vec<u8> fails { DocxError } {
+fn archive_bytes(archive: zip.Archive, path: str) -> Vec<u8> fails { DocxError } {
     zip.Archive.bytes(archive, path, zip.Options.default()) catch { _ => fail DocxError.NoDocument }
 }
 
 /// The path of the main document part, taken from the package relationships.
 fn main_part(archive: zip.Archive) -> str fails { DocxError } {
-    let data = part(archive, "_rels/.rels")?
+    let data = archive_bytes(archive, "_rels/.rels")?
     let scanner = xml.Scanner.new()
     scanner.push(data.view_of())
     scanner.finish()
@@ -167,6 +167,11 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let drawing: u64 = 0
     let drawing_from: u64 = 0
     let pictures: Vec<Picture> = []
+    let links: Vec<Link> = []
+    let bookmarks: Vec<Bookmark> = []
+    // The hyperlink being read: its start tag, and where its text starts.
+    let link_tag = ""
+    let link_from: u64 = 0
     // Depth inside subtrees whose text is not part of the body flow.
     let skip: u64 = 0
 
@@ -221,7 +226,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             let (cx, cy, rid) = found
                             let base = run.to_u64()
                             pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
-                            let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), pic: pictures.len() }
+                            let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), pic: pictures.len(), link: formats[base].link }
                             let id = intern(mut formats, move format)
                             current.push_str(PICTURE)
                             while row.len() < current.len() { row.push(id) }
@@ -265,7 +270,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
                 match name {
                     "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
-                    | "ins" | "del" | "sdt" | "hyperlink" | "footnoteReference"
+                    | "ins" | "del" | "sdt" | "footnoteReference"
                     | "endnoteReference" => other = true,
                     _ => {}
                 }
@@ -328,7 +333,33 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     continue
                 }
 
+                if name == "bookmarkStart" && !closes {
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        if key == "name" { bookmarks.push(Bookmark { name: unescaped(a.value(buf)), para: paras.len() }) }
+                    }
+                }
+
                 match name {
+                    "hyperlink" => {
+                        if opens {
+                            link_tag = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+                            link_from = current.len()
+                        } else if closes && !link_tag.is_empty() {
+                            // The text read since the tag opened belongs to this link.
+                            let rid = attr_of("${link_tag}</${prefix}:hyperlink>", "id") ?? ""
+                            let anchor = attr_of("${link_tag}</${prefix}:hyperlink>", "anchor") ?? ""
+                            links.push(Link { url: if anchor.is_empty() { "" } else { "#${anchor}" }, open: link_tag.clone(), rid: move rid })
+                            for k in link_from..row.len() {
+                                let old = row[k].to_u64()
+                                let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: links.len() }
+                                row[k] = intern(mut formats, move format)
+                            }
+                            link_tag = ""
+                        }
+                    }
                     "r" => {
                         in_run = opens
                         run = 0u32
@@ -385,6 +416,8 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let sheet = builtin_sheet()
     sheet.tables = move tables
     sheet.pictures = move pictures
+    sheet.links = move links
+    sheet.bookmarks = move bookmarks
     Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix }
 }
 
@@ -413,7 +446,7 @@ fn related(archive: zip.Archive, path: str, kind: str) -> Option<str> {
     let folder = ""
     for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
     let rels = "${folder}_rels/${parts[parts.len() - 1]}.rels"
-    let .Ok(data) = try part(archive, rels) else { return .None }
+    let .Ok(data) = try archive_bytes(archive, rels) else { return .None }
     let scanner = xml.Scanner.new()
     scanner.push(data.view_of())
     scanner.finish()
@@ -437,7 +470,7 @@ fn related(archive: zip.Archive, path: str, kind: str) -> Option<str> {
 }
 
 /// The path of the part that relationship `id` of the part `path` points to.
-priv fn target_of(archive: zip.Archive, path: str, id: str) -> Option<str> {
+fn target_of(archive: zip.Archive, path: str, id: str) -> Option<str> {
     let parts = path.split("/")
     let folder = ""
     for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
@@ -465,21 +498,60 @@ priv fn target_of(archive: zip.Archive, path: str, id: str) -> Option<str> {
     .None
 }
 
+/// Gives each link the address its relationship holds, as it is written there: it is not
+/// a part of the package.
+fn fill_addresses(mut links: Vec<Link>, archive: zip.Archive, path: str) {
+    let parts = path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let .Some(data) = part_text(archive, "${folder}_rels/${parts[parts.len() - 1]}.rels") else { return }
+    let bytes = std.bytes.of_str(data)
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !token.named(buf, "Relationship") { continue }
+                let .Some(found) = token.attr(buf, "Id") else { continue }
+                let id = found.value(buf)
+                let .Some(target) = token.attr(buf, "Target") else { continue }
+                for i in 0..links.len() {
+                    if links[i].rid != id { continue }
+                    // A link may name a place in the other document too.
+                    let mark = links[i].url.clone()
+                    links[i].url = "${unescaped(target.value(buf))}${mark}"
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+}
+
 /// The text of a part, when it is there and is UTF-8.
 fn part_text(archive: zip.Archive, path: str) -> Option<str> {
-    let .Ok(data) = try part(archive, path) else { return .None }
+    let .Ok(data) = try archive_bytes(archive, path) else { return .None }
     let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else { return .None }
     .Some(move text)
 }
 
 /// The styles of the document; with no style part, only what the standard says.
-priv fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
+fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
     let sheet = Sheet {}
     if related(archive, body, "/styles") is .Some(path) {
         if part_text(archive, path) is .Some(text) { sheet = parse_sheet(text) }
     }
     if related(archive, body, "/numbering") is .Some(path) {
         if part_text(archive, path) is .Some(text) { sheet.numbering = parse_numbering(data_root(text)) }
+    }
+    if related(archive, body, "/theme") is .Some(path) {
+        if part_text(archive, path) is .Some(text) {
+            let (major, minor) = theme_fonts(text)
+            sheet.major_font = move major
+            sheet.minor_font = move minor
+        }
     }
     sheet
 }
@@ -488,13 +560,13 @@ priv fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
 pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
-    let body = part(archive, path)?
+    let body = archive_bytes(archive, path)?
     let doc = parse_body(body.view_of())?
     let tables = doc.sheet.tables.clone()
     let pictures = doc.sheet.pictures.clone()
     for i in 0..pictures.len() {
         if target_of(archive, path, pictures[i].rid) is .Some(file) {
-            match try part(archive, file) {
+            match try archive_bytes(archive, file) {
                 .Ok(bytes) => pictures[i].data = bytes.clone(),
                 .Err(_) => {}
             }
@@ -502,7 +574,12 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
         // Another kind of image is kept in the file but cannot be shown or copied.
         if image_kind(pictures[i].data.view_of()).is_empty() { doc.has_other_content = true }
     }
+    let links = doc.sheet.links.clone()
+    let bookmarks = doc.sheet.bookmarks.clone()
+    fill_addresses(mut links, archive, path)
     doc.sheet = sheet_of(archive, path)
+    doc.sheet.links = move links
+    doc.sheet.bookmarks = move bookmarks
     doc.sheet.tables = move tables
     doc.sheet.pictures = move pictures
     doc

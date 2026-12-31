@@ -10,7 +10,7 @@ priv fn inspect(data: [u8]) -> (u64, str) fails { pdf.Error, std.Malformed } {
     (pages.len(), text.to_str()?)
 }
 
-priv fn raw_has(data: [u8], needle: str) -> bool {
+fn raw_has(data: [u8], needle: str) -> bool {
     let wanted = std.bytes.of_str(needle)
     if wanted.len() > data.len() { return false }
     for i in 0..data.len() - wanted.len() + 1 {

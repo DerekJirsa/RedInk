@@ -33,9 +33,19 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     out.push_str("<${prefix}:p>")
     if !(settings.is_empty() && mark.is_empty()) { out.push_str("<${prefix}:pPr>${settings}${mark}</${prefix}:pPr>") }
 
-    // One run for each stretch that looks the same.
+    // One run for each stretch that looks the same, and the runs of a link inside it.
     let from: u64 = 0
+    let linked: u64 = 0
     while from < text.len() {
+        let link = new.formats[row[from].to_u64()].link
+        if link != linked {
+            if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
+            if link != 0 && link <= new.sheet.links.len() {
+                let open = new.sheet.links[link - 1].open.clone()
+                out.push_str(if prefix == "w" { move open } else { open.replace("<w:", "<${prefix}:").replace(" w:", " ${prefix}:") })
+            }
+            linked = if link <= new.sheet.links.len() { link } else { 0 }
+        }
         let look = styled.runs[row[from].to_u64()].clone()
         let picture = if is_picture_at(text, from) { new.formats[row[from].to_u64()].pic } else { 0 }
         if picture != 0 && picture <= new.sheet.pictures.len() {
@@ -53,13 +63,14 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             continue
         }
         let to = from + 1
-        while to < text.len() && styled.runs[row[to].to_u64()] == look && !is_picture_at(text, to) { to += 1 }
+        while to < text.len() && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && !is_picture_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
         push_run_text(mut out, prefix, text[from..to].clone())
         out.push_str("</${prefix}:r>")
         from = to
     }
+    if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
     out.push_str("</${prefix}:p>")
 }
 
@@ -213,7 +224,7 @@ priv fn push_blocks(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Wr
     }
 }
 
-priv fn add_part(mut archive: zip.Archive, path: str, text: str) fails { DocxError } {
+fn add_part(mut archive: zip.Archive, path: str, text: str) fails { DocxError } {
     let data = std.bytes.of_str(text)
     zip.Archive.put(mut archive, path, data.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
 }
@@ -231,7 +242,7 @@ priv fn before_end(text: str, end: str, more: str) -> str fails { DocxError } {
 }
 
 /// Makes sure the document defines every style of RedInk's that `text` uses.
-priv fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
     let found = related(archive, body_path, "/styles")
     let existing = ""
     if found is .Some(path) {
@@ -239,8 +250,8 @@ priv fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich)
         existing = data.clone()
     }
     let sheet = parse_sheet(existing)
-    let elements = [NORMAL_STYLE, H1_STYLE, H2_STYLE, H3_STYLE, TITLE_STYLE, LIST_STYLE]
-    let ids = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph"]
+    let elements = [NORMAL_STYLE, H1_STYLE, H2_STYLE, H3_STYLE, TITLE_STYLE, LIST_STYLE, HEADER_STYLE, FOOTER_STYLE]
+    let ids = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph", "Header", "Footer"]
     let more = ""
     for i in 1..ids.len() {
         let used = false
@@ -253,6 +264,12 @@ priv fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich)
         let element = elements[i].replace("w:val=\"Normal\"", "w:val=\"${base}\"")
         more.push(element)
     }
+    // The look of a link is a character style, named by the text and not by paragraphs.
+    let links = false
+    for i in 0..text.formats.len() {
+        if text.formats[i].link != 0 && run_of(text.formats[i].rpr).style == LINK_STYLE_ID { links = true }
+    }
+    if links && sheet.find(LINK_STYLE_ID) is .None { more.push(HYPERLINK_STYLE) }
     if more.is_empty() { return }
 
     if found is .Some(path) {
@@ -264,7 +281,7 @@ priv fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich)
 }
 
 /// Adds a part beside the document, and the two places that must know about it.
-priv fn add_linked_part(mut archive: zip.Archive, body_path: str, file: str, kind: str, link_type: str, id: str, text: str) fails { DocxError } {
+fn add_linked_part(mut archive: zip.Archive, body_path: str, file: str, kind: str, link_type: str, id: str, text: str) fails { DocxError } {
     let parts = body_path.split("/")
     let folder = ""
     for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
@@ -285,7 +302,7 @@ priv fn add_linked_part(mut archive: zip.Archive, body_path: str, file: str, kin
 }
 
 /// Makes sure the document defines the lists RedInk added to `text`.
-priv fn add_missing_lists(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+fn add_missing_lists(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
     let fresh = fresh_lists(text)
     if fresh.is_empty() { return }
     if related(archive, body_path, "/numbering") is .Some(path) {
@@ -314,6 +331,42 @@ priv fn add_missing_lists(mut archive: zip.Archive, body_path: str, text: Rich) 
 priv fn numbering_xml(n: Numbering, ids: Vec<u64>) -> str {
     let (abstracts, nums) = list_definitions(n, ids)
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:numbering xmlns:w=\"${WORD_NS}\">${abstracts}${nums}</w:numbering>"
+}
+
+priv const RELATIONSHIPS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// Adds the relationship of each link RedInk put in `text`, and declares its namespace.
+pub fn add_missing_links(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+    let parts = body_path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let rels_path = "${folder}_rels/${parts[parts.len() - 1]}.rels"
+    let added = false
+    for i in 0..text.formats.len() {
+        let n = text.formats[i].link
+        if n == 0 || n > text.sheet.links.len() { continue }
+        let rid = text.sheet.links[n - 1].rid.clone()
+        if rid.is_empty() { continue }
+        let rels = match part_text(archive, rels_path) {
+            .Some(old) => old.clone(),
+            .None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>",
+        }
+        added = true
+        if rels.contains("Id=\"${rid}\"") { continue }
+        let target = text.sheet.links[n - 1].url.replace("&", "&amp;").replace("\"", "%22").replace("<", "%3C").replace(">", "%3E").replace(" ", "%20")
+        let link = "<Relationship Id=\"${rid}\" Type=\"${RELATIONSHIPS}/hyperlink\" Target=\"${target}\" TargetMode=\"External\"/>"
+        add_part(mut archive, rels_path, before_end(rels, "</Relationships>", link)?)?
+    }
+    if !added { return }
+    let .Some(body) = part_text(archive, body_path) else { fail DocxError.Unsupported }
+    if body.contains("xmlns:r=") { return }
+    // The body, or a header or footer.
+    let end: u64 = 0
+    for root in ["<w:document", "<w:hdr", "<w:ftr"] {
+        if end == 0 && body.contains(root) { end = (body.find(root) catch { _ => fail DocxError.Unsupported }) + root.len() }
+    }
+    if end == 0 { fail DocxError.Unsupported }
+    add_part(mut archive, body_path, "${body[0..end]} xmlns:r=\"${RELATIONSHIPS}\"${body[end..body.len()]}")?
 }
 
 /// Adds the image files of the pictures RedInk put in `text`, unless an earlier save did.
@@ -351,13 +404,14 @@ priv fn add_missing_pictures(mut archive: zip.Archive, body_path: str, text: Ric
 pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
     let archive = zip.Archive.from_bytes(original) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
-    let body = part(archive, path)?
+    let body = archive_bytes(archive, path)?
     let next = rewrite_body(body.view_of(), text)?
     if !std.bytes.eq(next.view_of(), body.view_of()) {
         zip.Archive.put(mut archive, path, next.view_of(), .Deflated) catch { _ => fail DocxError.NotAPackage }
         add_missing_styles(mut archive, path, text)?
         add_missing_lists(mut archive, path, text)?
         add_missing_pictures(mut archive, path, text)?
+        add_missing_links(mut archive, path, text)?
     }
     zip.Archive.to_bytes(archive)
 }
@@ -365,7 +419,7 @@ pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
 /// A new .docx on the default page.
 pub fn new_docx(text: Rich) -> Vec<u8> fails { DocxError } { new_docx_for(text, PageSetup {})? }
 
-/// Builds a minimal .docx from scratch. Bold, italic, underline, size, RedInk's styles,
+/// Builds a minimal .docx from scratch. Bold, italic, underline, size, font, RedInk's styles,
 /// alignment, indents and lists are carried over: other properties may depend on parts the new file does not have.
 pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } {
     let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"${STYLES_TYPE}\"/><Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/></Types>"
@@ -374,7 +428,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
 
     let formats: Vec<Format> = []
     for i in 0..text.formats.len() {
-        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, pic: text.formats[i].pic })
+        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link })
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {
@@ -407,5 +461,6 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
         add_linked_part(mut archive, "word/document.xml", "numbering.xml", LISTS_TYPE, LISTS_LINK, "rIdRedInkLists", numbering_xml(text.sheet.numbering, lists))?
     }
     add_missing_pictures(mut archive, "word/document.xml", carried)?
+    add_missing_links(mut archive, "word/document.xml", carried)?
     zip.Archive.to_bytes(archive)
 }

@@ -38,6 +38,11 @@ pub struct Line {
     /// text beside it, which hangs below the baseline.
     pub pic: f32 = 0.0,
     pub words: bool = false,
+    /// The height of the line in single spacing, of that the part above the baseline,
+    /// and how far the deepest text goes below it.
+    pub tall: f32 = 16.866,
+    pub up: f32 = 13.27,
+    pub down: f32 = 3.11,
 }
 
 /// What one byte of text looks like.
@@ -52,6 +57,19 @@ pub struct Ink {
     pub pic_w: f32 = 0.0,
     pub pic_h: f32 = 0.0,
     pub pic: u64 = 0,
+    /// For text in a font from the library: one more than family * 4 + bold/italic,
+    /// else 0 for the built-in Arial. The rest then comes from the font file: the
+    /// character's width with its kerning, and the heights above and below the baseline.
+    pub face: u64 = 0,
+    pub wide: f32 = 0.0,
+    pub kern: f32 = 0.0,
+    pub up: f32 = 0.0,
+    pub tail: f32 = 0.0,
+    pub down: f32 = 0.0,
+    /// A width decided beforehand: a header's tab to its stop, or a page number.
+    pub fixed: f32 = 0.0,
+    /// The highlight behind it, as `RunLook.highlight`.
+    pub mark: u32 = 0,
 }
 
 /// Word's single line spacing for 11 pt Arial (1.15 times the size).
@@ -91,6 +109,7 @@ pub fn ink_at(inks: Vec<Vec<Ink>>, p: u64, off: u64) -> Ink {
 
 /// Where the pen is after drawing `piece` from `x`, measured from the start of the line.
 pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
+    if ink.fixed > 0.0 { return x + ink.fixed }
     if piece == "\t" {
         // Stops are counted from the margin, which is one itself.
         let stop = if x < -0.01 { 0.0 } else { TAB_W }
@@ -99,6 +118,7 @@ pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
     }
     if piece == PAGE_BREAK || piece == "\n" { return x }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
+    if ink.face != 0 { return x + ink.wide }
     x + width_of(w, piece, ink)
 }
 
@@ -178,7 +198,27 @@ priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u
         if here > size { size = here }
     }
     if size == 0u16 { size = ink_at(inks, p, start).size }
-    Line { para: p, start: start, end: end, breaks: breaks, size: size }
+    let up: f32 = 0.0
+    let tail: f32 = 0.0
+    let down: f32 = 0.0
+    let fonts = false
+    for k in start..(if last > start { last } else { start + 1 }) {
+        let ink = ink_at(inks, p, k)
+        let px = size_px(ink.size)
+        let above = if ink.face != 0 { ink.up } else { px * ASCENT_PART }
+        let below = if ink.face != 0 { ink.tail } else { px * LINE_H / 22.0 * 1.5 - above }
+        up = larger(up, above)
+        tail = larger(tail, below)
+        down = larger(down, if ink.face != 0 { ink.down } else { px * DESCENT_PART })
+        if ink.face != 0 { fonts = true }
+    }
+    // Arial alone keeps the exact figures for its largest size.
+    let tall = if fonts { up + tail } else { size.to_u64().to_f64().to_f32() * LINE_H / 22.0 }
+    if !fonts {
+        up = size_px(size) * ASCENT_PART
+        down = size_px(size) * DESCENT_PART
+    }
+    Line { para: p, start: start, end: end, breaks: breaks, size: size, tall: tall, up: up, down: down }
 }
 
 /// Breaks the paragraphs into lines that fit between the indents on a text area `max`
@@ -247,10 +287,8 @@ priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limi
     // A picture stands on the baseline and pushes it down. With no text beside it there
     // is nothing to hang below, and it stands at the bottom of the line.
     if line.pic > 0.0 {
-        let ascent = size_px(line.size) * ASCENT_PART
-        let single = line.size.to_u64().to_f64().to_f32() * LINE_H / 22.0
-        let stands = if line.words { line.pic } else { larger(line.pic, single) }
-        if stands > ascent { line.raise = stands - ascent }
+        let stands = if line.words { line.pic } else { larger(line.pic, line.tall) }
+        if stands > line.up { line.raise = stands - line.up }
     }
     line
 }
@@ -260,10 +298,10 @@ priv fn look_at(looks: Vec<ParaLook>, p: u64) -> ParaLook {
 }
 
 priv fn height_of(line: Line, look: ParaLook) -> f32 {
-    let text = line.size.to_u64().to_f64().to_f32() * LINE_H / 22.0
+    let text = line.tall
     if line.pic > 0.0 && look.rule != 1u8 {
         // The picture counts once; wider spacing adds only what it adds to the text.
-        let below = if line.words { size_px(line.size) * DESCENT_PART } else { 0.0 }
+        let below = if line.words { line.down } else { 0.0 }
         let tall = larger(text, line.pic + below)
         if look.rule == 2u8 { return larger(tall, look.line) }
         return tall + (look.line - 1.0) * text
@@ -512,6 +550,116 @@ pub fn geometry(p: PageSetup) -> Geometry {
 
 /// The look of every paragraph and of every byte: its style, then what is set directly.
 pub fn rich_looks(text: Rich) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
+    let none: Vec<Family> = []
+    rich_looks_in(text, none)
+}
+
+/// The font and kerning a run has: its style's, then its character style's, then its own.
+priv fn run_font(sheet: Sheet, chain: Vec<str>, format: Format, size: u16) -> (str, bool) {
+    let name = ""
+    let from: u16 = 0
+    let all: Vec<str> = chain.clone()
+    let own = run_of(format.rpr)
+    if !own.style.is_empty() {
+        if sheet.find(own.style) is .Some(at) { all.push(sheet.list[at].rpr.clone()) }
+    }
+    all.push(format.rpr.clone())
+    for i in 0..all.len() {
+        let run = run_of(all[i])
+        if !run.font.is_empty() { name = run.font.clone() }
+        if run.kern is .Some(k) { from = k }
+    }
+    if name == "+major" { name = sheet.major_font.clone() }
+    if name == "+minor" { name = sheet.minor_font.clone() }
+    (move name, from != 0u16 && size >= from)
+}
+
+/// The font that text formatted as `format` has in a paragraph of style `style`.
+pub fn font_name(sheet: Sheet, style: str, format: Format) -> str {
+    let (name, _) = run_font(sheet, style_runs(sheet, style), format, 0u16)
+    if name.is_empty() { "Arial" } else { move name }
+}
+
+/// True when text in font `name` needs its file: RedInk has Arial's widths built in,
+/// but not its kerning.
+priv fn needs_file(name: str, kerned: bool) -> bool { !name.is_empty() && (name != "Arial" || kerned) }
+
+/// The fonts whose files the text needs.
+pub fn wanted_fonts(text: Rich) -> Vec<str> {
+    let (_, inks) = rich_looks(text)
+    let names: Vec<str> = []
+    let chains: Vec<Vec<str>> = []
+    for i in 0..text.paras.len() { chains.push(style_runs(text.sheet, text.paras[i].style)) }
+    for p in 0..text.paragraphs.len() {
+        let chain = text.props[p].to_u64()
+        let last: u64 = text.formats.len()
+        for k in 0..text.styles[p].len() {
+            let n = text.styles[p][k].to_u64()
+            if n == last { continue }
+            last = n
+            let (name, kerned) = run_font(text.sheet, chains[chain], text.formats[n], inks[p][k].size)
+            if needs_file(name, kerned) && !names.contains(name) { names.push(move name) }
+        }
+    }
+    names
+}
+
+/// Gives the characters of paragraph `p` that take their font from `library` their
+/// widths and heights.
+priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, library: Vec<Family>) {
+    let line = text.paragraphs[p]
+    let last: u64 = text.formats.len()
+    let found: u64 = 0
+    let kerned = false
+    for k in 0..row.len() {
+        let n = text.styles[p][k].to_u64()
+        if n != last {
+            last = n
+            let (name, kern) = run_font(text.sheet, chain, text.formats[n], row[k].size)
+            found = 0
+            kerned = kern
+            if needs_file(name, kern) {
+                for i in 0..library.len() {
+                    if library[i].name == name { found = i + 1 }
+                }
+            }
+        }
+        if found == 0 { continue }
+        let style = (row[k].flags & 3u8).to_u64()
+        let px = size_px(row[k].size)
+        let upm = library[found - 1].faces[style].upm.to_f64().to_f32()
+        row[k].face = (found - 1) * 4 + style + 1
+        row[k].up = library[found - 1].faces[style].ascent.to_f64().to_f32() * px / upm
+        row[k].down = library[found - 1].faces[style].descent.to_f64().to_f32() * px / upm
+        row[k].tail = row[k].down + library[found - 1].faces[style].lead.to_f64().to_f32() * px / upm
+        row[k].wide = 0.0
+        row[k].kern = 0.0
+        if k >= line.len() { continue }
+        // The width goes on the first byte of each character.
+        let byte = line.byte(k)
+        if byte >= 0x80u8 && byte < 0xC0u8 { continue }
+        let end = next_off(line, k)
+        let glyph: u64 = 0
+        for c in line[k..end].chars() {
+            let code: u32 = c
+            glyph = library[found - 1].faces[style].glyph(code.to_u64())
+        }
+        let units = library[found - 1].faces[style].advance(glyph).to_f64().to_f32()
+        row[k].wide = units * px / upm
+        if kerned && end < line.len() && text.styles[p][end].to_u64() == n {
+            let beyond = next_off(line, end)
+            for c in line[end..beyond].chars() {
+                let code: u32 = c
+                let next = library[found - 1].faces[style].glyph(code.to_u64())
+                row[k].kern = library[found - 1].faces[style].kerning(glyph, next) * px / upm
+            }
+            row[k].wide += row[k].kern
+        }
+    }
+}
+
+/// `rich_looks` with the fonts that have been loaded.
+pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
     let runs: Vec<RunLook> = []
     for i in 0..text.formats.len() { runs.push(run_of(text.formats[i].rpr)) }
     let by_para: Vec<ParaLook> = []
@@ -571,9 +719,13 @@ pub fn rich_looks(text: Rich) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
                 flags = (flags & (255u8 ^ text.formats[n].set)) | (text.formats[n].flags & text.formats[n].set)
                 if text.formats[n].size != 0u16 { size = text.formats[n].size }
                 if runs[n].color is .Some(c) { color = c }
-                ink = Ink { flags: flags, size: size, color: color }
+                ink = Ink { flags: flags, size: size, color: color, mark: runs[n].highlight }
             }
             row.push(ink)
+        }
+        if !library.is_empty() {
+            let chain = style_runs(text.sheet, text.paras[text.props[p].to_u64()].style)
+            use_fonts(mut row, text, p, chain, library)
         }
         let line = text.paragraphs[p]
         for k in 0..line.len() {

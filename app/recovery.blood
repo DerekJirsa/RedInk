@@ -32,7 +32,7 @@ priv fn write_copy(s: State) -> bool needs { std.sys.Fs } {
     let text: Vec<u8> = []
     let built = false
     if !s.original.is_empty() {
-        match try save_docx(s.original.view_of(), s.ed.rich()) {
+        match try save_docx(s.original.view_of(), s.body_rich()) {
             .Ok(made) => {
                 text = made.clone()
                 built = true
@@ -41,9 +41,11 @@ priv fn write_copy(s: State) -> bool needs { std.sys.Fs } {
         }
     }
     if !built {
-        let .Ok(made) = try new_docx_for(s.ed.rich(), s.page) else { return false }
+        let .Ok(made) = try new_docx_for(s.body_rich(), s.page) else { return false }
         text = made.clone()
     }
+    let .Ok(whole_file) = try write_heads(text.view_of(), s.heads_now()) else { return false }
+    text = whole_file.clone()
     if s.original.is_empty() {
         drop_file("${s.recovery}.original")
     } else {
@@ -60,9 +62,10 @@ pub fn sync_recovery(mut s: State) needs { std.sys.Fs } {
         clear_recovery(mut s)
         return
     }
-    if same_rich(s.ed.rich(), s.kept) { return }
+    if same_rich(s.body_rich(), s.kept) && s.heads_now().same(s.kept_heads) { return }
     if write_copy(s) {
-        s.kept = s.ed.rich()
+        s.kept = s.body_rich()
+        s.kept_heads = s.heads_now()
     } else {
         s.status = "Could not write the recovery copy. Save your work."
     }
@@ -103,6 +106,9 @@ pub fn restore(mut s: State) needs { std.sys.Fs } {
         .Err(_) => {}
     }
     s.ed = Editor.open_rich(doc.rich())
+    s.heads = read_heads(data.view_of())
+    s.kept_heads = s.heads.duplicate()
+    if !s.original.is_empty() { s.saved_heads = read_heads(s.original.view_of()) }
     s.page = doc.page
     s.path = move path
     s.kept = s.ed.rich()

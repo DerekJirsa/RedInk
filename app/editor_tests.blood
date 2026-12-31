@@ -92,17 +92,20 @@ test "the caret and the mouse agree on where a line is" {
     assert pos_at(text, [], lines, 1, 500.0, 1.0, fixed()).off == 11
 }
 
-test "the view follows the caret only when asked to" {
-    let starts: Vec<f32> = []
-    let ends: Vec<f32> = []
-    for i in 0..40u64 {
-        starts.push(i.to_f64().to_f32() * 10.0)
-        ends.push(i.to_f64().to_f32() * 10.0 + 10.0)
-    }
-    assert first_line(0, true, 12, starts, ends, 100.0) == 3
-    assert first_line(20, true, 5, starts, ends, 100.0) == 5
-    assert first_line(20, false, 0, starts, ends, 100.0) == 20
-    assert first_line(99, false, 0, starts, ends, 100.0) == 30
+test "the view moves as little as shows the caret, and stays inside the document" {
+    // Lines 20 high in a view 100 high over a document that scrolls 300.
+    assert scroll_for(0.0, true, 240.0, 260.0, 100.0, 300.0) == 160.0
+    assert scroll_for(200.0, true, 100.0, 120.0, 100.0, 300.0) == 100.0
+    assert scroll_for(50.0, true, 100.0, 120.0, 100.0, 300.0) == 50.0
+    assert scroll_for(200.0, false, 0.0, 20.0, 100.0, 300.0) == 200.0
+    assert scroll_for(900.0, false, 0.0, 20.0, 100.0, 300.0) == 300.0
+    // A line taller than the view shows its top.
+    assert scroll_for(0.0, true, 40.0, 200.0, 100.0, 300.0) == 40.0
+}
+
+test "words are runs of characters between spaces" {
+    let text: Vec<str> = ["One two,  three", "", "\tfour"]
+    assert word_count(text) == 4
 }
 
 test "copy takes whole paragraphs, and pasting them splits paragraphs again" {
@@ -139,4 +142,14 @@ test "cut removes the selection as one step" {
     assert e.paragraphs[0] == "world"
     e.undo()
     assert e.paragraphs[0] == "hello world"
+}
+
+test "scrolling stays put when the mouse is let go" {
+    let s = blank()
+    apply(mut s, 0, Act.Scroll { to: 500 })
+    assert s.top == 500 && !s.follow
+    apply(mut s, 500, Act.Release)
+    assert !s.follow
+    apply(mut s, 500, Act.Type { text: "x" })
+    assert s.follow
 }

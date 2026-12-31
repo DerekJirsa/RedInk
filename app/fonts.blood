@@ -1,0 +1,292 @@
+namespace redink
+
+// Fonts: what Word needs from a TrueType file to lay text out, and where the files are.
+// The rules are what Word 16.0 did in docs/evidence/experiment_fonts.ps1:
+// a line is the font's Windows ascent and descent plus its external leading, a character
+// is its advance width, and kerned text takes the pairs of the `kern` table.
+
+/// One font file. Offsets are into `data`; lengths are in the font's own units.
+pub struct Face {
+    pub data: Vec<u8>,
+    pub path: str = "",
+    /// Where the font starts: not 0 in a collection (`.ttc`).
+    pub base: u64 = 0,
+    pub upm: u64 = 1000,
+    pub ascent: u64 = 0,
+    pub descent: u64 = 0,
+    /// The external leading, under the descent.
+    pub lead: u64 = 0,
+    pub hmtx: u64 = 0,
+    pub metrics: u64 = 0,
+    /// The format 4 subtable of `cmap`.
+    pub cmap: u64 = 0,
+    /// The sorted pairs of the `kern` table, 0 when there are none.
+    pub kern: u64 = 0,
+    pub pairs: u64 = 0,
+    pub bold: bool = false,
+    pub italic: bool = false,
+}
+
+/// A family with its regular, bold, italic and bold italic faces, in that order. A face
+/// the machine lacks is the regular one.
+pub struct Family {
+    pub name: str,
+    pub faces: Vec<Face>,
+}
+
+/// The value of `count` bytes at `at`, 0 past the end.
+priv fn be(data: [u8], at: u64, count: u64) -> u64 {
+    if at + count > data.len() { return 0 }
+    let out: u64 = 0
+    for i in at..at + count { out = out * 256 + data[i].to_u64() }
+    out
+}
+
+/// A signed 16-bit value as a float.
+priv fn signed(value: u64) -> f32 {
+    if value >= 32768 { 0.0 - (65536 - value).to_f64().to_f32() } else { value.to_f64().to_f32() }
+}
+
+/// Where the table called `tag` (as a number) starts, 0 when the font has none.
+priv fn table(data: [u8], base: u64, tag: u64) -> u64 {
+    let count = be(data, base + 4, 2)
+    for i in 0..count {
+        if be(data, base + 12 + 16 * i, 4) == tag { return be(data, base + 20 + 16 * i, 4) }
+    }
+    0
+}
+
+/// Whether the font has a GPOS table that lists no kerning feature.
+priv fn shaped_unkerned(data: [u8], base: u64) -> bool {
+    let gpos = table(data, base, 0x47504F53)
+    if gpos == 0 { return false }
+    let list = gpos + be(data, gpos + 6, 2)
+    for i in 0..be(data, list, 2) {
+        if be(data, list + 2 + 6 * i, 4) == 0x6B65726E { return false }
+    }
+    true
+}
+
+/// Reads a TrueType font, or the first font of a collection.
+pub fn parse_face(move data: Vec<u8>) -> Option<Face> {
+    let base: u64 = if be(data.view_of(), 0, 4) == 0x74746366 { be(data.view_of(), 12, 4) } else { 0 }
+    let head = table(data.view_of(), base, 0x68656164)
+    let hhea = table(data.view_of(), base, 0x68686561)
+    let os2 = table(data.view_of(), base, 0x4F532F32)
+    let hmtx = table(data.view_of(), base, 0x686D7478)
+    let cmap = table(data.view_of(), base, 0x636D6170)
+    if head == 0 || hhea == 0 || os2 == 0 || hmtx == 0 || cmap == 0 { return .None }
+    let upm = be(data.view_of(), head + 18, 2)
+    let metrics = be(data.view_of(), hhea + 34, 2)
+    // A font that asks for its typographic metrics (Aptos does) gets them, as in Word.
+    let typo = (be(data.view_of(), os2 + 62, 2) / 128) % 2 == 1
+    let ascent = if typo { be(data.view_of(), os2 + 68, 2) } else { be(data.view_of(), os2 + 74, 2) }
+    let descent = if typo { (65536 - be(data.view_of(), os2 + 70, 2)) % 65536 } else { be(data.view_of(), os2 + 76, 2) }
+    if upm == 0 || metrics == 0 || ascent == 0 { return .None }
+
+    // Otherwise GDI's external leading: what the line gap adds beyond the Windows metrics.
+    let own = signed(be(data.view_of(), hhea + 4, 2)) - signed(be(data.view_of(), hhea + 6, 2))
+    let over = (ascent + descent).to_f64().to_f32() - own
+    let gap = if typo { signed(be(data.view_of(), os2 + 72, 2)) } else { signed(be(data.view_of(), hhea + 8, 2)) - over }
+    let lead: u64 = if gap > 0.0 { (gap + 0.5).to_f64().to_u64() } else { 0 }
+
+    // The Windows Unicode subtable.
+    let sub: u64 = 0
+    for i in 0..be(data.view_of(), cmap + 2, 2) {
+        let at = cmap + 4 + 8 * i
+        let found = cmap + be(data.view_of(), at + 4, 4)
+        if be(data.view_of(), at, 2) == 3 && be(data.view_of(), at + 2, 2) == 1 && be(data.view_of(), found, 2) == 4 { sub = found }
+    }
+    if sub == 0 { return .None }
+
+    let kern: u64 = 0
+    let pairs: u64 = 0
+    let start = table(data.view_of(), base, 0x6B65726E)
+    // Word shapes through GPOS, and a font that has one without kerning (Segoe UI
+    // Italic) is not kerned, whatever its old table says.
+    if start != 0 && be(data.view_of(), start, 2) == 0 && !shaped_unkerned(data.view_of(), base) {
+        let at = start + 4
+        for _ in 0..be(data.view_of(), start + 2, 2) {
+            // Horizontal pairs, format 0.
+            if kern == 0 && be(data.view_of(), at + 4, 2) == 1 {
+                kern = at + 14
+                pairs = be(data.view_of(), at + 6, 2)
+            }
+            at += be(data.view_of(), at + 2, 2)
+        }
+    }
+    let style = be(data.view_of(), head + 44, 2)
+    .Some(Face {
+        data: move data,
+        base: base,
+        upm: upm,
+        ascent: ascent,
+        descent: descent,
+        lead: lead,
+        hmtx: hmtx,
+        metrics: metrics,
+        cmap: sub,
+        kern: kern,
+        pairs: pairs,
+        bold: style % 2 == 1,
+        italic: (style / 2) % 2 == 1,
+    })
+}
+
+/// The glyph of a character, 0 for one the font lacks.
+pub fn Face.glyph(f: Face, code: u64) -> u64 {
+    if code > 65535 { return 0 }
+    let segments = be(f.data.view_of(), f.cmap + 6, 2) / 2
+    let ends = f.cmap + 14
+    let starts = ends + 2 * segments + 2
+    let deltas = starts + 2 * segments
+    let ranges = deltas + 2 * segments
+    for i in 0..segments {
+        if code > be(f.data.view_of(), ends + 2 * i, 2) { continue }
+        let first = be(f.data.view_of(), starts + 2 * i, 2)
+        if code < first { return 0 }
+        let delta = be(f.data.view_of(), deltas + 2 * i, 2)
+        let range = be(f.data.view_of(), ranges + 2 * i, 2)
+        if range == 0 { return (code + delta) % 65536 }
+        let glyph = be(f.data.view_of(), ranges + 2 * i + range + 2 * (code - first), 2)
+        return if glyph == 0 { 0 } else { (glyph + delta) % 65536 }
+    }
+    0
+}
+
+/// The advance width of a glyph, in font units.
+pub fn Face.advance(f: Face, glyph: u64) -> u64 {
+    let at = if glyph < f.metrics { glyph } else { f.metrics - 1 }
+    be(f.data.view_of(), f.hmtx + 4 * at, 2)
+}
+
+/// How far the pair moves the second glyph, in font units (negative is closer).
+pub fn Face.kerning(f: Face, left: u64, right: u64) -> f32 {
+    if f.kern == 0 { return 0.0 }
+    let wanted = left * 65536 + right
+    let low: u64 = 0
+    let high = f.pairs
+    while low < high {
+        let mid = (low + high) / 2
+        let key = be(f.data.view_of(), f.kern + 6 * mid, 4)
+        if key == wanted { return signed(be(f.data.view_of(), f.kern + 6 * mid + 4, 2)) }
+        if key < wanted { low = mid + 1 } else { high = mid }
+    }
+    0.0
+}
+
+/// The face as a file of its own, which a face inside a collection is not.
+pub fn Face.standalone(f: Face) -> Vec<u8> {
+    if f.base == 0 { return f.data.clone() }
+    let count = be(f.data.view_of(), f.base + 4, 2)
+    let out: Vec<u8> = []
+    for i in f.base..f.base + 12 { out.push(f.data[i]) }
+    let offset = 12 + 16 * count
+    for i in 0..count {
+        let at = f.base + 12 + 16 * i
+        for k in at..at + 8 { out.push(f.data[k]) }
+        for shift in [16777216u64, 65536, 256, 1] { out.push(((offset / shift) % 256).to_u32().to_u8()) }
+        for k in at + 12..at + 16 { out.push(f.data[k]) }
+        offset += (be(f.data.view_of(), at + 12, 4) + 3) / 4 * 4
+    }
+    for i in 0..count {
+        let at = f.base + 12 + 16 * i
+        let from = be(f.data.view_of(), at + 8, 4)
+        let length = be(f.data.view_of(), at + 12, 4)
+        for k in from..from + length { out.push(f.data[k]) }
+        while out.len() % 4 != 0 { out.push(0u8) }
+    }
+    out
+}
+
+// ---------- finding the files
+
+/// Word's substitute when a font is missing, as measured.
+pub const FALLBACK_FONT: str = "Cambria"
+
+/// The files Windows has for a family: regular, bold, italic, bold italic.
+priv fn windows_files(name: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(name)
+    if low == "arial" { return .Some("arial.ttf arialbd.ttf ariali.ttf arialbi.ttf") }
+    if low == "calibri" { return .Some("calibri.ttf calibrib.ttf calibrii.ttf calibriz.ttf") }
+    // Calibri Light has no bold of its own; Word emboldens it at the same widths.
+    if low == "calibri light" { return .Some("calibril.ttf calibril.ttf calibrili.ttf calibrili.ttf") }
+    if low == "cambria" { return .Some("cambria.ttc cambriab.ttf cambriai.ttf cambriaz.ttf") }
+    if low == "times new roman" { return .Some("times.ttf timesbd.ttf timesi.ttf timesbi.ttf") }
+    if low == "courier new" { return .Some("cour.ttf courbd.ttf couri.ttf courbi.ttf") }
+    if low == "segoe ui" { return .Some("segoeui.ttf segoeuib.ttf segoeuii.ttf segoeuiz.ttf") }
+    if low == "verdana" { return .Some("verdana.ttf verdanab.ttf verdanai.ttf verdanaz.ttf") }
+    if low == "georgia" { return .Some("georgia.ttf georgiab.ttf georgiai.ttf georgiaz.ttf") }
+    if low == "consolas" { return .Some("consola.ttf consolab.ttf consolai.ttf consolaz.ttf") }
+    if low == "tahoma" { return .Some("tahoma.ttf tahomabd.ttf tahoma.ttf tahomabd.ttf") }
+    if low == "trebuchet ms" { return .Some("trebuc.ttf trebucbd.ttf trebucit.ttf trebucbi.ttf") }
+    .None
+}
+
+priv fn face_at(path: str) -> Option<Face> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(path) else { return .None }
+    let face = parse_face(data.clone())?
+    face.path = path.clone()
+    .Some(move face)
+}
+
+priv fn copy_of(f: Face) -> Face {
+    Face { data: f.data.clone(), path: f.path.clone(), base: f.base, upm: f.upm, ascent: f.ascent, descent: f.descent, lead: f.lead, hmtx: f.hmtx, metrics: f.metrics, cmap: f.cmap, kern: f.kern, pairs: f.pairs, bold: f.bold, italic: f.italic }
+}
+
+/// The family `name` from the Windows folder `windows`, or from the fonts Word has
+/// downloaded into `cloud` (one folder a family, such as Aptos).
+pub fn find_family(name: str, windows: str, cloud: str) -> Option<Family> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    if windows_files(name) is .Some(files) {
+        let list = files.split(" ")
+        for i in 0..list.len() { paths.push("${windows}/${list[i]}") }
+    } else if !cloud.is_empty() && !name.contains("/") && !name.contains("\\") && !name.contains(".") {
+        let folder = "${cloud}/${name}"
+        match try std.sys.Fs.list(folder) {
+            .Ok(entries) => {
+                for i in 0..entries.len() { paths.push("${folder}/${entries[i].name}") }
+            }
+            // No such folder: Word has not downloaded this font.
+            .Err(_) => {}
+        }
+    }
+    let found: Vec<Face> = []
+    for i in 0..paths.len() {
+        if face_at(paths[i]) is .Some(face) { found.push(move face) }
+    }
+    if found.is_empty() { return .None }
+    let regular: u64 = 0
+    for i in 0..found.len() {
+        if !found[i].bold && !found[i].italic { regular = i }
+    }
+    let faces: Vec<Face> = []
+    for style in 0..4u64 {
+        let at = regular
+        for i in 0..found.len() {
+            if found[i].bold == (style % 2 == 1) && found[i].italic == (style >= 2) { at = i }
+        }
+        faces.push(copy_of(found[at]))
+    }
+    .Some(Family { name: name.clone(), faces: move faces })
+}
+
+pub fn library_has(library: Vec<Family>, name: str) -> bool {
+    for i in 0..library.len() {
+        if library[i].name == name { return true }
+    }
+    false
+}
+
+/// Adds the families `names` that the library lacks. One the machine lacks is drawn with
+/// Word's substitute, under its own name.
+pub fn load_families(mut library: Vec<Family>, names: Vec<str>, windows: str, cloud: str) needs { std.sys.Fs } {
+    for i in 0..names.len() {
+        if library_has(library, names[i]) { continue }
+        if find_family(names[i], windows, cloud) is .Some(family) {
+            library.push(move family)
+        } else if find_family(FALLBACK_FONT, windows, cloud) is .Some(family) {
+            library.push(Family { name: names[i].clone(), faces: move family.faces })
+        }
+    }
+}

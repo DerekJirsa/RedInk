@@ -209,7 +209,7 @@ pub fn make_room(mut lines: Vec<Line>, marks: Vec<Mark>) {
         if lines[i].start != 0 { continue }
         for m in 0..marks.len() {
             if marks[m].para != lines[i].para { continue }
-            let text = lines[i].size.to_u64().to_f64().to_f32() * LINE_H / 22.0
+            let text = lines[i].tall
             if marks[m].height - text > lines[i].raise { lines[i].raise = marks[m].height - text }
         }
     }

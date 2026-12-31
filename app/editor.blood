@@ -156,7 +156,7 @@ priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) 
         set = set | bit
         if on { flags = flags | bit }
     }
-    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic }
+    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link }
     intern(mut e.formats, move next)
 }
 
@@ -165,14 +165,14 @@ priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
     let old = format.to_u64()
     let stated = run_of(e.formats[old].rpr).size != 0u16
     let own = if stated || size != base { size } else { 0u16 }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link }
     intern(mut e.formats, move next)
 }
 
 /// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, pic: e.formats[i].pic }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link }) }
     let kinds: Vec<ParaFormat> = []
     for i in 0..e.paras.len() {
         let id = e.sheet.builtin_id(e.paras[i].style)
@@ -186,7 +186,9 @@ pub fn Editor.forget_other_formatting(mut e: Editor) {
     // A picture's XML may lean on what the old file declared; it is made anew.
     let pictures = e.sheet.pictures.clone()
     for i in 0..pictures.len() { pictures[i].xml = "" }
+    let links = e.sheet.links.clone()
     e.sheet = builtin_sheet()
+    e.sheet.links = move links
     e.sheet.pictures = move pictures
     e.sheet.tables = move tables
     e.sheet.numbering = move lists
@@ -277,6 +279,89 @@ pub fn Editor.resize(mut e: Editor, grow: bool, one: bool) {
             let (_, size) = e.effective(p, row[k])
             row[k] = e.with_size(p, row[k], stepped_size(size, grow, one))
         }
+        e.styles[p] = move row
+    }
+}
+
+/// The name of the font at the caret.
+pub fn Editor.shown_font(e: Editor) -> str {
+    font_name(e.sheet, e.style_of(e.caret.para), e.formats[e.typing_format().to_u64()])
+}
+
+priv fn Editor.with_face(mut e: Editor, format: u32, name: str) -> u32 {
+    let old = format.to_u64()
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_font(e.formats[old].rpr, name), pic: e.formats[old].pic, link: e.formats[old].link }
+    intern(mut e.formats, move next)
+}
+
+/// Sets the font of the selection, or of what is typed next.
+pub fn Editor.set_font(mut e: Editor, name: str) {
+    if !e.has_selection() {
+        let at = e.caret.para
+        let next = e.with_face(e.typing_format(), name)
+        e.pending = .Some(next)
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let (lo, hi) = e.selected_range(p)
+        let row = e.styles[p].clone()
+        for k in lo..hi { row[k] = e.with_face(row[k], name) }
+        e.styles[p] = move row
+    }
+}
+
+priv fn Editor.painted(mut e: Editor, format: u32, color: bool, value: str) -> u32 {
+    let old = format.to_u64()
+    let rpr = if color { with_color(e.formats[old].rpr, value) } else { with_highlight(e.formats[old].rpr, value) }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: move rpr, pic: e.formats[old].pic, link: e.formats[old].link }
+    intern(mut e.formats, move next)
+}
+
+priv fn Editor.paint_text(mut e: Editor, color: bool, value: str) {
+    if !e.has_selection() {
+        let at = e.caret.para
+        let next = e.painted(e.typing_format(), color, value)
+        e.pending = .Some(next)
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let (lo, hi) = e.selected_range(p)
+        let row = e.styles[p].clone()
+        for k in lo..hi { row[k] = e.painted(row[k], color, value) }
+        e.styles[p] = move row
+    }
+}
+
+/// Colours the selection, or what is typed next: six hex digits, or "auto".
+pub fn Editor.set_color(mut e: Editor, color: str) { e.paint_text(true, color) }
+
+/// Marks it with a highlight's name, or with "" takes the marking away.
+pub fn Editor.set_highlight(mut e: Editor, name: str) { e.paint_text(false, name) }
+
+/// Sets the size, in half-points, of the selection or of what is typed next.
+pub fn Editor.set_size(mut e: Editor, size: u16) {
+    if !e.has_selection() {
+        let at = e.caret.para
+        let next = e.with_size(at, e.typing_format(), size)
+        e.pending = .Some(next)
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let (lo, hi) = e.selected_range(p)
+        let row = e.styles[p].clone()
+        for k in lo..hi { row[k] = e.with_size(p, row[k], size) }
         e.styles[p] = move row
     }
 }
@@ -452,13 +537,13 @@ priv fn Editor.cut_across(mut e: Editor, from: Pos, to: Pos) {
     e.anchor = caret
 }
 
-priv fn Editor.drop_selection(mut e: Editor) {
+fn Editor.drop_selection(mut e: Editor) {
     if !e.has_selection() { return }
     let (from, to) = e.ordered()
     e.cut(from, to)
 }
 
-priv fn Editor.splice(mut e: Editor, text: str, format: u32) {
+fn Editor.splice(mut e: Editor, text: str, format: u32) {
     let at = e.caret
     let old = e.paragraphs[at.para].clone()
     let row = part_of(e.styles[at.para], 0, at.off)
@@ -492,7 +577,7 @@ priv fn clean(text: str) -> str {
 pub fn Editor.insert(mut e: Editor, raw: str) {
     let text = clean(raw).replace(std.text.from_scalar(11u32), "\n")
     if text.is_empty() { return }
-    let format = e.typing_format()
+    let format = e.outside_links(e.typing_format())
     e.checkpoint(true)
     e.drop_selection()
     e.pending = .None
@@ -516,7 +601,7 @@ pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max
     e.drop_selection()
     e.pending = .None
     e.sheet.pictures.push(move picture)
-    let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len() }
+    let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len(), link: e.formats[base].link }
     let id = intern(mut e.formats, move format)
     e.splice(PICTURE, id)
     true
@@ -579,6 +664,137 @@ pub fn Editor.paste(mut e: Editor, raw: str) {
             }
             styles.push(move row)
             props.push(e.props[i])
+        }
+    }
+    e.paragraphs = move next
+    e.styles = move styles
+    e.props = move props
+    e.caret = caret
+    e.anchor = caret
+}
+
+/// What Cut and Copy keep for a paste inside RedInk: the text with its formatting and
+/// pictures. It carries its own tables of them, so it also goes into another document.
+pub struct Fragment {
+    /// What went to the system clipboard; the copy is used only while that still holds it.
+    pub plain: str = "",
+    pub paragraphs: Vec<str> = [],
+    /// One format number per byte and one for the end mark.
+    pub styles: Vec<Vec<u32>> = [],
+    pub formats: Vec<Format> = [],
+    pub props: Vec<u32> = [],
+    pub paras: Vec<ParaFormat> = [],
+    pub pictures: Vec<Picture> = [],
+    pub links: Vec<Link> = [],
+}
+
+/// True when the system clipboard still holds what `f` was copied with.
+pub fn Fragment.matches(f: Fragment, text: str) -> bool {
+    !f.plain.is_empty() && f.plain.replace("\r", "") == text.replace("\r", "")
+}
+
+/// The selection with its formatting.
+pub fn Editor.copied(e: Editor) -> Fragment {
+    let f = Fragment { plain: e.selected_text() }
+    if !e.has_selection() { return f }
+    let (from, to) = e.ordered()
+    for p in from.para..to.para + 1 {
+        let length = e.paragraphs[p].len()
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { length }
+        f.paragraphs.push(e.paragraphs[p][lo..hi].clone())
+        let row = part_of(e.styles[p], lo, hi)
+        row.push(e.styles[p][length])
+        f.styles.push(move row)
+        f.props.push(e.props[p])
+    }
+    f.formats = e.formats.clone()
+    f.paras = e.paras.clone()
+    f.pictures = e.sheet.pictures.clone()
+    f.links = e.sheet.links.clone()
+    f
+}
+
+/// The number here of format `n` of a fragment, bringing its picture along.
+priv fn Editor.adopt(mut e: Editor, f: Fragment, n: u64) -> u32 {
+    let pic = f.formats[n].pic
+    if pic != 0 && pic <= f.pictures.len() {
+        let here: u64 = 0
+        for i in 0..e.sheet.pictures.len() {
+            if picture_key(e.sheet.pictures, i + 1) == picture_key(f.pictures, pic) { here = i + 1 }
+        }
+        if here == 0 {
+            // From another document: its XML may lean on what that file declared.
+            let picture = f.pictures[pic - 1].clone()
+            picture.xml = ""
+            e.sheet.pictures.push(move picture)
+            here = e.sheet.pictures.len()
+        }
+        pic = here
+    }
+    let link = f.formats[n].link
+    if link != 0 && link <= f.links.len() { link = link_number(mut e.sheet.links, f.links[link - 1].url) }
+    let format = Format { flags: f.formats[n].flags, set: f.formats[n].set, size: f.formats[n].size, rpr: f.formats[n].rpr.clone(), pic: pic, link: link }
+    intern(mut e.formats, move format)
+}
+
+/// Puts a copy made in RedInk at the caret, as one undo step. A paragraph whose end was
+/// copied keeps its settings; the last one takes those of the paragraph it lands in.
+pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
+    if f.paragraphs.is_empty() { return }
+    e.checkpoint(false)
+    e.drop_selection()
+    e.pending = .None
+    let at = e.caret
+    let old = e.paragraphs[at.para].clone()
+    let before = part_of(e.styles[at.para], 0, at.off)
+    let after = part_of(e.styles[at.para], at.off, old.len() + 1)
+    let cell = e.paras[e.props[at.para].to_u64()].cell
+
+    let rows: Vec<Vec<u32>> = []
+    for k in 0..f.styles.len() {
+        let row: Vec<u32> = []
+        for i in 0..f.styles[k].len() {
+            let id = e.adopt(f, f.styles[k][i].to_u64())
+            row.push(id)
+        }
+        rows.push(move row)
+    }
+    let kinds: Vec<u32> = []
+    for k in 0..f.props.len() {
+        let n = f.props[k].to_u64()
+        let settings = ParaFormat { style: f.paras[n].style.clone(), rest: f.paras[n].rest.clone(), cell: cell }
+        kinds.push(intern_para(mut e.paras, move settings))
+    }
+
+    let next: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let caret = at
+    for i in 0..e.paragraphs.len() {
+        if i != at.para {
+            next.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            props.push(e.props[i])
+            continue
+        }
+        for k in 0..f.paragraphs.len() {
+            let piece = f.paragraphs[k].clone()
+            let row: Vec<u32> = []
+            if k == 0 { add_all(mut row, before) }
+            for b in 0..piece.len() { row.push(rows[k][b]) }
+            let line = if k == 0 { "${old[0..at.off]}${piece}" } else { piece.clone() }
+            if k + 1 == f.paragraphs.len() {
+                caret = Pos { para: next.len(), off: line.len() }
+                next.push("${line}${old[at.off..old.len()]}")
+                add_all(mut row, after)
+                props.push(e.props[i])
+            } else {
+                next.push(move line)
+                row.push(rows[k][piece.len()])
+                props.push(kinds[k])
+            }
+            styles.push(move row)
         }
     }
     e.paragraphs = move next

@@ -34,95 +34,89 @@ pub struct State {
     /// The window's copy of each picture, in registry order, and which file each is of.
     pub textures: Vec<ui.ImageId> = [],
     pub texture_keys: Vec<str> = [],
+    /// The last Cut or Copy, with its formatting.
+    pub copied: Fragment = Fragment {},
+    /// The fonts loaded so far, and how many the window has been given.
+    pub fonts: Vec<Family> = [],
+    pub fonts_shown: u64 = 0,
+    /// Where font files are; empty until the window says.
+    pub font_folder: str = "",
+    pub cloud_folder: str = "",
+    /// The ribbon tab showing, and the open drop-down list.
+    pub tab: u8 = 1u8,
+    pub menu: u8 = 0u8,
+    pub dark_page: bool = false,
+    /// Where the scroll bar's thumb is held, while it is.
+    pub grabbed: Option<f32> = .None,
+    /// The layout of the pages, and whether the text has changed since it was made.
+    pub view: PageView,
+    pub stale: bool = true,
+    /// The page in the middle of the view, counted from 0, as the status bar names it.
+    pub seen_page: u64 = 0,
+    /// The zoom in percent, and how far sideways a wide page is scrolled, in pixels.
+    pub zoom: u16 = 100,
+    pub left: u64 = 0,
+    /// The size of the page view, for fitting the page to it.
+    pub view_w: f32 = 800.0,
+    pub view_h: f32 = 600.0,
+    /// The zoom slider is held.
+    pub sliding: bool = false,
+    /// The sideways scroll bar is held.
+    pub panning: bool = false,
+    pub ruler: bool = true,
+    /// The ruler marker being dragged (0 for none) and where it is, in twentieths of a point.
+    pub mark: u8 = 0u8,
+    pub mark_at: i64 = 0,
+    /// The navigation pane's tab, 0 while it is closed, and what is searched for.
+    pub nav: u8 = 0u8,
+    pub query: str = "",
+    /// What Replace puts in, and how to search.
+    pub with: str = "",
+    pub match_case: bool = false,
+    pub whole_words: bool = false,
+    /// Where the text searched for is, while the pane shows results.
+    pub found: Vec<Hit> = [],
+    /// Headers, footers and page numbers, and those on disk.
+    pub heads: Heads,
+    pub saved_heads: Heads,
+    /// The story being edited: 0 for the body, else one more than its number. While it
+    /// is not 0, `ed` holds the header or footer and `body` the body.
+    pub part: u64 = 0,
+    pub body: Editor = Editor {},
+    /// The page on which it is being edited.
+    pub part_page: u64 = 0,
+    /// The body laid out, to show behind what is edited.
+    pub behind: PageView,
+    /// The headers and footers that the recovery copy holds.
+    pub kept_heads: Heads,
+    /// The colour and the highlight the two buttons put on, as last chosen.
+    pub font_color: str = "FF0000",
+    pub marker: str = "yellow",
+    /// The Link bar, and what is typed into it.
+    pub linking: bool = false,
+    pub link_url: str = "",
+    pub link_text: str = "",
+    /// The address of the link under the pointer.
+    pub over: str = "",
 }
 
 pub fn blank() -> State {
     let paragraphs: Vec<str> = [""]
     let none: Vec<str> = []
-    State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none) }
+    State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
 }
 
-pub fn State.modified(s: State) -> bool { !same_rich(s.ed.rich(), s.saved) }
-
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0) })
-    // Buttons hand the keyboard back to the page.
-    let page = v.scope_id().child("root").child("center").child("page")
-
-    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.New { page: page })
-    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, Msg.Open { page: page })
-    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, Msg.Save { page: page })
-
-    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
-        v.row("bar", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("new", "New", Msg.New { page: page })
-            v.button("open", "Open...", Msg.Open { page: page })
-            v.button("save", "Save", Msg.Save { page: page })
-            v.button("save_as", "Save As...", Msg.SaveAs { page: page })
-            v.button("export", "Export PDF...", Msg.Export { page: page })
-            v.button("cut", "Cut", Msg.Clip { what: .Cut, top: s.top, page: .Some(page) })
-            v.button("copy", "Copy", Msg.Clip { what: .Copy, top: s.top, page: .Some(page) })
-            v.button("paste", "Paste", Msg.Clip { what: .Paste, top: s.top, page: .Some(page) })
-        }
-        // Brackets mark what is on at the caret.
-        v.row("format", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
-            let on = s.ed.shown_flags()
-            v.button("bold", if (on & BOLD) != 0u8 { "[B]" } else { "B" }, Msg.Command { act: Act.Toggle { bit: BOLD }, page: page })
-            v.button("italic", if (on & ITALIC) != 0u8 { "[I]" } else { "I" }, Msg.Command { act: Act.Toggle { bit: ITALIC }, page: page })
-            v.button("underline", if (on & UNDERLINE) != 0u8 { "[U]" } else { "U" }, Msg.Command { act: Act.Toggle { bit: UNDERLINE }, page: page })
-            v.button("smaller", "A-", Msg.Command { act: Act.Size { grow: false, one: false }, page: page })
-            let half: u64 = s.ed.shown_size().to_u64()
-            let points = if half % 2 == 0 { "${half / 2}" } else { "${half / 2}.5" }
-            v.text("size", "${points} pt", ui.StyleId.none())
-            v.button("bigger", "A+", Msg.Command { act: Act.Size { grow: true, one: false }, page: page })
-            let style = s.ed.current_style()
-            v.button("normal", if style == "Normal" { "[Normal]" } else { "Normal" }, Msg.Command { act: Act.Style { name: "Normal" }, page: page })
-            v.button("h1", if style == "Heading1" { "[Heading 1]" } else { "Heading 1" }, Msg.Command { act: Act.Style { name: "Heading1" }, page: page })
-            v.button("h2", if style == "Heading2" { "[Heading 2]" } else { "Heading 2" }, Msg.Command { act: Act.Style { name: "Heading2" }, page: page })
-            v.button("h3", if style == "Heading3" { "[Heading 3]" } else { "Heading 3" }, Msg.Command { act: Act.Style { name: "Heading3" }, page: page })
-            v.button("title", if style == "Title" { "[Title]" } else { "Title" }, Msg.Command { act: Act.Style { name: "Title" }, page: page })
-        }
-        v.row("paragraph", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
-            let now = s.ed.current_align()
-            v.button("left", if now == LEFT { "[Left]" } else { "Left" }, Msg.Command { act: Act.Align { to: LEFT }, page: page })
-            v.button("center", if now == CENTER { "[Center]" } else { "Center" }, Msg.Command { act: Act.Align { to: CENTER }, page: page })
-            v.button("right", if now == RIGHT { "[Right]" } else { "Right" }, Msg.Command { act: Act.Align { to: RIGHT }, page: page })
-            v.button("justify", if now == JUSTIFY { "[Justify]" } else { "Justify" }, Msg.Command { act: Act.Align { to: JUSTIFY }, page: page })
-            v.button("outdent", "Indent -", Msg.Command { act: Act.Indent { more: false }, page: page })
-            v.button("indent", "Indent +", Msg.Command { act: Act.Indent { more: true }, page: page })
-            let list = s.ed.list_kind(s.ed.caret.para)
-            v.button("bullets", if list == BULLETS { "[Bullets]" } else { "Bullets" }, Msg.Command { act: Act.List { kind: BULLETS }, page: page })
-            v.button("numbers", if list == NUMBERS { "[Numbering]" } else { "Numbering" }, Msg.Command { act: Act.List { kind: NUMBERS }, page: page })
-        }
-        v.row("table", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
-            v.button("picture", "Picture...", Msg.Picture { page: page })
-            v.button("table", "Table", Msg.Command { act: Act.Table { what: TableAct.Insert }, page: page })
-            if s.ed.in_table() {
-                v.button("addrow", "Row +", Msg.Command { act: Act.Table { what: TableAct.AddRow }, page: page })
-                v.button("droprow", "Row -", Msg.Command { act: Act.Table { what: TableAct.RemoveRow }, page: page })
-                v.button("addcol", "Column +", Msg.Command { act: Act.Table { what: TableAct.AddColumn }, page: page })
-                v.button("dropcol", "Column -", Msg.Command { act: Act.Table { what: TableAct.RemoveColumn }, page: page })
-            }
-        }
-        if !(s.pending is .Nothing) {
-            v.row("ask", ui.Box { gap: 8.0, align: ui.Align.Center }) { mut v =>
-                v.text_box("q", "Save changes first?", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Hug, ui.StyleId.none())
-                v.button("yes", "Save", Msg.Answer { choice: .Save, page: page })
-                v.button("no", "Don't save", Msg.Answer { choice: .Discard, page: page })
-                v.button("cancel", "Cancel", Msg.Answer { choice: .Cancel, page: page })
-            }
-        }
-        let mark = if s.modified() { "(not saved)  " } else { "" }
-        v.text("status", "${mark}${s.status}", ui.StyleId.none())
-        v.row("center", ui.Box { h: .Fill, justify: .Center }) { mut v => draw_page(s, mut v) }
-    }
-}
+pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || !s.heads_now().same(s.saved_heads) }
 
 priv fn State.show(mut s: State, text: Rich) {
+    s.part = 0
+    s.body = Editor {}
+    s.heads = no_heads()
+    s.saved_heads = no_heads()
     s.ed = Editor.open_rich(text)
     s.saved = s.ed.rich()
     s.top = 0
+    s.stale = true
     s.follow = true
     s.goal = .None
     s.dragging = false
@@ -143,6 +137,8 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             }
             s.status = "Opened ${path}${note}"
             s.show(doc.rich())
+            s.heads = read_heads(data.view_of())
+            s.saved_heads = s.heads.duplicate()
             s.page = doc.page
             s.partial = doc.has_other_content
             s.original = data.clone()
@@ -201,13 +197,21 @@ pub fn choose_picture(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 
 /// The .docx bytes for the current text, checked by reading them back.
 priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
-    let data = if s.original.is_empty() {
-        new_docx_for(s.ed.rich(), s.page)?
+    let text = s.body_rich()
+    let body = if s.original.is_empty() {
+        new_docx_for(text, s.page)?
     } else {
-        save_docx(s.original.view_of(), s.ed.rich())?
+        save_docx(s.original.view_of(), text)?
     }
+    let heads = s.heads_now()
+    let data = write_heads(body.view_of(), heads)?
     let again = read_docx(data.view_of())?
-    if !same_shown(again.rich(), s.ed.rich()) { fail DocxError.Unsupported }
+    if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
+    let written = read_heads(data.view_of())
+    for i in 0..heads.stories.len() {
+        if !heads.stories[i].used { continue }
+        if !written.stories[i].used || !same_shown(written.stories[i].text, heads.stories[i].text) { fail DocxError.Unsupported }
+    }
     data
 }
 
@@ -244,12 +248,16 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 return
             }
             // A different file may get the text alone; the original stays as it was.
-            let .Ok(plain) = try new_docx_for(s.ed.rich(), s.page) else {
+            let .Ok(plain) = try new_docx_for(s.body_rich(), s.page) else {
                 s.status = "Not saved: the document could not be written"
                 return
             }
-            data = plain.clone()
-            note = " with text, bold, italic, underline, size, headings, alignment, indents, lists and tables and pictures only: other formatting is not in this copy"
+            let .Ok(with_heads) = try write_heads(plain.view_of(), s.heads_now()) else {
+                s.status = "Not saved: the headers and footers could not be written"
+                return
+            }
+            data = with_heads.clone()
+            note = " with text, bold, italic, underline, size, font, headings, alignment, indents, lists and tables and pictures only: other formatting is not in this copy"
         }
     }
 
@@ -270,11 +278,16 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
     if !note.is_empty() {
         s.partial = false
         // The new file has none of the old one's other properties, so neither does the text now.
+        leave_story(mut s)
         s.ed.forget_other_formatting()
     }
     s.original = move data
     s.path = move target
-    s.saved = s.ed.rich()
+    s.saved = s.body_rich()
+    // What is on disk now names the parts its headers are in.
+    let written = read_heads(s.original.view_of())
+    if s.part == 0 { s.heads = written.duplicate() } else { s.heads = s.heads_now() }
+    s.saved_heads = move written
     s.status = "Saved ${s.path}${note}"
 }
 
@@ -300,11 +313,25 @@ pub fn file_name(path: str, ending: str) -> str {
     "${stem}.${ending}"
 }
 
+/// Loads the fonts the text names and the library lacks.
+pub fn load_fonts(mut s: State) needs { std.sys.Fs } {
+    if s.font_folder.is_empty() { return }
+    let wanted = wanted_fonts(s.body_rich())
+    load_families(mut s.fonts, wanted, s.font_folder, s.cloud_folder)
+    let heads = s.heads_now()
+    for i in 0..heads.stories.len() {
+        if !heads.stories[i].used { continue }
+        let more = wanted_fonts(heads.stories[i].text)
+        load_families(mut s.fonts, more, s.font_folder, s.cloud_folder)
+    }
+}
+
 /// Writes the document to `path` as a PDF. The name is forced to end in .pdf,
 /// so an export can never overwrite a .docx.
 pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
     let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
-    let made = export_pdf_on(s.ed.rich(), s.page)
+    load_fonts(mut s)
+    let made = export_pdf_heads(s.body_rich(), s.page, s.fonts, s.heads_now())
     let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
     let left_out = if s.partial { " (some content is not laid out)" } else { "" }
     if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
@@ -331,10 +358,54 @@ pub fn choose_export(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 pub fn apply(mut s: State, top: u64, move act: Act) {
     s.top = top
     s.follow = true
+    s.menu = 0u8
+    // Moving about leaves the layout as it is; anything else may change the text.
+    let moves = match act {
+        .Arrow { .. } | .Vertical { .. } | .Jump { .. } | .Press { .. } | .Drag { .. } | .Release => true,
+        .SelectWord { .. } | .SelectPara { .. } | .SelectAll | .Scroll { .. } | .Grab { .. } | .Zoom { .. } | .Pan { .. } => true,
+        _ => false,
+    }
+    if !moves { s.stale = true }
+    // Letting go of the mouse moves nothing, so the view stays where it was scrolled to.
+    if act is .Release { s.follow = false }
     let goal: Option<f32> = .None
+    // A header or footer holds text only: no page breaks or tables.
+    let body_only = match act {
+        .PageBreak => true,
+        .Table { .. } => true,
+        _ => false,
+    }
+    if body_only && s.part != 0 {
+        s.status = "Page breaks and tables go in the body"
+        return
+    }
     match move act {
-        .Type { text } => s.ed.insert(text),
-        .Enter => s.ed.enter(),
+        .Story { kind, page } => enter_story(mut s, kind, page),
+        .Body => leave_story(mut s),
+        .PageNumbers { kind, total } => add_page_numbers(mut s, kind, total),
+        .NoPageNumbers => remove_page_numbers(mut s),
+        .PageField { total } => {
+            if s.part != 0 { s.ed.insert(if total { PAGES_FIELD } else { PAGE_FIELD }) }
+        }
+        .DifferentPages { even } => switch_pages(mut s, even),
+        .Color { color } => {
+            if color != "auto" { s.font_color = color.clone() }
+            s.ed.set_color(color)
+        }
+        .Highlight { name } => {
+            if !name.is_empty() { s.marker = name.clone() }
+            s.ed.set_highlight(name)
+        }
+        .Unlink => s.ed.remove_link(),
+        .Type { text } => {
+            let ends = text == " "
+            s.ed.insert(text)
+            if ends && s.part == 0 && s.ed.caret.off > 0 { s.ed.autolink(s.ed.caret.off - 1) }
+        }
+        .Enter => {
+            if s.part == 0 && !s.ed.has_selection() { s.ed.autolink(s.ed.caret.off) }
+            s.ed.enter()
+        }
         .LineBreak => s.ed.insert("\n"),
         .PageBreak => s.ed.page_break(),
         .Erase { forward, word } => s.ed.erase(forward, word),
@@ -358,15 +429,21 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .SelectAll => s.ed.select_all(),
         .Cut => s.ed.delete_selection(),
         .Paste { text } => s.ed.paste(text),
+        .PasteCopied => s.ed.paste_copied(s.copied),
         .Toggle { bit } => s.ed.toggle(bit),
         .Size { grow, one } => s.ed.resize(grow, one),
+        .SizeTo { half } => s.ed.set_size(half),
         .Style { name } => s.ed.set_style(name),
+        .Font { name } => s.ed.set_font(name),
         .Align { to } => s.ed.align(to),
         .Indent { more } => s.ed.indent(more),
         .Hang { more } => s.ed.hang(more),
         .ResetParagraph => s.ed.reset_paragraph(),
         .List { kind } => s.ed.toggle_list(kind),
-        .Tab { back } => s.ed.tab(back),
+        .Tab { back } => {
+            if s.part == 0 && !back && !s.ed.has_selection() { s.ed.autolink(s.ed.caret.off) }
+            s.ed.tab(back)
+        }
         .Table { what } => {
             match what {
                 // Word's button offers a grid to pick from; RedInk starts with three by three.
@@ -387,8 +464,118 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             s.follow = false
             goal = s.goal
         }
+        .Grab { at } => {
+            s.grabbed = at
+            s.follow = false
+            goal = s.goal
+        }
+        .Zoom { to } => {
+            set_zoom(mut s, to)
+            goal = s.goal
+        }
+        .Pan { to } => {
+            s.left = to
+            s.follow = false
+            goal = s.goal
+        }
     }
     s.goal = goal
+}
+
+/// Shows the pages at `to` percent, keeping what is at the top of the view there.
+pub fn set_zoom(mut s: State, to: u16) {
+    let next = if to < ZOOM_MIN { ZOOM_MIN } else if to > ZOOM_MAX { ZOOM_MAX } else { to }
+    s.top = s.top * next.to_u64() / s.zoom.to_u64()
+    s.left = s.left * next.to_u64() / s.zoom.to_u64()
+    s.zoom = next
+    s.follow = false
+}
+
+/// Selects from `at` to `end`, and with `head` brings that line to the top of the view.
+pub fn go_to(mut s: State, at: Pos, end: Pos, head: bool) {
+    s.ed.place(at, false)
+    s.ed.place(end, true)
+    s.goal = .None
+    s.follow = !head
+    if head { s.top = top_of(s.view, at, s.zoom.to_u64().to_f64().to_f32() / 100.0) }
+}
+
+pub fn State.options(s: State) -> FindOptions { FindOptions { match_case: s.match_case, whole: s.whole_words } }
+
+/// Looks again for what the pane lists and the page highlights.
+pub fn refresh_found(mut s: State) {
+    s.found = if s.nav == NAV_RESULTS { s.ed.find_all(s.query, s.options()) } else { [] }
+}
+
+/// Selects the next match after the selection, or the one before it.
+pub fn find_step(mut s: State, forward: bool) {
+    if s.query.is_empty() { return }
+    let hits = s.ed.find_all(s.query, s.options())
+    let (from, to) = s.ed.ordered()
+    let at = if forward { to } else { from }
+    if hit_from(hits, at, forward) is .Some(i) {
+        go_to(mut s, hits[i].from, hits[i].to, false)
+    } else {
+        s.status = "No match for ${s.query}"
+    }
+}
+
+/// The Replace button: replaces the selected match and moves to the next.
+pub fn replace_step(mut s: State) {
+    if s.query.is_empty() { return }
+    if s.ed.replace_selected(s.query, s.with, s.options()) {
+        s.stale = true
+        s.follow = true
+        s.goal = .None
+    }
+    find_step(mut s, true)
+}
+
+pub fn replace_everywhere(mut s: State) {
+    if s.query.is_empty() { return }
+    let count = s.ed.replace_all(s.query, s.with, s.options())
+    if count > 0 {
+        s.stale = true
+        s.follow = true
+        s.goal = .None
+    }
+    s.status = if count == 0 { "No match for ${s.query}" } else if count == 1 { "Made 1 replacement" } else { "Made ${count} replacements" }
+}
+
+/// Fills the Link bar from the link at the caret, or from the selected text.
+fn open_link_bar(mut s: State) {
+    let (n, lo, hi) = s.ed.link_around()
+    if n != 0 && !s.ed.has_selection() {
+        let p = s.ed.caret.para
+        s.link_url = s.ed.address(n)
+        s.link_text = s.ed.paragraphs[p][lo..hi].clone()
+    } else {
+        let selected = if s.ed.has_selection() { s.ed.selected_text().replace("\r", "").replace("\n", " ") } else { "" }
+        s.link_url = address_of_word(selected)
+        s.link_text = move selected
+    }
+    s.linking = true
+}
+
+/// Goes where a link points: to a bookmark, or out to the web browser or the mail program.
+fn follow_link(mut s: State, url: str) needs { ui.desktop.Host } {
+    if url.starts_with("#") {
+        leave_story(mut s)
+        if s.ed.bookmark_para(url[1..url.len()].clone()) is .Some(p) {
+            go_to(mut s, Pos { para: p, off: 0 }, Pos { para: p, off: 0 }, true)
+        } else {
+            s.status = "The document has no bookmark ${url}"
+        }
+        return
+    }
+    if !opens_outside(url) {
+        s.status = "RedInk only opens web and mail links: ${url}"
+        return
+    }
+    s.status = match try ui.desktop.open_url(url) {
+        .Ok(_) => "Opened ${url}",
+        .Err(_) => "Could not open ${url}",
+    }
 }
 
 /// Does the command that was waiting, once the document may be thrown away.
@@ -421,6 +608,22 @@ priv fn save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    // Edits say for themselves whether they change the layout.
+    let elsewhere = match msg {
+        .Edit { .. } | .Tick | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
+        .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
+        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
+        .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
+        _ => true,
+    }
+    if elsewhere { s.stale = true }
+    // The navigation pane and search work on the body.
+    let to_body = match msg {
+        .Nav { .. } | .Query { .. } | .Go { .. } | .Find { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => true,
+        .Menu { which, .. } => which == 0u8 && s.menu == 0u8,
+        _ => false,
+    }
+    if to_body { leave_story(mut s) }
     // Typing waits for the timer; everything else updates the recovery copy at once.
     let typing = match msg {
         .Edit { .. } => true,
@@ -430,7 +633,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .Edit { top, act } => {
             // Pointer releases and the wheel do not withdraw the question.
             let keeps = match act {
-                .Release | .Scroll => true,
+                .Release | .Scroll | .Grab | .Zoom | .Pan => true,
                 _ => false,
             }
             if !keeps { s.pending = .Nothing }
@@ -480,7 +683,129 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         }
         .Picture { page } => {
             s.pending = .Nothing
-            choose_picture(mut s)
+            if s.part == 0 { choose_picture(mut s) } else { s.status = "Pictures go in the body" }
+            cmds.focus(page)
+        }
+        .Ribbon { tab, page } => {
+            s.tab = tab
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .LinkOpen { field } => {
+            s.menu = 0u8
+            if s.part != 0 {
+                s.status = "Links go in the body"
+            } else {
+                open_link_bar(mut s)
+                cmds.focus(field)
+            }
+        }
+        .LinkUrl { text } => s.link_url = text.clone(),
+        .LinkText { text } => s.link_text = text.clone(),
+        .LinkOk { page } => {
+            let url = typed_address(s.link_url)
+            if url.is_empty() {
+                s.status = "Type an address for the link"
+            } else {
+                s.ed.set_link(url, s.link_text)
+                s.linking = false
+                s.follow = true
+            }
+            cmds.focus(page)
+        }
+        .LinkRemove { page } => {
+            s.ed.remove_link()
+            s.linking = false
+            cmds.focus(page)
+        }
+        .LinkCancel { page } => {
+            s.linking = false
+            cmds.focus(page)
+        }
+        .Follow { url } => follow_link(mut s, url),
+        .Over { url } => s.over = url.clone(),
+        .Menu { which, page } => {
+            s.menu = if s.menu == which { 0u8 } else { which }
+            cmds.focus(page)
+        }
+        .SwitchModes { page } => {
+            s.dark_page = !s.dark_page
+            cmds.focus(page)
+        }
+        .Zoom { to, page } => {
+            set_zoom(mut s, to)
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .Fit { how, page } => {
+            set_zoom(mut s, fit_zoom(how, s.view.page, s.view_w, s.view_h))
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .Slide { to, held, page } => {
+            if held { set_zoom(mut s, to) }
+            s.sliding = held
+            cmds.focus(page)
+        }
+        .ShowRuler { page } => {
+            s.ruler = !s.ruler
+            cmds.focus(page)
+        }
+        .Nav { tab, page } => {
+            s.nav = tab
+            cmds.focus(page)
+        }
+        .Query { text } => {
+            // Typing a search shows its results, as in Word.
+            if !text.is_empty() { s.nav = NAV_RESULTS }
+            s.query = text.clone()
+        }
+        .With { text } => s.with = text.clone(),
+        .FindSwitch { whole, page } => {
+            if whole { s.whole_words = !s.whole_words } else { s.match_case = !s.match_case }
+            cmds.focus(page)
+        }
+        .FindStep { forward, page } => {
+            find_step(mut s, forward)
+            cmds.focus(page)
+        }
+        .ReplaceOne { page } => {
+            s.pending = .Nothing
+            replace_step(mut s)
+            cmds.focus(page)
+        }
+        .ReplaceEvery { page } => {
+            s.pending = .Nothing
+            replace_everywhere(mut s)
+            cmds.focus(page)
+        }
+        .PanBar { to, held } => {
+            s.left = to
+            s.follow = false
+            s.panning = held
+        }
+        .Find { page, field } => {
+            s.nav = NAV_RESULTS
+            s.menu = 0u8
+            cmds.focus(field)
+        }
+        .Go { at, end, head, page } => {
+            go_to(mut s, at, end, head)
+            cmds.focus(page)
+        }
+        .Ruler { mark, at, page } => {
+            if mark != 0u8 {
+                s.mark = mark
+                s.mark_at = at
+            } else if s.mark != 0u8 {
+                // Letting go where it was picked up changes nothing.
+                if mark_moved(s) {
+                    s.ed.set_indent_mark(s.mark, s.mark_at)
+                    s.stale = true
+                    s.follow = true
+                }
+                s.mark = 0u8
+            }
             cmds.focus(page)
         }
         .CloseAsked => request(mut s, .Close, mut cmds),

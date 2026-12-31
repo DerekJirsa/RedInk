@@ -188,3 +188,51 @@ pub fn Editor.reset_paragraph(mut e: Editor) {
         e.keep(p, move rest)
     }
 }
+
+/// The caret paragraph's indents, in twentieths of a point: left, first line, right.
+pub fn Editor.indents(e: Editor) -> (i64, i64, i64) {
+    let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
+    (twips_of(look.left), twips_of(look.first), twips_of(look.right))
+}
+
+/// The ruler's markers.
+pub const MARK_FIRST: u8 = 1
+pub const MARK_HANGING: u8 = 2
+pub const MARK_LEFT: u8 = 3
+pub const MARK_RIGHT: u8 = 4
+
+/// A ruler marker let go at `at`: twentieths of a point from the left edge of the text,
+/// or for the right indent from the right edge. As in Word, the first-line marker moves
+/// the first line alone, the hanging marker the other lines alone, and the box under
+/// them both.
+pub fn Editor.set_indent_mark(mut e: Editor, mark: u8, at: i64) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let now = e.place_of_para(p)
+        if mark == MARK_FIRST {
+            e.indent_to(p, now.left, at - now.left)
+        } else if mark == MARK_HANGING {
+            e.indent_to(p, at, now.left + now.first - at)
+        } else if mark == MARK_LEFT {
+            e.indent_to(p, at, now.first)
+        } else {
+            e.right_to(p, at)
+        }
+    }
+}
+
+priv fn Editor.right_to(mut e: Editor, p: u64, right: i64) {
+    let rest = e.paras[e.props[p].to_u64()].rest.clone()
+    let old = setting(rest, "ind")
+    let element = "<w:ind w:right=\"${right}\""
+    for pair in [("left", "start"), ("firstLine", "firstLine"), ("hanging", "hanging")] {
+        let (key, other) = pair
+        let value = value_of(old, key)
+        if value.is_empty() { value = value_of(old, other) }
+        if !value.is_empty() { element.push(" w:${key}=\"${value}\"") }
+    }
+    element.push("/>")
+    let next = with_child(rest, "ind", element)
+    e.keep(p, move next)
+}

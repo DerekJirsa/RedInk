@@ -1,0 +1,143 @@
+namespace redink
+
+// Fonts. The numbers are what Word 16.0 measured in docs/evidence/experiment_fonts.ps1.
+// These read the fonts of the Windows machine they run on.
+
+priv const SAMPLE: str = "The quick brown fox jumps over the lazy dog. AVATAR office 0123456789"
+
+/// The width of the sample in points at `size`, with or without kerning.
+priv fn sample_width(f: Face, size: f32, kerned: bool) -> f32 {
+    let total: f32 = 0.0
+    let before: u64 = 0
+    for c in SAMPLE.chars() {
+        let code: u32 = c
+        let glyph = f.glyph(code.to_u64())
+        total += f.advance(glyph).to_f64().to_f32()
+        if kerned && before != 0 { total += f.kerning(before, glyph) }
+        before = glyph
+    }
+    total * size / f.upm.to_f64().to_f32()
+}
+
+priv fn line_height(f: Face, size: f32) -> f32 {
+    (f.ascent + f.descent + f.lead).to_f64().to_f32() * size / f.upm.to_f64().to_f32()
+}
+
+priv fn within(a: f32, b: f32, by: f32) -> bool { a - b < by && b - a < by }
+
+test "line heights and widths are Word's" {
+    provide { std.sys.Host } {
+        let library: Vec<Family> = []
+        load_families(mut library, ["Arial", "Calibri", "Cambria", "Segoe UI"], "C:/Windows/Fonts", "")
+        assert library.len() == 4
+        // Name, pitch of 24 pt lines, width at 24 pt without and with kerning.
+        let pitch: [f32; 4] = [27.6, 29.325, 28.125, 31.95]
+        let plain: [f32; 4] = [788.25, 714.0, 757.5, 776.9]
+        let kerned: [f32; 4] = [779.25, 705.75, 748.5, 770.25]
+        for i in 0..4u64 {
+            let face = library[i].faces[0].standalone()
+            let .Some(f) = parse_face(move face) else {
+                assert false
+                continue
+            }
+            assert within(line_height(f, 24.0), pitch[i], 0.1)
+            assert within(sample_width(f, 24.0, false), plain[i], 0.8)
+            assert within(sample_width(f, 24.0, true), kerned[i], 1.0)
+        }
+        assert library[1].faces[1].bold && !library[1].faces[1].italic && library[1].faces[2].italic
+    }
+}
+
+test "a missing font is drawn with Word's substitute" {
+    provide { std.sys.Host } {
+        let library: Vec<Family> = []
+        load_families(mut library, ["No Such Font"], "C:/Windows/Fonts", "")
+        assert library.len() == 1 && library[0].name == "No Such Font"
+        assert library[0].faces[0].path.ends_with("cambria.ttc")
+    }
+}
+
+priv fn word_at(data: Vec<u8>, at: u64) -> u64 { data[at].to_u64() * 256 + data[at + 1].to_u64() }
+
+priv fn set_word(mut data: Vec<u8>, at: u64, value: u64) {
+    data[at] = (value / 256).to_u8()
+    data[at + 1] = (value % 256).to_u8()
+}
+
+test "a font that asks for its typographic metrics gets them" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("C:/Windows/Fonts/arial.ttf")?
+        let os2: u64 = 0
+        for i in 0..word_at(data, 4) {
+            let at = 12 + 16 * i
+            if word_at(data, at) == 0x4F53 && word_at(data, at + 2) == 0x2F32 {
+                os2 = word_at(data, at + 8) * 65536 + word_at(data, at + 10)
+            }
+        }
+        assert os2 != 0
+        // USE_TYPO_METRICS, then an ascender of 1923, a descender of -577 and a gap of 9.
+        let flags = word_at(data, os2 + 62)
+        set_word(mut data, os2 + 62, flags + 128)
+        set_word(mut data, os2 + 68, 1923)
+        set_word(mut data, os2 + 70, 65536 - 577)
+        set_word(mut data, os2 + 72, 9)
+        let .Some(f) = parse_face(move data) else {
+            assert false
+            return
+        }
+        assert f.ascent == 1923 && f.descent == 577 && f.lead == 9
+    }
+}
+
+test "kerning and bold follow Word where the font falls short" {
+    provide { std.sys.Host } {
+        let library: Vec<Family> = []
+        load_families(mut library, ["Segoe UI", "Calibri Light"], "C:/Windows/Fonts", "")
+        let upright = library[0].faces[0].standalone()
+        let slanted = library[0].faces[2].standalone()
+        let .Some(regular) = parse_face(move upright) else {
+            assert false
+            return
+        }
+        let .Some(italic) = parse_face(move slanted) else {
+            assert false
+            return
+        }
+        // Word kerns "AVATAR" upright and not in Segoe UI Italic.
+        assert within(sample_width(regular, 24.0, true), 770.25, 1.0)
+        assert within(sample_width(italic, 24.0, true), sample_width(italic, 24.0, false), 0.001)
+        assert library[1].faces[1].path.ends_with("calibril.ttf")
+    }
+}
+
+test "a chosen font is kept in the run and in a new file" {
+    provide { std.sys.Host } {
+        let none: Vec<str> = []
+        let e = Editor.open(none)
+        e.insert("plain ")
+        e.set_font("Georgia")
+        e.insert("serif")
+        assert e.shown_font() == "Georgia"
+        let data = new_docx_for(e.rich(), PageSetup {})?
+        let again = read_docx(data.view_of())?
+        assert same_shown(again.rich(), e.rich())
+        assert wanted_fonts(again.rich()).len() == 1 && wanted_fonts(again.rich())[0] == "Georgia"
+
+        let library: Vec<Family> = []
+        load_families(mut library, wanted_fonts(e.rich()), "C:/Windows/Fonts", "")
+        let (_, inks) = rich_looks_in(e.rich(), library)
+        assert inks[0][0].face == 0 && inks[0][6].face == 1 && inks[0][6].wide > 0.0
+        let made = export_pdf_with(e.rich(), PageSetup {}, library)
+        assert raw_has(made.data.view_of(), "/CIDFontType2") && raw_has(made.data.view_of(), "/ToUnicode")
+        // Blood's `pdf` package checks the structure; it does not read text in such fonts.
+        let doc = pdf.parse_doc(made.data.view_of())?
+        let _ = pdf.check_doc(made.data.view_of(), mut doc)?
+        assert pdf.collect_pages(made.data.view_of(), mut doc)?.len() == 1
+    }
+}
+
+test "setting a font keeps the other properties in order" {
+    let rpr = with_font("<w:rPr><w:rStyle w:val=\"X\"/><w:rFonts w:asciiTheme=\"minorHAnsi\" w:eastAsia=\"MS Mincho\"/><w:color w:val=\"FF0000\"/></w:rPr>", "Verdana")
+    assert rpr == "<w:rPr><w:rStyle w:val=\"X\"/><w:rFonts w:ascii=\"Verdana\" w:hAnsi=\"Verdana\" w:eastAsia=\"MS Mincho\" w:cs=\"Verdana\"/><w:color w:val=\"FF0000\"/></w:rPr>"
+    assert named_font(rpr) == "Verdana"
+}

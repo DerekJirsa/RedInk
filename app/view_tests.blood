@@ -1,0 +1,80 @@
+namespace redink
+
+// Zoom, the rulers' markers and the navigation pane's lists.
+
+test "a ruler marker moves what Word's moves" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Text" })
+    // The box moves both, the first-line marker the first line, the hanging marker the rest.
+    s.ed.set_indent_mark(MARK_LEFT, 720)
+    let (left, first, right) = s.ed.indents()
+    assert left == 720 && first == 0 && right == 0
+    s.ed.set_indent_mark(MARK_FIRST, 1440)
+    let (left, first, _) = s.ed.indents()
+    assert left == 720 && first == 720
+    s.ed.set_indent_mark(MARK_HANGING, 2160)
+    let (left, first, _) = s.ed.indents()
+    assert left == 2160 && first == 0 - 720
+    s.ed.set_indent_mark(MARK_RIGHT, 360)
+    let (left, first, right) = s.ed.indents()
+    assert left == 2160 && first == 0 - 720 && right == 360
+    s.ed.undo()
+    let (_, _, right) = s.ed.indents()
+    assert right == 0
+}
+
+test "a marker snaps to eighths of an inch and stays on the page" {
+    let s = blank()
+    // The text column starts one inch, 96 pixels, from the page's edge.
+    assert mark_from(s, MARK_LEFT, 96.0 + 50.0) == 720
+    assert mark_from(s, MARK_LEFT, 0.0 - 500.0) == 0 - 1440
+    assert mark_from(s, MARK_RIGHT, 96.0 + 624.0 - 48.0) == 720
+    assert mark_x(s, MARK_RIGHT, 720) == 96.0 + 624.0 - 48.0
+}
+
+test "zooming keeps the same text at the top and stays within Word's limits" {
+    let s = blank()
+    apply(mut s, 400, Act.Zoom { to: 200 })
+    assert s.zoom == 200u16 && s.top == 800 && !s.follow
+    apply(mut s, 800, Act.Zoom { to: 900 })
+    assert s.zoom == ZOOM_MAX
+    apply(mut s, 0, Act.Zoom { to: 1 })
+    assert s.zoom == ZOOM_MIN
+    let page = geometry(PageSetup {})
+    assert fit_zoom(FIT_WIDTH, page, 844.0, 500.0) == 100u16
+    assert fit_zoom(FIT_PAGE, page, 844.0, 542.0) == 50u16
+    assert fit_zoom(FIT_TEXT, page, 652.0 * 2.0, 500.0) == 200u16
+}
+
+test "the pane's buttons find and replace through the document" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Ink and ink" })
+    s.query = "ink"
+    s.with = "tea"
+    s.nav = NAV_RESULTS
+    refresh_found(mut s)
+    assert s.found.len() == 2
+    find_step(mut s, true)
+    assert s.ed.selected_text() == "Ink"
+    replace_step(mut s)
+    assert s.ed.paragraphs[0] == "Tea and ink" && s.ed.selected_text() == "ink"
+    replace_everywhere(mut s)
+    assert s.ed.paragraphs[0] == "Tea and tea" && s.status == "Made 1 replacement"
+}
+
+test "headings are listed with their levels" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "One" })
+    apply(mut s, 0, Act.Style { name: "Heading1" })
+    apply(mut s, 0, Act.Enter)
+    apply(mut s, 0, Act.Type { text: "body" })
+    apply(mut s, 0, Act.Enter)
+    apply(mut s, 0, Act.Type { text: "Two" })
+    apply(mut s, 0, Act.Style { name: "Heading2" })
+    let all = headings(s)
+    assert all.len() == 2
+    let (p, level) = all[1]
+    assert p == 2 && level == 2
+    go_to(mut s, Pos { para: 0, off: 0 }, Pos { para: 0, off: 3 }, false)
+    assert s.ed.selected_text() == "One" && s.follow
+}

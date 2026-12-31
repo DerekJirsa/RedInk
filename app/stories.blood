@@ -1,0 +1,278 @@
+namespace redink
+
+// Laying out headers and footers, and editing them in place as Word does: the story
+// takes the body's place in the editor, so the keyboard, the ribbon and Undo work on it.
+
+/// A header or footer laid out, from its own top.
+pub struct Laid {
+    pub lines: Vec<Line>,
+    pub inks: Vec<Vec<Ink>>,
+    pub marks: Vec<Mark>,
+    pub boxes: Vec<CellBox>,
+    pub height: f32,
+}
+
+/// Puts centre and right tabs where Word's Header and Footer styles have them, and
+/// gives a page number the width of its `digits`.
+priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, text_w: f32, digits: u64, w: Widths) {
+    for p in 0..text.paragraphs.len() {
+        let line = text.paragraphs[p]
+        let off: u64 = 0
+        while off < line.len() {
+            let to = next_off(line, off)
+            if line[off..to] == PAGE_FIELD || line[off..to] == PAGES_FIELD {
+                let ink = ink_at(inks, p, off)
+                // Arial's digits are all this wide, and most fonts' nearly so.
+                let wide = digits.to_f64().to_f32() * size_px(ink.size) * 0.556
+                for k in off..to { inks[p][k].fixed = if k == off { wide } else { 0.0 } }
+            }
+            off = to
+        }
+        let style = text.paras[text.props[p].to_u64()].style
+        if !(style == "Header" || style == "Footer") { continue }
+        let x: f32 = 0.0
+        let tabs: u64 = 0
+        off = 0
+        while off < line.len() {
+            let to = next_off(line, off)
+            let piece = line[off..to]
+            if piece == "\n" {
+                x = 0.0
+                tabs = 0
+            } else if piece == "\t" && tabs < 2 {
+                // What follows, up to the next tab, is centred on the stop or ends at it.
+                let after: f32 = 0.0
+                let at = to
+                while at < line.len() {
+                    let end = next_off(line, at)
+                    let next = line[at..end]
+                    if next == "\t" || next == "\n" { break }
+                    after = advance(after, next, ink_at(inks, p, at), w)
+                    at = end
+                }
+                let target = if tabs == 0 { (text_w - after) * 0.5 } else { text_w - after - 0.5 }
+                if target > x + 1.0 {
+                    inks[p][off].fixed = target - x
+                    x = target
+                } else {
+                    x = advance(x, piece, ink_at(inks, p, off), w)
+                }
+                tabs += 1
+            } else {
+                x = advance(x, piece, ink_at(inks, p, off), w)
+            }
+            off = to
+        }
+    }
+}
+
+/// Lays out a header or footer over the page's text width.
+pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, w: Widths) -> Laid {
+    let (looks, inks) = rich_looks_in(text, library)
+    let marks = list_marks(text, mut looks, inks, w)
+    set_widths(text, mut inks, page.text_w, digits, w)
+    let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
+    make_room(mut lines, marks)
+    paginate(mut lines, looks, 1000000.0)
+    // Their pictures are not loaded for the screen or the PDF: the room stays empty.
+    for p in 0..inks.len() {
+        for k in 0..inks[p].len() { inks[p][k].pic = 0 }
+    }
+    let boxes = cell_boxes(text, looks, lines, 1000000.0)
+    let last = lines[lines.len() - 1]
+    Laid { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, height: last.y + last.h }
+}
+
+/// The paper and margins the body gets: a tall header or footer pushes it away.
+pub fn body_setup(setup: PageSetup, heads: Heads, library: Vec<Family>) -> PageSetup {
+    let page = geometry(setup)
+    let widths = helvetica_widths()
+    let above: f32 = 0.0
+    let below: f32 = 0.0
+    for i in 0..heads.stories.len() {
+        if !heads.stories[i].used { continue }
+        let kind = i % 3
+        if (kind == FIRST_PAGE && !heads.title_page) || (kind == EVEN_PAGES && !heads.even_odd) { continue }
+        let tall = lay_story(heads.stories[i].text, page, library, 2, widths).height
+        if i < FOOTER {
+            if tall > above { above = tall }
+        } else if tall > below {
+            below = tall
+        }
+    }
+    let out = setup
+    let half = setup.height / 2 - 720
+    if above > 0.0 {
+        let need = heads.header_at + (above * 15.0).to_f64().to_u64()
+        if need > out.top { out.top = if need > half { half } else { need } }
+    }
+    if below > 0.0 {
+        let need = heads.footer_at + (below * 15.0).to_f64().to_u64()
+        if need > out.bottom { out.bottom = if need > half { half } else { need } }
+    }
+    out
+}
+
+/// How many pages the body takes.
+pub fn State.page_count(s: State) -> u64 {
+    let lines = if s.part == 0 { s.view.lines.len() } else { s.behind.lines.len() }
+    if lines == 0 { return 1 }
+    (if s.part == 0 { s.view.lines[lines - 1].page } else { s.behind.lines[lines - 1].page }) + 1
+}
+
+/// The body's text, whatever is being edited.
+pub fn State.body_rich(s: State) -> Rich { if s.part == 0 { s.ed.rich() } else { s.body.rich() } }
+
+/// True for a text with nothing in it.
+priv fn is_blank_text(text: Rich) -> bool { text.paragraphs.len() == 1 && text.paragraphs[0].is_empty() }
+
+/// The headers and footers, with what is being typed into one of them.
+pub fn State.heads_now(s: State) -> Heads {
+    let out = s.heads.duplicate()
+    if s.part == 0 { return out }
+    let at = s.part - 1
+    let text = s.ed.rich()
+    // A header only looked at is not added to the document.
+    if out.stories[at].used || !is_blank_text(text) {
+        if !out.stories[at].locked { out.stories[at].text = move text }
+        out.stories[at].used = true
+    }
+    out
+}
+
+/// An empty header or footer in the document's styles.
+priv fn fresh_story(s: State, kind: u64) -> Rich {
+    let paragraphs: Vec<str> = [""]
+    let out = Rich.plain(paragraphs)
+    let tables = out.sheet.tables.clone()
+    let pictures = out.sheet.pictures.clone()
+    out.sheet = story_sheet(if s.part == 0 { s.ed.sheet } else { s.body.sheet })
+    out.sheet.tables = move tables
+    out.sheet.pictures = move pictures
+    // Relationship ids belong to their part: a link pasted here gets its own.
+    out.sheet.links = []
+    out.paras.push(ParaFormat { style: if kind == HEADER { "Header" } else { "Footer" } })
+    out.props[0] = 1u32
+    out
+}
+
+/// The text of story `at`, or a fresh one.
+priv fn story_text(s: State, at: u64) -> Rich {
+    if s.heads.stories[at].used { s.heads.stories[at].text.clone() } else { fresh_story(s, if at < FOOTER { HEADER } else { FOOTER }) }
+}
+
+/// Stops editing a header or footer and goes back to the body.
+pub fn leave_story(mut s: State) {
+    if s.part == 0 { return }
+    s.heads = s.heads_now()
+    s.ed = s.body.clone()
+    s.body = Editor {}
+    s.part = 0
+    s.status = ""
+    s.stale = true
+    s.follow = false
+    s.goal = .None
+    s.dragging = false
+}
+
+/// Starts editing the header, or with `FOOTER` the footer, that page `page` shows.
+pub fn enter_story(mut s: State, kind: u64, page: u64) {
+    leave_story(mut s)
+    let at = s.heads.story_for(kind, page)
+    if s.heads.stories[at].locked {
+        s.status = "This header or footer has content RedInk cannot edit yet"
+        return
+    }
+    let story = Editor.open_rich(story_text(s, at))
+    let last = story.paragraphs.len() - 1
+    story.caret = Pos { para: last, off: story.paragraphs[last].len() }
+    story.anchor = story.caret
+    s.body = s.ed.clone()
+    s.ed = move story
+    s.part = at + 1
+    s.part_page = page
+    s.stale = true
+    s.follow = false
+    s.goal = .None
+    s.dragging = false
+    let name = if kind == HEADER { "header" } else { "footer" }
+    s.status = "Editing the ${name}. Double-click the body or press Esc to go back."
+}
+
+/// Adds a centred paragraph holding `line` to the footer, or with `HEADER` the header,
+/// of every kind of page that shows a number.
+priv fn add_line(mut s: State, at: u64, line: str) {
+    let story = Editor.open_rich(story_text(s, at))
+    let last = story.paragraphs.len() - 1
+    story.caret = Pos { para: last, off: story.paragraphs[last].len() }
+    story.anchor = story.caret
+    if !(story.paragraphs.len() == 1 && story.paragraphs[0].is_empty()) { story.enter() }
+    story.align(CENTER)
+    story.insert(line)
+    s.heads.stories[at].text = story.rich()
+    s.heads.stories[at].used = true
+}
+
+/// Word's Page Number gallery: at the top or bottom of the page, centred, alone or
+/// with the number of pages.
+pub fn add_page_numbers(mut s: State, kind: u64, total: bool) {
+    leave_story(mut s)
+    let line = if total { "Page ${PAGE_FIELD} of ${PAGES_FIELD}" } else { PAGE_FIELD.clone() }
+    if s.heads.stories[kind].locked {
+        s.status = "This header or footer has content RedInk cannot edit yet"
+        return
+    }
+    add_line(mut s, kind, line)
+    if s.heads.even_odd && !s.heads.stories[kind + EVEN_PAGES].locked { add_line(mut s, kind + EVEN_PAGES, line) }
+    s.stale = true
+    s.status = "Added page numbers"
+}
+
+/// Takes the page numbers out of every header and footer.
+pub fn remove_page_numbers(mut s: State) {
+    leave_story(mut s)
+    for i in 0..s.heads.stories.len() {
+        if !s.heads.stories[i].used || s.heads.stories[i].locked { continue }
+        let story = Editor.open_rich(s.heads.stories[i].text)
+        let p: u64 = 0
+        while p < story.paragraphs.len() {
+            let found = false
+            loop {
+                let text = story.paragraphs[p].clone()
+                let at: u64 = text.len()
+                if (try text.find(PAGE_FIELD)) is .Ok(here) { at = here }
+                if (try text.find(PAGES_FIELD)) is .Ok(here) && here < at { at = here }
+                if at == text.len() { break }
+                found = true
+                story.caret = Pos { para: p, off: at }
+                story.anchor = story.caret
+                story.erase(true, false)
+            }
+            // A line that held only the numbering goes with them.
+            let rest = story.paragraphs[p].replace("Page", "").replace("of", "").replace(" ", "")
+            if found && rest.is_empty() && story.paragraphs.len() > 1 {
+                story.caret = Pos { para: p, off: 0 }
+                story.anchor = story.caret
+                story.select_paragraph(p)
+                story.delete_selection()
+                story.erase(p == 0, false)
+            } else {
+                if found && rest.is_empty() {
+                    story.select_paragraph(p)
+                    story.delete_selection()
+                }
+                p += 1
+            }
+        }
+        s.heads.stories[i].text = story.rich()
+    }
+    s.stale = true
+    s.status = "Removed page numbers"
+}
+
+/// Switches "Different first page", or with `even` "Different odd and even pages".
+pub fn switch_pages(mut s: State, even: bool) {
+    leave_story(mut s)
+    if even { s.heads.even_odd = !s.heads.even_odd } else { s.heads.title_page = !s.heads.title_page }
+    s.stale = true
+}

@@ -120,3 +120,43 @@ test "a small picture alone stands at the bottom of its line, as in Word" {
     assert near(line.h, LINE_H)
     assert near(line.raise + size_px(line.size) * ASCENT_PART, LINE_H)
 }
+
+test "cut and paste inside RedInk keeps pictures and formatting" {
+    let e = with_picture("ab", 20, 10)?
+    e.select_all()
+    e.toggle(BOLD)
+    let copy = e.copied()
+    assert copy.matches("ab${PICTURE}") && !copy.matches("ab")
+    e.delete_selection()
+    e.paste_copied(copy)
+    assert e.paragraphs[0] == "ab${PICTURE}" && e.formats[e.styles[0][2].to_u64()].pic == 1
+    assert (e.formats[e.styles[0][0].to_u64()].flags & BOLD) != 0u8
+    assert e.sheet.pictures.len() == 1
+
+    // Into another document the picture comes along.
+    let none: Vec<str> = []
+    let other = Editor.open(none)
+    other.paste_copied(copy)
+    assert other.sheet.pictures.len() == 1 && other.paragraphs[0] == "ab${PICTURE}"
+    assert read_docx(new_docx(other.rich())?.view_of())?.sheet.pictures.len() == 1
+}
+
+test "a copied paragraph end brings its settings, and the last part takes the target's" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("one")
+    e.align(CENTER)
+    e.enter()
+    e.align(LEFT)
+    e.insert("two")
+    e.select_all()
+    let copy = e.copied()
+    let other = Editor.open(none)
+    other.align(RIGHT)
+    other.paste_copied(copy)
+    assert other.paragraphs.len() == 2
+    assert other.paras[other.props[0].to_u64()].rest == e.paras[e.props[0].to_u64()].rest
+    assert other.paras[other.props[1].to_u64()].rest != e.paras[e.props[1].to_u64()].rest
+    other.undo()
+    assert other.paragraphs.len() == 1 && other.paragraphs[0] == ""
+}

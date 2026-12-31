@@ -1,0 +1,95 @@
+namespace redink
+
+// Each expectation here is one Word showed in docs/evidence/experiment_find.ps1.
+
+priv fn places(text: str, query: str, match_case: bool, whole: bool) -> str {
+    let paragraphs: Vec<str> = [text.clone()]
+    let found = search(paragraphs, query, FindOptions { match_case: match_case, whole: whole })
+    let out = ""
+    for i in 0..found.len() {
+        let at = found[i].from.off
+        out.push("${at} ")
+    }
+    out
+}
+
+priv fn replaced(text: str, query: str, with: str) -> str {
+    let paragraphs: Vec<str> = [text.clone()]
+    let e = Editor.open(paragraphs)
+    let _ = e.replace_all(query, with, FindOptions {})
+    e.paragraphs[0].clone()
+}
+
+test "case, accents and whole words are Word's" {
+    assert places("ink Ink INK iNk", "ink", false, false) == "0 4 8 12 "
+    assert places("ink Ink INK iNk", "Ink", true, false) == "4 "
+    assert places("été ÉTÉ ete", "été", false, false) == "0 6 "
+    // An apostrophe, a hyphen and an underscore end a word; a letter or digit does not.
+    assert places("ink inks ink's ink-well ink_1 ink2 2ink (ink) ink.", "ink", false, true) == "0 9 15 24 41 46 "
+    // Whole words only counts for a single word.
+    assert places("sink pots", "ink pot", false, true) == "1 "
+    assert places("aaaaa", "aa", false, false) == "0 2 "
+}
+
+test "quotes, hyphens and the codes are found as Word finds them" {
+    assert places("a 'x' \u{2018}x\u{2019}", "'x'", false, false) == "2 6 "
+    assert places("a 'x' \u{2018}x\u{2019}", "\u{2018}x\u{2019}", false, false) == "6 "
+    assert places("a b a\u{a0}b a  b", "a b", false, false) == "0 4 "
+    assert places("co\u{ad}op coop", "coop", false, false) == "0 7 "
+    assert places("a1 b22", "^#", false, false) == "1 4 5 "
+    assert places("a b\tc", "^w", false, false) == "1 3 "
+    assert places("a^b", "^^", false, false) == "1 "
+}
+
+test "the replacement takes the capitals of what it replaces" {
+    assert replaced("ink Ink INK iNk", "ink", "paint") == "paint Paint PAINT paint"
+    assert replaced("ink Ink INK iNk", "ink", "PaInt") == "PaInt PaInt PAINT PaInt"
+    assert replaced("ink pot Ink Pot INK POT", "ink pot", "red paint") == "red paint Red paint RED PAINT"
+    assert replaced("I a A", "a", "the") == "I the THE"
+    assert replaced("ink pot", "ink", "<^&>") == "<ink> pot"
+    assert replaced("a a", "a", "aa") == "aa aa"
+}
+
+test "replacing over paragraph marks joins and splits, in one undo step" {
+    let paragraphs: Vec<str> = ["first", "second", "third"]
+    let e = Editor.open(paragraphs)
+    e.align(CENTER)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.align(RIGHT)
+    assert e.replace_all("^psecond", " second", FindOptions {}) == 1
+    assert e.paragraphs.len() == 2 && e.paragraphs[0] == "first second"
+    // The joined paragraph keeps the settings of the one whose mark is left.
+    e.place(Pos { para: 0, off: 0 }, false)
+    assert e.current_align() == RIGHT
+    assert e.replace_all(" ", "^p", FindOptions {}) == 1
+    assert e.paragraphs.len() == 3
+    e.undo()
+    e.undo()
+    assert e.paragraphs.len() == 3 && e.paragraphs[1] == "second"
+}
+
+test "the replacement has the formatting of the first letter found" {
+    let paragraphs: Vec<str> = ["abcd"]
+    let e = Editor.open(paragraphs)
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 1 }, true)
+    e.toggle(BOLD)
+    let _ = e.replace_all("abcd", "xy", FindOptions {})
+    e.place(Pos { para: 0, off: 2 }, false)
+    assert (e.shown_flags() & BOLD) != 0u8
+}
+
+test "Replace does the selected match only, and finding goes round" {
+    let paragraphs: Vec<str> = ["ink and ink"]
+    let e = Editor.open(paragraphs)
+    let options = FindOptions {}
+    assert !e.replace_selected("ink", "tea", options)
+    let hits = e.find_all("ink", options)
+    assert hit_from(hits, Pos { para: 0, off: 1 }, true) == .Some(1)
+    assert hit_from(hits, Pos { para: 0, off: 9 }, true) == .Some(0)
+    assert hit_from(hits, Pos { para: 0, off: 0 }, false) == .Some(1)
+    e.place(hits[0].from, false)
+    e.place(hits[0].to, true)
+    assert e.replace_selected("ink", "tea", options)
+    assert e.paragraphs[0] == "tea and ink"
+}

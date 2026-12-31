@@ -1,0 +1,559 @@
+namespace redink
+
+// Headers, footers and page numbers: the parts beside the body that hold them (ECMA-376
+// 17.10), and what each page shows. A PAGE or NUMPAGES field is one character of the
+// text here, so that it is typed over, formatted and undone like any other.
+
+pub const PAGE_FIELD: str = "\u{e000}"
+pub const PAGES_FIELD: str = "\u{e001}"
+
+/// The stories: a header and a footer for most pages, the first page and even pages.
+pub const STORIES: u64 = 6
+pub const HEADER: u64 = 0
+pub const FOOTER: u64 = 3
+pub const FIRST_PAGE: u64 = 1
+pub const EVEN_PAGES: u64 = 2
+
+pub struct Story {
+    /// True when the document has this story.
+    pub used: bool = false,
+    pub text: Rich,
+    /// The part it came from, empty for a new one.
+    pub path: str = "",
+    /// True when it holds content RedInk shows but cannot rewrite.
+    pub locked: bool = false,
+}
+
+pub struct Heads {
+    pub stories: Vec<Story>,
+    /// The first page has a header and footer of its own.
+    pub title_page: bool = false,
+    /// Even pages have their own.
+    pub even_odd: bool = false,
+    /// The number of the first page.
+    pub start: u64 = 1,
+    /// How page numbers are written: the `w:fmt` of `w:pgNumType`.
+    pub number_style: str = "",
+    /// From the paper's edge to the header's top and the footer's bottom, in twentieths
+    /// of a point.
+    pub header_at: u64 = 720,
+    pub footer_at: u64 = 720,
+}
+
+priv fn empty_text() -> Rich {
+    let paragraphs: Vec<str> = [""]
+    Rich.plain(paragraphs)
+}
+
+pub fn no_heads() -> Heads {
+    let slots: Vec<Story> = []
+    for _ in 0..STORIES { slots.push(Story { text: empty_text() }) }
+    Heads { stories: move slots }
+}
+
+pub fn Heads.duplicate(h: Heads) -> Heads {
+    let slots: Vec<Story> = []
+    for i in 0..h.stories.len() {
+        slots.push(Story { used: h.stories[i].used, text: h.stories[i].text.clone(), path: h.stories[i].path.clone(), locked: h.stories[i].locked })
+    }
+    Heads { stories: move slots, title_page: h.title_page, even_odd: h.even_odd, start: h.start, number_style: h.number_style.clone(), header_at: h.header_at, footer_at: h.footer_at }
+}
+
+/// True when both would be written the same.
+pub fn Heads.same(a: Heads, b: Heads) -> bool {
+    if a.title_page != b.title_page || a.even_odd != b.even_odd { return false }
+    for i in 0..a.stories.len() {
+        if a.stories[i].used != b.stories[i].used { return false }
+        if a.stories[i].used && !same_rich(a.stories[i].text, b.stories[i].text) { return false }
+    }
+    true
+}
+
+/// True when any page shows a header or footer.
+pub fn Heads.any(h: Heads) -> bool {
+    for i in 0..h.stories.len() {
+        if h.stories[i].used { return true }
+    }
+    false
+}
+
+/// The story that page `page`, from 0, shows: a header, or with `FOOTER` a footer.
+pub fn Heads.story_for(h: Heads, kind: u64, page: u64) -> u64 {
+    if h.title_page && page == 0 { return kind + FIRST_PAGE }
+    if h.even_odd && (h.start + page) % 2 == 0 { return kind + EVEN_PAGES }
+    kind
+}
+
+priv fn roman_numeral(n: u64) -> str {
+    let values: [u64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let letters: [str; 13] = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"]
+    let out = ""
+    let left = if n > 3999 { 3999 } else { n }
+    for i in 0..13u64 {
+        while left >= values[i] {
+            out.push(letters[i])
+            left -= values[i]
+        }
+    }
+    out
+}
+
+/// `a`, `b` ... `z`, then `aa`, `bb` ... as Word counts in letters.
+priv fn letter_number(n: u64) -> str {
+    if n == 0 { return "0" }
+    let letter = std.text.from_scalar(97u32 + ((n - 1) % 26).to_u32())
+    let out = ""
+    for _ in 0..(n - 1) / 26 + 1 { out.push(letter) }
+    out
+}
+
+/// `text` with its plain letters in capitals.
+priv fn capitals(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        let next = if code >= 97u32 && code <= 122u32 { code - 32u32 } else { code }
+        out.push(std.text.from_scalar(next))
+    }
+    out
+}
+
+/// A page number written in the style `style`.
+pub fn number_text(n: u64, style: str) -> str {
+    if style == "lowerRoman" { return roman_numeral(n) }
+    if style == "upperRoman" { return capitals(roman_numeral(n)) }
+    if style == "lowerLetter" { return letter_number(n) }
+    if style == "upperLetter" { return capitals(letter_number(n)) }
+    "${n}"
+}
+
+/// `text` as one page shows it, with the field characters written out.
+pub fn filled(text: Rich, page: str, pages: str) -> Rich {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    for p in 0..text.paragraphs.len() {
+        let line = text.paragraphs[p]
+        let out = ""
+        let row: Vec<u32> = []
+        let off: u64 = 0
+        while off < line.len() {
+            let to = next_off(line, off)
+            let piece = line[off..to]
+            if piece == PAGE_FIELD {
+                out.push(page)
+            } else if piece == PAGES_FIELD {
+                out.push(pages)
+            } else {
+                out.push(piece)
+            }
+            while row.len() < out.len() { row.push(text.styles[p][off]) }
+            off = to
+        }
+        row.push(text.styles[p][line.len()])
+        paragraphs.push(move out)
+        styles.push(move row)
+    }
+    Rich { paragraphs: move paragraphs, styles: move styles, formats: text.formats.clone(), props: text.props.clone(), paras: text.paras.clone(), sheet: text.sheet.clone() }
+}
+
+/// `sheet` with the Header and Footer styles, which a document that never had a header
+/// lacks.
+pub fn story_sheet(sheet: Sheet) -> Sheet {
+    let out = sheet.clone()
+    let ours = builtin_sheet()
+    for id in ["Header", "Footer"] {
+        if out.find(id) is .Some(_) { continue }
+        if ours.find(id) is .Some(at) { out.list.push(ours.list[at].clone()) }
+    }
+    out
+}
+
+priv fn find_from(text: str, what: str, from: u64) -> Option<u64> {
+    if from > text.len() { return .None }
+    match try text[from..text.len()].find(what) {
+        .Ok(at) => .Some(from + at),
+        .Err(_) => .None,
+    }
+}
+
+/// Where the last `what` that starts before `before` is.
+priv fn find_last(text: str, what: str, before: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let from: u64 = 0
+    loop {
+        let .Some(at) = find_from(text, what, from) else { break }
+        if at >= before { break }
+        found = .Some(at)
+        from = at + 1
+    }
+    found
+}
+
+/// The run properties in `text[from..to]`, or nothing.
+priv fn props_of_run(text: str, from: u64, to: u64) -> str {
+    let part = text[from..to]
+    let .Ok(a) = try part.find("<w:rPr>") else { return "" }
+    let .Ok(b) = try part.find("</w:rPr>") else { return "" }
+    if b < a { return "" }
+    part[a..b + 8].clone()
+}
+
+/// The marker for a field's instruction, when it is one RedInk fills in.
+priv fn marker_of(instr: str) -> Option<str> {
+    let words = capitals(instr).split(" ")
+    for i in 0..words.len() {
+        if words[i].is_empty() { continue }
+        if words[i] == "PAGE" { return .Some(PAGE_FIELD.clone()) }
+        if words[i] == "NUMPAGES" { return .Some(PAGES_FIELD.clone()) }
+        return .None
+    }
+    .None
+}
+
+priv fn marked_run(props: str, marker: str) -> str { "<w:r>${props}<w:t>${marker}</w:t></w:r>" }
+
+/// The XML with each page field, in either of its two forms, as one run holding its
+/// marker. Other fields are left as they are.
+priv fn mark_fields(part: str) -> str {
+    let text = part.clone()
+    // The short form: an element around the result.
+    let from: u64 = 0
+    loop {
+        let .Some(at) = find_from(text, "<w:fldSimple", from) else { break }
+        let .Some(open_end) = find_from(text, ">", at) else { break }
+        from = open_end
+        if text[at..open_end].ends_with("/") { continue }
+        let .Some(close) = find_from(text, "</w:fldSimple>", open_end) else { break }
+        let tag = "${text[at..open_end + 1]}</w:fldSimple>"
+        let .Some(marker) = marker_of(attr_of(tag, "instr") ?? "") else { continue }
+        let run = marked_run(props_of_run(text, open_end, close), marker)
+        text = "${text[0..at]}${run}${text[close + 14..text.len()]}"
+        from = at + run.len()
+    }
+    // The long form: runs from "begin" to "end".
+    from = 0
+    loop {
+        let .Some(begin) = find_from(text, "w:fldCharType=\"begin\"", from) else { break }
+        from = begin + 1
+        let .Some(end) = find_from(text, "w:fldCharType=\"end\"", begin) else { break }
+        if find_from(text, "w:fldCharType=\"begin\"", from) is .Some(next) && next < end { continue }
+        let plain = find_last(text, "<w:r>", begin)
+        let attributed = find_last(text, "<w:r ", begin)
+        let start = match (plain, attributed) {
+            (.Some(a), .Some(b)) => if a > b { a } else { b },
+            (.Some(a), .None) => a,
+            (.None, .Some(b)) => b,
+            _ => continue,
+        }
+        let .Some(last) = find_from(text, "</w:r>", end) else { break }
+        let instr = ""
+        let at = begin
+        loop {
+            let .Some(open) = find_from(text, "<w:instrText", at) else { break }
+            if open > end { break }
+            let .Some(gt) = find_from(text, ">", open) else { break }
+            let .Some(close) = find_from(text, "</w:instrText>", gt) else { break }
+            instr.push(text[gt + 1..close])
+            at = close
+        }
+        let .Some(marker) = marker_of(instr) else { continue }
+        // The result's look, or the field's own.
+        let result = find_from(text, "w:fldCharType=\"separate\"", begin) ?? begin
+        let props = props_of_run(text, if result < end { result } else { begin }, end)
+        if props.is_empty() { props = props_of_run(text, start, begin) }
+        let run = marked_run(props, marker)
+        text = "${text[0..start]}${run}${text[last + 6..text.len()]}"
+        from = start + run.len()
+    }
+    text
+}
+
+priv fn field_runs(props: str, name: str) -> str {
+    "<w:r>${props}<w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>${props}<w:instrText xml:space=\"preserve\"> ${name}  \\* MERGEFORMAT </w:instrText></w:r><w:r>${props}<w:fldChar w:fldCharType=\"separate\"/></w:r><w:r>${props}<w:t>1</w:t></w:r><w:r>${props}<w:fldChar w:fldCharType=\"end\"/></w:r>"
+}
+
+/// The reverse of `mark_fields`: each marker becomes its field.
+priv fn unmark_fields(part: str) -> str {
+    let text = part.clone()
+    let from: u64 = 0
+    loop {
+        let page = find_from(text, PAGE_FIELD, from)
+        let pages = find_from(text, PAGES_FIELD, from)
+        let (at, name) = match (page, pages) {
+            (.Some(a), .Some(b)) => if a < b { (a, "PAGE") } else { (b, "NUMPAGES") },
+            (.Some(a), .None) => (a, "PAGE"),
+            (.None, .Some(b)) => (b, "NUMPAGES"),
+            _ => break,
+        }
+        let .Some(start) = find_last(text, "<w:r>", at) else { break }
+        let props = if text[start + 5..text.len()].starts_with("<w:rPr>") { props_of_run(text, start, at) } else { "" }
+        let open = "<w:r>${props}<w:t xml:space=\"preserve\">"
+        let before = text[start..at]
+        let head = if before == open || before == "<w:r>${props}<w:t>" { text[0..start].clone() } else { "${text[0..at]}</w:t></w:r>" }
+        let field = field_runs(props, name)
+        let rest = text[at + PAGE_FIELD.len()..text.len()]
+        let tail = if rest.starts_with("</w:t></w:r>") { rest[12..rest.len()].clone() } else { "${open}${rest}" }
+        from = head.len() + field.len()
+        text = "${head}${field}${tail}"
+    }
+    text
+}
+
+/// A header or footer part as a document of its own, so that the body's reader and
+/// writer serve it too, and what goes around its paragraphs.
+struct Wrapped {
+    document: str,
+    head: str,
+    tail: str,
+}
+
+priv fn wrapped(part: str) -> Option<Wrapped> {
+    let start = find_from(part, "<w:hdr", 0)
+    let name = "hdr"
+    if start is .None {
+        start = find_from(part, "<w:ftr", 0)
+        name = "ftr"
+    }
+    let at = start?
+    let gt = find_from(part, ">", at)?
+    let empty = part[at..gt].ends_with("/")
+    let attrs = if empty { part[at + 6..gt - 1].clone() } else { part[at + 6..gt].clone() }
+    let content = if empty { "" } else { part[gt + 1..find_from(part, "</w:${name}>", gt)?].clone() }
+    let paragraphs = if content.is_empty() { "<w:p/>" } else { content.clone() }
+    .Some(Wrapped {
+        document: "<w:document${attrs}><w:body>${mark_fields(paragraphs)}</w:body></w:document>",
+        head: "${part[0..at]}<w:${name}${attrs}>",
+        tail: "</w:${name}>",
+    })
+}
+
+/// The part `part` with its text changed to `text`.
+priv fn rewrite_story(part: str, text: Rich) -> str fails { DocxError } {
+    let .Some(story) = wrapped(part) else { fail DocxError.BadXml }
+    let data = std.bytes.of_str(story.document)
+    let next = rewrite_body(data.view_of(), text)?
+    let out = std.text.from_utf8_slice(next.view_of()) catch { _ => fail DocxError.BadXml }
+    let .Some(a) = find_from(out, "<w:body>", 0) else { fail DocxError.BadXml }
+    let .Some(b) = find_last(out, "</w:body>", out.len()) else { fail DocxError.BadXml }
+    "${story.head}${unmark_fields(out[a + 8..b].clone())}${story.tail}"
+}
+
+/// The `w:sectPr` elements of the body, in order.
+priv fn sections(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let .Some(at) = find_from(body, "<w:sectPr", from) else { break }
+        let .Some(gt) = find_from(body, ">", at) else { break }
+        if body[at..gt].ends_with("/") {
+            from = gt
+            continue
+        }
+        let .Some(close) = find_from(body, "</w:sectPr>", gt) else { break }
+        out.push(body[at..close + 11].clone())
+        from = close + 11
+    }
+    out
+}
+
+priv fn story_number(kind: u64, name: str) -> u64 {
+    if name == "first" { kind + FIRST_PAGE } else if name == "even" { kind + EVEN_PAGES } else { kind }
+}
+
+/// Reads the story in the part `path`.
+priv fn read_story(archive: zip.Archive, path: str, sheet: Sheet) -> Option<Story> {
+    let part = part_text(archive, path)?
+    let story = wrapped(part)?
+    let data = std.bytes.of_str(story.document)
+    let .Ok(doc) = try parse_body(data.view_of()) else { return .None }
+    let text = doc.rich()
+    let tables = text.sheet.tables.clone()
+    let pictures = text.sheet.pictures.clone()
+    let links = text.sheet.links.clone()
+    fill_addresses(mut links, archive, path)
+    for i in 0..pictures.len() {
+        if target_of(archive, path, pictures[i].rid) is .Some(file) {
+            match try archive_bytes(archive, file) {
+                .Ok(bytes) => pictures[i].data = bytes.clone(),
+                .Err(_) => {}
+            }
+        }
+    }
+    text.sheet = story_sheet(sheet)
+    text.sheet.tables = move tables
+    text.sheet.pictures = move pictures
+    text.sheet.links = move links
+    .Some(Story { used: true, text: move text, path: path.clone(), locked: doc.has_other_content })
+}
+
+/// The headers and footers of a .docx file. A file that cannot be read has none.
+pub fn read_heads(data: [u8]) -> Heads {
+    let heads = no_heads()
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return heads }
+    let .Ok(path) = try main_part(archive) else { return heads }
+    let .Some(body) = part_text(archive, path) else { return heads }
+    let sheet = sheet_of(archive, path)
+
+    // A section without a reference of its own carries on with the one before.
+    let found = sections(body)
+    let files: Vec<str> = []
+    for _ in 0..STORIES { files.push("") }
+    for s in 0..found.len() {
+        let section = found[s]
+        let kids = children(section)
+        heads.title_page = false
+        for i in 0..kids.len() {
+            let element = section[kids[i].start..kids[i].end].clone()
+            if kids[i].name == "headerReference" || kids[i].name == "footerReference" {
+                let kind = if kids[i].name == "headerReference" { HEADER } else { FOOTER }
+                let slot = story_number(kind, attr_of(element, "type") ?? "default")
+                if target_of(archive, path, attr_of(element, "id") ?? "") is .Some(file) { files[slot] = file.clone() }
+            } else if kids[i].name == "titlePg" {
+                let value = attr_of(element, "val") ?? "1"
+                heads.title_page = !(value == "0" || value == "false" || value == "off")
+            } else if kids[i].name == "pgNumType" {
+                heads.number_style = attr_of(element, "fmt") ?? ""
+                heads.start = number(attr_of(element, "start") ?? "", 1)
+            } else if kids[i].name == "pgMar" {
+                heads.header_at = number(attr_of(element, "header") ?? "", heads.header_at)
+                heads.footer_at = number(attr_of(element, "footer") ?? "", heads.footer_at)
+            }
+        }
+    }
+    for i in 0..STORIES {
+        if files[i].is_empty() { continue }
+        if read_story(archive, files[i], sheet) is .Some(slot) { heads.stories[i] = slot }
+    }
+    if related(archive, path, "/settings") is .Some(file) {
+        if part_text(archive, file) is .Some(settings) {
+            heads.even_odd = settings.contains("<w:evenAndOddHeaders/>") || settings.contains("<w:evenAndOddHeaders w:val=\"true\"/>") || settings.contains("<w:evenAndOddHeaders w:val=\"1\"/>")
+        }
+    }
+    heads
+}
+
+priv const HEADER_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+priv const FOOTER_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+priv const RELATIONS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// `text` with `more` before the first of `marks` that it has, or at its end.
+priv fn put_before(text: str, marks: Vec<str>, more: str) -> str {
+    for i in 0..marks.len() {
+        if find_from(text, marks[i], 0) is .Some(at) { return "${text[0..at]}${more}${text[at..text.len()]}" }
+    }
+    "${text}${more}"
+}
+
+/// The body with `refs` added to its last section and the first-page switch set.
+priv fn edit_section(body: str, refs: str, title_page: bool) -> str fails { DocxError } {
+    if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
+    let text = body.clone()
+    if find_from(text, "<w:sectPr", 0) is .None {
+        let marks: Vec<str> = ["</w:body>"]
+        text = put_before(text, marks, "<w:sectPr></w:sectPr>")
+    }
+    let .Some(at) = find_last(text, "<w:sectPr", text.len()) else { fail DocxError.Unsupported }
+    let .Some(gt) = find_from(text, ">", at) else { fail DocxError.BadXml }
+    let section = ""
+    let after = gt + 1
+    if text[at..gt].ends_with("/") {
+        section = "${text[at..gt - 1]}></w:sectPr>"
+    } else {
+        let .Some(close) = find_from(text, "</w:sectPr>", gt) else { fail DocxError.BadXml }
+        section = text[at..close + 11].clone()
+        after = close + 11
+    }
+    // References come first in a section.
+    let .Some(open_end) = find_from(section, ">", 0) else { fail DocxError.BadXml }
+    section = "${section[0..open_end + 1]}${refs}${section[open_end + 1..section.len()]}"
+    let has = find_from(section, "<w:titlePg", 0)
+    if title_page && has is .None {
+        let marks: Vec<str> = ["<w:textDirection", "<w:bidi", "<w:rtlGutter", "<w:docGrid", "<w:printerSettings", "</w:sectPr>"]
+        section = put_before(section, marks, "<w:titlePg/>")
+    } else if !title_page && has is .Some(from) {
+        if find_from(section, "/>", from) is .Some(to) { section = "${section[0..from]}${section[to + 2..section.len()]}" }
+    }
+    let out = "${text[0..at]}${section}${text[after..text.len()]}"
+    if !refs.is_empty() && !out.contains("xmlns:r=") {
+        let .Some(root) = find_from(out, "<w:document", 0) else { fail DocxError.Unsupported }
+        out = "${out[0..root + 11]} xmlns:r=\"${RELATIONS}\"${out[root + 11..out.len()]}"
+    }
+    out
+}
+
+/// Switches `w:evenAndOddHeaders` in the settings.
+priv fn set_even_odd(mut archive: zip.Archive, body_path: str, on: bool) fails { DocxError } {
+    let element = "<w:evenAndOddHeaders/>"
+    let found = related(archive, body_path, "/settings")
+    if found is .Some(path) {
+        let .Some(settings) = part_text(archive, path) else { fail DocxError.Unsupported }
+        let next = ""
+        if on {
+            if settings.contains("<w:evenAndOddHeaders") { return }
+            let marks: Vec<str> = ["<w:drawingGridHorizontalSpacing", "<w:drawingGridVerticalSpacing", "<w:displayHorizontalDrawingGridEvery", "<w:characterSpacingControl", "<w:compat", "<w:rsids", "</w:settings>"]
+            next = put_before(settings, marks, element)
+        } else {
+            let .Some(from) = find_from(settings, "<w:evenAndOddHeaders", 0) else { return }
+            let .Some(to) = find_from(settings, "/>", from) else { fail DocxError.BadXml }
+            next = "${settings[0..from]}${settings[to + 2..settings.len()]}"
+        }
+        add_part(mut archive, path, next)?
+        return
+    }
+    if !on { return }
+    let root = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:settings xmlns:w=\"${WORD_NS}\">${element}</w:settings>"
+    add_linked_part(mut archive, body_path, "settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml", "${RELATIONS}/settings", "rIdRedInkSettings", root)?
+}
+
+/// A copy of the .docx `data` with the headers and footers in `heads`. Parts whose
+/// text did not change are left byte for byte.
+pub fn write_heads(data: [u8], heads: Heads) -> Vec<u8> fails { DocxError } {
+    let was = read_heads(data)
+    if heads.same(was) { return data.to_vec() }
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let path = main_part(archive)?
+    let parts = path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    let refs = ""
+
+    for i in 0..STORIES {
+        if !heads.stories[i].used { continue }
+        let had = was.stories[i].used
+        if had && same_rich(heads.stories[i].text, was.stories[i].text) { continue }
+        if heads.stories[i].locked { fail DocxError.Unsupported }
+        let footer = i >= FOOTER
+        let tag = if footer { "ftr" } else { "hdr" }
+        let old = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:${tag} xmlns:w=\"${WORD_NS}\"><w:p/></w:${tag}>"
+        if had {
+            let .Some(found) = part_text(archive, was.stories[i].path) else { fail DocxError.Unsupported }
+            old = found.clone()
+        }
+        let next = rewrite_story(old, heads.stories[i].text)?
+        let written = if had { was.stories[i].path.clone() } else { "" }
+        if had {
+            add_part(mut archive, written, next)?
+        } else {
+            let name = if footer { "footer" } else { "header" }
+            let n: u64 = 1
+            while part_text(archive, "${folder}${name}${n}.xml") is .Some(_) { n += 1 }
+            let file = "${name}${n}.xml"
+            let id = "rIdRedInk${name}${n}"
+            written = "${folder}${file}"
+            add_linked_part(mut archive, path, file, if footer { FOOTER_TYPE } else { HEADER_TYPE }, "${RELATIONS}/${name}", id, next)?
+            let kind = i % 3
+            let type_ = if kind == FIRST_PAGE { "first" } else if kind == EVEN_PAGES { "even" } else { "default" }
+            refs.push("<w:${name}Reference w:type=\"${type_}\" r:id=\"${id}\"/>")
+        }
+        add_missing_styles(mut archive, path, heads.stories[i].text)?
+        add_missing_lists(mut archive, path, heads.stories[i].text)?
+        add_missing_links(mut archive, written, heads.stories[i].text)?
+    }
+
+    if !refs.is_empty() || heads.title_page != was.title_page {
+        let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
+        add_part(mut archive, path, edit_section(body, refs, heads.title_page)?)?
+    }
+    if heads.even_odd != was.even_odd { set_even_odd(mut archive, path, heads.even_odd)? }
+    zip.Archive.to_bytes(archive)
+}

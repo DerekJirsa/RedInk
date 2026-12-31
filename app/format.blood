@@ -27,6 +27,8 @@ pub struct Format {
     pub rpr: str = "",
     /// For the text of a picture: one more than its place in the registry, else 0.
     pub pic: u64 = 0,
+    /// For linked text: one more than its place in the list of links, else 0.
+    pub link: u64 = 0,
 }
 
 /// The settings of a paragraph.
@@ -80,7 +82,7 @@ pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
 /// The number of `f` in the table, adding it when it is new.
 pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
     for i in 0..formats.len() {
-        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link {
             return i.to_u32()
         }
     }
@@ -103,7 +105,20 @@ pub struct RunLook {
     pub size: u16 = 0,
     pub color: Option<u32> = .None,
     pub style: str = "",
+    /// The font's name, or "+major" or "+minor" for the theme's; empty when not stated.
+    pub font: str = "",
+    /// Kerning from this size up, in half-points; 0 for never.
+    pub kern: Option<u16> = .None,
+    /// The marking behind the text: 0 for none, else `MARKED` and its colour.
+    pub highlight: u32 = 0,
 }
+
+/// Set in a highlight, so that black marking differs from none.
+pub const MARKED: u32 = 0x1000000
+
+/// The names `w:highlight` takes and their colours, in the order of Word's own numbering.
+pub const HIGHLIGHT_NAMES: [str; 16] = ["black", "blue", "cyan", "green", "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen", "darkMagenta", "darkRed", "darkYellow", "darkGray", "lightGray"]
+pub const HIGHLIGHT_COLORS: [u32; 16] = [0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF, 0x000080, 0x008080, 0x008000, 0x800080, 0x800000, 0x808000, 0x808080, 0xC0C0C0]
 
 priv fn hex(value: str) -> Option<u32> {
     if value.len() != 6 { return .None }
@@ -136,7 +151,24 @@ pub fn run_of(rpr: str) -> RunLook {
             if n >= 2 && n <= 3276 { look.size = (n % 65536).to_u32().to_u16() }
         }
         if kids[i].name == "color" { look.color = if text == "auto" { .Some(0u32) } else { hex(text) } }
+        if kids[i].name == "highlight" {
+            for k in 0..16u64 {
+                if text == HIGHLIGHT_NAMES[k] { look.highlight = MARKED | HIGHLIGHT_COLORS[k] }
+            }
+        }
         if kids[i].name == "rStyle" { look.style = text.clone() }
+        if kids[i].name == "rFonts" {
+            // A theme font goes over a named one.
+            if attr_of(element, "asciiTheme") is .Some(theme) {
+                look.font = if theme.starts_with("major") { "+major" } else { "+minor" }
+            } else {
+                look.font = attr_of(element, "ascii") ?? ""
+            }
+        }
+        if kids[i].name == "kern" {
+            let n = std.num.parse_u64(text) catch { _ => 0 }
+            look.kern = .Some((n % 65536).to_u32().to_u16())
+        }
     }
     look
 }
@@ -169,6 +201,91 @@ priv fn element_for(f: Format, name: str, prefix: str) -> str {
     // Said outright, so that the style does not switch it back on.
     let no = if bit == UNDERLINE { "none" } else { "0" }
     "<${prefix}:${name} ${prefix}:val=\"${no}\"/>"
+}
+
+/// The namespace prefix of a `w:rPr` element, "w" for none.
+priv fn prefix_of(rpr: str) -> str {
+    if rpr.starts_with("<") {
+        if (try rpr.find(":")) is .Ok(at) { return rpr[1..at].clone() }
+    }
+    "w"
+}
+
+/// `rpr` with its child `name` replaced by `element`, put where the schema wants it, or
+/// taken out when `element` is empty. The result is empty when nothing is left.
+pub fn with_element(rpr: str, name: str, element: str) -> str {
+    let prefix = prefix_of(rpr)
+    let kids = children(rpr)
+    let body = ""
+    let placed = element.is_empty()
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !placed && rank(kids[i].name) > rank(name) {
+            body.push(element)
+            placed = true
+        }
+        body.push(rpr[kids[i].start..kids[i].end])
+    }
+    if !placed { body.push(element) }
+    if body.is_empty() { return "" }
+    "<${prefix}:rPr>${body}</${prefix}:rPr>"
+}
+
+/// The child `name` of `rpr` as it stands, empty when there is none.
+priv fn element_of(rpr: str, name: str) -> str {
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        if kids[i].name == name { return rpr[kids[i].start..kids[i].end].clone() }
+    }
+    ""
+}
+
+/// The `w:rPr` element `rpr` with its font set to `name`. An East Asian font stays.
+pub fn with_font(rpr: str, name: str) -> str {
+    let prefix = prefix_of(rpr)
+    let east = ""
+    if attr_of(element_of(rpr, "rFonts"), "eastAsia") is .Some(other) { east = " ${prefix}:eastAsia=\"${other}\"" }
+    with_element(rpr, "rFonts", "<${prefix}:rFonts ${prefix}:ascii=\"${name}\" ${prefix}:hAnsi=\"${name}\"${east} ${prefix}:cs=\"${name}\"/>")
+}
+
+/// `rpr` with the text colour `color`: six hex digits, or "auto".
+pub fn with_color(rpr: str, color: str) -> str {
+    let prefix = prefix_of(rpr)
+    with_element(rpr, "color", "<${prefix}:color ${prefix}:val=\"${color}\"/>")
+}
+
+/// `rpr` marked with the highlight `name`, or unmarked when it is empty.
+pub fn with_highlight(rpr: str, name: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if name.is_empty() { "" } else { "<${prefix}:highlight ${prefix}:val=\"${name}\"/>" }
+    with_element(rpr, "highlight", element)
+}
+
+/// `rpr` with the look of a link, or without it.
+pub fn with_link_style(rpr: str, linked: bool) -> str {
+    let prefix = prefix_of(rpr)
+    let style = run_of(rpr).style
+    if linked { return with_element(rpr, "rStyle", "<${prefix}:rStyle ${prefix}:val=\"${LINK_STYLE_ID}\"/>") }
+    if style == LINK_STYLE_ID { with_element(rpr, "rStyle", "") } else { rpr.clone() }
+}
+
+/// The font `rpr` names itself; empty for none and for a theme's.
+pub fn named_font(rpr: str) -> str {
+    let font = run_of(rpr).font
+    if font.starts_with("+") { "" } else { font.clone() }
+}
+
+/// What a new file keeps of `rpr` besides bold, italic, underline and size: the font,
+/// the colour, the highlight and the look of a link.
+pub fn kept_font(rpr: str) -> str {
+    let font = named_font(rpr)
+    let out = if font.is_empty() { "" } else { with_font("", font) }
+    let color = element_of(rpr, "color")
+    if !color.is_empty() { out = with_element(out, "color", color) }
+    let highlight = element_of(rpr, "highlight")
+    if !highlight.is_empty() { out = with_element(out, "highlight", highlight) }
+    if run_of(rpr).style == LINK_STYLE_ID { out = with_link_style(out, true) }
+    out
 }
 
 /// The `w:rPr` to write for `f`. Unchanged formatting comes back exactly as it was read,
@@ -239,6 +356,7 @@ pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64
     if shape_of(a, i) != shape_of(b, j) { return false }
     for k in 0..a.styles[i].len() {
         if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
+        if link_key(a.sheet.links, a.formats[a.styles[i][k].to_u64()].link) != link_key(b.sheet.links, b.formats[b.styles[j][k].to_u64()].link) { return false }
     }
     let text = a.paragraphs[i]
     for k in 0..text.len() {
@@ -260,7 +378,8 @@ pub fn same_rich(a: Rich, b: Rich) -> bool {
     true
 }
 
-/// True when both state the same text, bold, italic, underline, size, alignment and indents.
+/// True when both state the same text, bold, italic, underline, size, font, colour,
+/// highlight, links, alignment and indents.
 pub fn same_shown(a: Rich, b: Rich) -> bool {
     if a.paragraphs.len() != b.paragraphs.len() { return false }
     for i in 0..a.paragraphs.len() {
@@ -270,7 +389,7 @@ pub fn same_shown(a: Rich, b: Rich) -> bool {
         for k in 0..a.paragraphs[i].len() {
             let x = a.styles[i][k].to_u64()
             let y = b.styles[i][k].to_u64()
-            if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size {
+            if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) {
                 return false
             }
         }

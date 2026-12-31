@@ -1,0 +1,91 @@
+# RedInk: pending things
+
+Last updated 2027-01-01. Tick or delete an item when it is done, and add new ones as they come up.
+Background and measurements are in [word-analysis.md](word-analysis.md) (section numbers in brackets).
+
+## To revisit
+
+- [ ] **Replace controls** (23): they stay in the navigation pane for now. Decide later whether to move to a
+  separate dialog like Word's.
+
+## Modules to build
+
+- [x] Headers, footers and page numbers (24)
+- [x] Text colour, highlight and hyperlinks (25)
+- [ ] Page layout: margins, paper size, orientation
+- [ ] Spell check
+- [ ] Footnotes
+- [ ] Comments
+- [ ] Track changes (last, since it affects every kind of edit)
+
+## To try by hand
+
+These have automated tests or were built, but were not confirmed in a real window.
+
+- [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web
+  address in the browser, Remove Link, the Insert tab's Link button
+- [ ] Highlighting (25): in the exported PDF, and in a header or footer
+- [ ] Headers and footers (24): a footer by double-click, odd and even pages, a header taller than the margin,
+  the nav pane while editing, saving with Save As, the exported PDF by eye
+- [ ] Find and replace (23): replacing one match, Previous, Match case, Whole words, the shortcuts
+- [ ] Rulers (22): right, first-line and hanging markers, hiding the rulers
+- [ ] Zoom (22): slider and its buttons, Ctrl+wheel, sideways scroll bar, View tab buttons
+- [ ] Ribbon (21): size list, File tab buttons, narrow windows
+- [ ] Mouse (21): selecting by dragging past the edge, touchpad scrolling
+- [ ] Editing (15 to 19): keyboard shortcuts, Shift+Tab, table row and column removal, the Picture button
+- [ ] Files (13, 15 to 18): saving over a formatted Word file, opening a Word file with lists or tables
+- [ ] Pages (14): Page Up and Down, A5 and landscape pages
+- [ ] PDF (20): open in other readers, copy text out of it
+- [ ] Check whether clicking an empty part of the toolbar still takes the keyboard from the page (17)
+
+## Gaps compared with Word
+
+### Find and replace (23)
+
+- [ ] Wildcards, sounds-like, word forms, prefix and suffix, ignore punctuation and spaces
+- [ ] Search by formatting, Find in selection, Go To
+- [ ] Find a match that runs from one table cell into another
+
+### Headers, footers and page numbers (24)
+
+- [ ] Page number format and starting number; header and footer distance from the edge
+- [ ] A different body start for first, even and other pages
+- [ ] Pictures and tables in headers; content controls, frames and other fields (date, file name)
+- [ ] Headers of earlier sections; Undo that reaches back into a header
+
+### Colour, highlight and hyperlinks (25)
+
+- [ ] Theme colours and "More colors"
+- [ ] Screen tips, picking a bookmark in the Link bar, making bookmarks
+- [ ] Adding links in headers and footers; recognising `HYPERLINK` fields
+- [ ] Clickable links in the PDF
+
+### Window and view (21, 22)
+
+- [ ] Views other than Print Layout; pages side by side at small zooms
+- [ ] Ribbon that shrinks in a narrow window; tooltips beside the pointer
+- [ ] Ruler: tab stops, dragging margins, a side ruler that can be used
+- [ ] Navigation pane: collapsing headings, dragging headings, thumbnails with pictures and tables
+- [ ] Faster editing of very long documents (all of it is laid out again on each keystroke)
+
+### Text and paragraphs (15 to 17)
+
+- [ ] Tab stops set in the file, character-based indents, right-to-left text, distributed alignment
+- [ ] Character spacing, columns, page settings of earlier sections
+- [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
+
+### Fonts and PDF (20)
+
+- [ ] Smaller PDFs: embed only the letters used
+- [ ] Borrow missing characters from another font, ligatures, every installed font
+
+### Tables and pictures (18, 19)
+
+- [ ] Resize columns to their contents; row height, shading, cell margins and alignment
+- [ ] Merge and split cells; add and remove columns in merged tables; tables inside tables
+- [ ] Resize, crop and wrap text around pictures; GIF, BMP and EMF
+
+### Clipboard and safety (11, 19)
+
+- [ ] Keep formatting when copying to or from another program
+- [ ] Recovery copy that keeps the undo history (up to 5 seconds of typing can be lost in a crash)

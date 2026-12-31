@@ -1,0 +1,149 @@
+namespace redink
+
+fn part_of_saved(data: [u8], path: str) -> str {
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    part_text(archive, path) ?? ""
+}
+
+/// What the editor links the byte at `off` of paragraph `p` to.
+fn target(s: State, p: u64, off: u64) -> str { s.ed.address(s.ed.link_at(p, off)) }
+
+fn key_by_key(mut s: State, text: str) {
+    for i in 0..text.len() { apply(mut s, 0, Act.Type { text: text[i..i + 1].clone() }) }
+}
+
+test "what is typed as an address becomes the address a link stores" {
+    assert typed_address("example.com") == "http://example.com"
+    assert typed_address(" a@b.org ") == "mailto:a@b.org"
+    assert typed_address("#Place") == "#Place" && typed_address("https://x.y") == "https://x.y"
+    assert typed_address("   ") == ""
+    assert opens_outside("HTTPS://x.y") && !opens_outside("file://c/x") && !opens_outside("#Place")
+}
+
+test "the words Word turns into links, and those it leaves" {
+    assert address_of_word("http://a.com") == "http://a.com"
+    assert address_of_word("WWW.a.com") == "http://WWW.a.com"
+    assert address_of_word("me@a.com") == "mailto:me@a.com"
+    assert address_of_word("ftp://a") == "ftp://a"
+    assert address_of_word("example.com") == "" && address_of_word("http://") == "" && address_of_word("www.a") == ""
+}
+
+test "an address typed before a space is linked, without its brackets, and Undo unlinks it" {
+    let s = blank()
+    key_by_key(mut s, "See (www.a.com). ")
+    assert target(s, 0, 4) == ""
+    assert target(s, 0, 5) == "http://www.a.com" && target(s, 0, 13) == "http://www.a.com"
+    assert target(s, 0, 14) == "" && target(s, 0, 15) == ""
+    apply(mut s, 0, Act.Undo)
+    assert s.ed.paragraphs[0].starts_with("See (www.a.com)")
+    assert target(s, 0, 5) == ""
+
+    let next = blank()
+    key_by_key(mut next, "a@b.org")
+    apply(mut next, 0, Act.Enter)
+    assert target(next, 0, 0) == "mailto:a@b.org" && next.ed.paragraphs.len() == 2
+}
+
+test "typing inside a link extends it, and at either end does not" {
+    let s = blank()
+    key_by_key(mut s, "ab")
+    apply(mut s, 0, Act.SelectAll)
+    s.ed.set_link("http://x.y", "")
+    assert target(s, 0, 0) == "http://x.y" && target(s, 0, 1) == "http://x.y"
+    apply(mut s, 0, Act.Jump { at: Pos { para: 0, off: 1 }, extend: false })
+    key_by_key(mut s, "m")
+    assert target(s, 0, 1) == "http://x.y"
+    apply(mut s, 0, Act.Jump { at: Pos { para: 0, off: 0 }, extend: false })
+    key_by_key(mut s, "<")
+    apply(mut s, 0, Act.Jump { at: Pos { para: 0, off: s.ed.paragraphs[0].len() }, extend: false })
+    key_by_key(mut s, ">")
+    assert s.ed.paragraphs[0] == "<amb>"
+    assert target(s, 0, 0) == "" && target(s, 0, 4) == ""
+
+    apply(mut s, 0, Act.Jump { at: Pos { para: 0, off: 2 }, extend: false })
+    apply(mut s, 0, Act.Unlink)
+    assert target(s, 0, 1) == "" && target(s, 0, 3) == ""
+}
+
+test "links, colour and highlighting are saved, read back and left alone" {
+    let s = blank()
+    key_by_key(mut s, "red marked link")
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 0 }, extend: false })
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 3 }, extend: true })
+    apply(mut s, 0, Act.Color { color: "C00000" })
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 4 }, extend: false })
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 10 }, extend: true })
+    apply(mut s, 0, Act.Highlight { name: "green" })
+    assert s.font_color == "C00000" && s.marker == "green"
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 11 }, extend: false })
+    apply(mut s, 0, Act.Press { at: Pos { para: 0, off: 15 }, extend: true })
+    s.ed.set_link("http://a.com/x?y=1&z=2", "")
+
+    let data = new_docx(s.body_rich())?
+    let document = part_of_saved(data.view_of(), "word/document.xml")
+    assert document.contains("<w:color w:val=\"C00000\"/>")
+    assert document.contains("<w:highlight w:val=\"green\"/>")
+    assert document.contains("<w:hyperlink r:id=\"rIdLink") && document.contains("<w:rStyle w:val=\"Hyperlink\"/>")
+    assert part_of_saved(data.view_of(), "word/_rels/document.xml.rels").contains("Target=\"http://a.com/x?y=1&amp;z=2\" TargetMode=\"External\"")
+    assert part_of_saved(data.view_of(), "word/styles.xml").contains("w:styleId=\"Hyperlink\"")
+
+    let back = read_docx(data.view_of())?
+    assert back.paragraphs[0] == "red marked link"
+    // Through a file and a second save over it, the link stays.
+    provide { std.sys.MemFs } {
+        save_to(mut s, "l")
+        load(mut s, "l.docx")
+        assert target(s, 0, 11) == "http://a.com/x?y=1&z=2" && target(s, 0, 0) == ""
+        key_by_key(mut s, "!")
+        save_to(mut s, "l2")
+        load(mut s, "l2.docx")
+        assert target(s, 0, 12) == "http://a.com/x?y=1&z=2"
+    }
+}
+
+test "automatic colour is written as such, and no highlighting takes the element away" {
+    let s = blank()
+    key_by_key(mut s, "word")
+    apply(mut s, 0, Act.SelectAll)
+    apply(mut s, 0, Act.Color { color: "FF0000" })
+    apply(mut s, 0, Act.Highlight { name: "yellow" })
+    apply(mut s, 0, Act.Color { color: "auto" })
+    apply(mut s, 0, Act.Highlight { name: "" })
+    let data = new_docx(s.body_rich())?
+    let document = part_of_saved(data.view_of(), "word/document.xml")
+    assert document.contains("<w:color w:val=\"auto\"/>") && !document.contains("FF0000") && !document.contains("w:highlight")
+    // The buttons keep the last colour chosen.
+    assert s.font_color == "FF0000" && s.marker == "yellow"
+}
+
+test "a link keeps its address when it is copied and pasted" {
+    let s = blank()
+    key_by_key(mut s, "go")
+    apply(mut s, 0, Act.SelectAll)
+    s.ed.set_link("#Place", "")
+    let copied = s.ed.copied()
+    apply(mut s, 0, Act.Jump { at: Pos { para: 0, off: 2 }, extend: false })
+    s.ed.paste_copied(copied)
+    assert s.ed.paragraphs[0] == "gogo" && target(s, 0, 3) == "#Place"
+}
+
+test "a link pasted into a header is saved with its own relationship" {
+    let s = blank()
+    key_by_key(mut s, "go")
+    apply(mut s, 0, Act.SelectAll)
+    s.ed.set_link("http://a.com", "")
+    let copied = s.ed.copied()
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+    s.ed.paste_copied(copied)
+    apply(mut s, 0, Act.Body)
+    provide { std.sys.MemFs } {
+        save_to(mut s, "h")
+        assert s.status.starts_with("Saved")
+        let data = std.sys.Fs.read("h.docx")?
+        assert part_of_saved(data.view_of(), "word/header1.xml").contains("<w:hyperlink r:id=\"rIdLink")
+        assert part_of_saved(data.view_of(), "word/_rels/header1.xml.rels").contains("Target=\"http://a.com\"")
+        load(mut s, "h.docx")
+        apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+        assert target(s, 0, 0) == "http://a.com"
+    }
+}

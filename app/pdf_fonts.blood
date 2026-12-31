@@ -1,0 +1,84 @@
+namespace redink
+
+// Fonts from the library go into the PDF with their files, and text is written as glyph
+// numbers (Type 0 fonts with Identity-H, ISO 32000 9.7). The whole file is embedded.
+
+/// A face the PDF uses: its number as `Ink` has it, and the glyphs shown with the
+/// character each stands for.
+pub struct PdfFont {
+    pub face: u64,
+    pub glyphs: Vec<u64> = [],
+    pub codes: Vec<u64> = [],
+}
+
+/// Four hex digits.
+pub fn push_hex(mut out: std.bytes.Bytes, value: u64) {
+    let digits = "0123456789ABCDEF"
+    for shift in [4096u64, 256, 16, 1] { out.push_byte(digits.byte((value / shift) % 16)) }
+}
+
+/// Notes that `face` shows `glyph` for the character `code`.
+pub fn use_glyph(mut fonts: Vec<PdfFont>, face: u64, glyph: u64, code: u64) {
+    let at = fonts.len()
+    for i in 0..fonts.len() {
+        if fonts[i].face == face { at = i }
+    }
+    if at == fonts.len() { fonts.push(PdfFont { face: face }) }
+    if fonts[at].glyphs.contains(glyph) { return }
+    fonts[at].glyphs.push(glyph)
+    fonts[at].codes.push(code)
+}
+
+priv fn push_stream(mut out: std.bytes.Bytes, extra: str, data: [u8]) {
+    let small = std.compress.deflate.deflate_zlib_level(data, 6u8)
+    out.push_str("<< ${extra}/Filter /FlateDecode /Length ")
+    out.push_u64(small.len())
+    out.push_str(" >>\nstream\n")
+    out.push_bytes(small.view_of())
+    out.push_str("\nendstream\nendobj\n")
+}
+
+/// Writes the five objects of one font; the first, numbered `first`, is the font itself.
+pub fn push_font(mut out: std.bytes.Bytes, mut offsets: Vec<u64>, font: PdfFont, face: Face, first: u64) {
+    let upm = face.upm
+    let name = "RedInk${font.face}"
+    begin_object(mut out, mut offsets)
+    out.push_str("<< /Type /Font /Subtype /Type0 /BaseFont /${name} /Encoding /Identity-H /DescendantFonts [${first + 1} 0 R] /ToUnicode ${first + 4} 0 R >>\nendobj\n")
+
+    begin_object(mut out, mut offsets)
+    out.push_str("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ${first + 2} 0 R /CIDToGIDMap /Identity /W [")
+    for i in 0..font.glyphs.len() {
+        out.push_str(" ${font.glyphs[i]} [${face.advance(font.glyphs[i]) * 1000 / upm}]")
+    }
+    out.push_str(" ] >>\nendobj\n")
+
+    let up = face.ascent * 1000 / upm
+    let down = face.descent * 1000 / upm
+    begin_object(mut out, mut offsets)
+    out.push_str("<< /Type /FontDescriptor /FontName /${name} /Flags 4 /FontBBox [0 -${down} 1000 ${up}] /ItalicAngle 0 /Ascent ${up} /Descent -${down} /CapHeight ${up} /StemV 80 /FontFile2 ${first + 3} 0 R >>\nendobj\n")
+
+    let file = face.standalone()
+    begin_object(mut out, mut offsets)
+    push_stream(mut out, "/Length1 ${file.len()} ", file.view_of())
+
+    // So that text copied out of the PDF is text again.
+    let map = std.bytes.Bytes.new()
+    map.push_str("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Adobe-Identity-UCS def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n")
+    let done: u64 = 0
+    while done < font.glyphs.len() {
+        let some = if font.glyphs.len() - done > 100 { 100 } else { font.glyphs.len() - done }
+        map.push_str("${some} beginbfchar\n")
+        for i in done..done + some {
+            map.push_byte('<')
+            push_hex(mut map, font.glyphs[i])
+            map.push_str("> <")
+            push_hex(mut map, font.codes[i])
+            map.push_str(">\n")
+        }
+        map.push_str("endbfchar\n")
+        done += some
+    }
+    map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end\n")
+    begin_object(mut out, mut offsets)
+    push_stream(mut out, "", map.view_of())
+}

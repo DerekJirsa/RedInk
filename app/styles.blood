@@ -13,11 +13,14 @@ pub const H2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\">
 pub const H3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>"
 pub const TITLE_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:spacing w:after=\"80\"/></w:pPr><w:rPr><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/></w:rPr></w:style>"
 pub const LIST_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\"><w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:ind w:left=\"720\"/><w:contextualSpacing/></w:pPr></w:style>"
+pub const HEADER_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Header\"><w:name w:val=\"header\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:style>"
+pub const FOOTER_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Footer\"><w:name w:val=\"footer\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:style>"
+pub const HYPERLINK_STYLE: str = "<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style>"
 priv const DEFAULTS: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl/><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
 
 /// The `styles.xml` of a new document.
 pub fn builtin_styles_xml() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}</w:styles>"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${HYPERLINK_STYLE}</w:styles>"
 }
 
 pub struct Style {
@@ -44,6 +47,12 @@ pub struct Sheet {
     pub tables: Tables = Tables {},
     /// The pictures of the document, carried the same way.
     pub pictures: Vec<Picture> = [],
+    /// The theme's fonts for headings and for body text.
+    pub major_font: str = "",
+    pub minor_font: str = "",
+    /// The hyperlinks and bookmarks, carried the same way.
+    pub links: Vec<Link> = [],
+    pub bookmarks: Vec<Bookmark> = [],
 }
 
 /// A child element of a properties element.
@@ -351,6 +360,64 @@ pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
         apply_rpr(mut look, rpr[n - 1 - i])
     }
     look
+}
+
+/// The `w:rPr` elements that apply to style `id` (empty for the default one), the
+/// weakest first: the defaults, then the styles it is based on, then the style.
+pub fn style_runs(sheet: Sheet, id: str) -> Vec<str> {
+    let ours = builtin_sheet()
+    let chain: Vec<str> = []
+    let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
+    for _ in 0..12u64 {
+        if at.is_empty() { break }
+        if sheet.find(at) is .Some(i) {
+            chain.push(sheet.list[i].rpr.clone())
+            at = sheet.list[i].based_on.clone()
+        } else if ours.find(at) is .Some(i) {
+            chain.push(ours.list[i].rpr.clone())
+            at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
+        } else {
+            break
+        }
+    }
+    let out: Vec<str> = [sheet.rpr_default.clone()]
+    let n = chain.len()
+    for i in 0..n { out.push(chain[n - 1 - i].clone()) }
+    out
+}
+
+/// The names of the theme's heading and body fonts, from a `theme.xml`.
+pub fn theme_fonts(text: str) -> (str, str) {
+    let data = std.bytes.of_str(text)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let major = ""
+    let minor = ""
+    let group: u8 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let buf = scanner.buffer()
+                let .Ok(name) = try token.local(buf).to_str() else { continue }
+                if name == "majorFont" { group = 1 }
+                if name == "minorFont" { group = 2 }
+                if name != "latin" { continue }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(key) = try a.local(buf).to_str() else { continue }
+                    if key != "typeface" { continue }
+                    if group == 1 && major.is_empty() { major = a.value(buf).clone() }
+                    if group == 2 && minor.is_empty() { minor = a.value(buf).clone() }
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    (move major, move minor)
 }
 
 /// How a paragraph is laid out: its style, then its list level, then what it says itself.

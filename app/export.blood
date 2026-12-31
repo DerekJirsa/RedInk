@@ -1,8 +1,9 @@
 namespace redink
 
 // Module 4: export paragraphs to PDF.
-// The document's page and margins, 11 pt Helvetica in its four styles (built-in PDF fonts,
-// so nothing is embedded). Lines and pages are broken by layout.blood, as on screen.
+// The document's page and margins. Arial text uses the PDF's built-in Helvetica, so
+// nothing is embedded for it; other fonts go in with their files (pdf_fonts.blood).
+// Lines and pages are broken by layout.blood, as on screen.
 // Output lengths are thousandths of a point.
 
 priv const WIDTHS: [u64; 224] = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 0, 556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 552, 400, 549, 333, 333, 333, 576, 537, 333, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 549, 611, 556, 556, 556, 556, 500, 556, 500]
@@ -90,9 +91,15 @@ priv fn color(mut page: std.bytes.Bytes, rgb: u32) {
 /// Writes `text` (WinAnsi bytes) in one look at `at` on the baseline `y`.
 priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) {
     if text.is_empty() { return }
-    // /F1 to /F4: regular, bold, italic, bold italic.
-    page.push_str("BT /F")
-    page.push_u64((ink.flags & 3u8).to_u64() + 1)
+    // /F1 to /F4: regular, bold, italic, bold italic. /T: a library face, whose text
+    // is glyph numbers.
+    if ink.face == 0 {
+        page.push_str("BT /F")
+        page.push_u64((ink.flags & 3u8).to_u64() + 1)
+    } else {
+        page.push_str("BT /T")
+        page.push_u64(ink.face)
+    }
     page.push_byte(' ')
     page.push_u64(ink.size.to_u64() / 2)
     if ink.size % 2u16 == 1u16 { page.push_str(".5") }
@@ -100,22 +107,58 @@ priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) 
     push_length(mut page, at)
     page.push_byte(' ')
     push_length(mut page, y)
-    page.push_str(" Td (")
-    for i in 0..text.len() {
-        if text[i] == '(' || text[i] == ')' || text[i] == '\\' { page.push_byte('\\') }
-        page.push_byte(text[i])
+    if ink.face == 0 {
+        page.push_str(" Td (")
+        for i in 0..text.len() {
+            if text[i] == '(' || text[i] == ')' || text[i] == '\\' { page.push_byte('\\') }
+            page.push_byte(text[i])
+        }
+        page.push_str(") Tj ET\n")
+    } else {
+        page.push_str(" Td <")
+        page.push_bytes(text)
+        page.push_str("> Tj ET\n")
     }
-    page.push_str(") Tj ET\n")
 }
 
 /// Pixels at 96 per inch as thousandths of a point.
 priv fn points(px: f32) -> u64 { (px * 750.0 + 0.5).to_f64().to_u64() }
 
-priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic }
+priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face }
+
+/// The highlighting behind a line's text, on the baseline `y`.
+priv fn draw_marking(mut page: std.bytes.Bytes, whole: str, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64) {
+    let pen = line.indent
+    let off = line.start
+    while off < line.end {
+        let end = next_off(whole, off)
+        let now = ink_at(inks, line.para, off)
+        let next = pen_step(pen, whole[off..end], now, line.hang, w)
+        if now.mark != 0u32 {
+            let from = drawn_x(line, whole, pen, off)
+            let wide = drawn_x(line, whole, next, end) - from
+            if wide > 0.0 {
+                color(mut page, now.mark - MARKED)
+                push_length(mut page, points(left + from))
+                page.push_byte(' ')
+                push_length(mut page, y - points(line.down))
+                page.push_byte(' ')
+                push_length(mut page, points(wide))
+                page.push_byte(' ')
+                push_length(mut page, points(line.up + line.down))
+                page.push_str(" re f\n")
+                color(mut page, 0u32)
+            }
+        }
+        pen = next
+        off = end
+    }
+}
 
 /// Draws one line of the layout; returns how many characters had to be shown as '?'.
-priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64) -> u64 {
+priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64, library: Vec<Family>, mut used: Vec<PdfFont>) -> u64 {
     let whole = text.paragraphs[line.para]
+    draw_marking(mut page, whole, inks, line, w, left, y)
     let replaced: u64 = 0
     let word = std.bytes.Bytes.new()
     // The stretch being collected: where it starts and ends, and how it looks.
@@ -124,6 +167,7 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
     let look = Ink {}
     let pen = line.indent
     let off = line.start
+    let kerned = false
     loop {
         let done = off >= line.end
         let end = if done { off } else { next_off(whole, off) }
@@ -131,7 +175,8 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
         let now = ink_at(inks, line.para, off)
         // A stretched space ends a word: the next one starts further on.
         let spread = line.gap > 0.0 && piece == " "
-        let gap = done || piece == "\t" || spread
+        // A kerned pair is not where the font alone would put it.
+        let gap = done || piece == "\t" || spread || kerned
         if !word.is_empty() && (gap || !same_look(now, look)) {
             if look.color != 0u32 { color(mut page, look.color) }
             place(mut page, points(left + start_x), y, word.view_of(), look)
@@ -140,6 +185,11 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
             word.clear()
         }
         if done { break }
+        if now.pic_w > 0.0 && now.pic == 0 {
+            pen = pen_step(pen, piece, now, line.hang, w)
+            off = end
+            continue
+        }
         if now.pic_w > 0.0 {
             // The unit square, stretched to the picture's place above the baseline.
             page.push_str("q ")
@@ -164,16 +214,26 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
             for c in piece.chars() {
                 let u: u32 = c
                 if u < 32 { continue }
-                let code = win_ansi(u)
-                if code == '?' && u != '?' { replaced += 1 }
                 if word.is_empty() {
                     start_x = x
                     look = now
                 }
-                word.push_byte(code)
+                if now.face == 0 {
+                    let code = win_ansi(u)
+                    if code == '?' && u != '?' { replaced += 1 }
+                    word.push_byte(code)
+                } else {
+                    let family = (now.face - 1) / 4
+                    let style = (now.face - 1) % 4
+                    let glyph = library[family].faces[style].glyph(u.to_u64())
+                    if glyph == 0 { replaced += 1 }
+                    use_glyph(mut used, now.face, glyph, u.to_u64())
+                    push_hex(mut word, glyph)
+                }
                 end_x = drawn_x(line, whole, next, end)
             }
         }
+        kerned = now.kern != 0.0
         pen = next
         off = end
     }
@@ -225,7 +285,7 @@ priv fn draw_mark(mut page: std.bytes.Bytes, mark: Mark, left: f32, y: u64) {
     if ink.color != 0u32 { color(mut page, 0u32) }
 }
 
-priv fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
+fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
     offsets.push(out.len())
     out.push_u64(offsets.len())
     out.push_str(" 0 obj\n")
@@ -265,7 +325,7 @@ priv fn pdf_image(data: [u8], name: u64) -> PdfImage {
 
 /// Assembles the file: objects 1 catalog, 2 page tree, 3-6 fonts, the images, then a page
 /// and its content each.
-priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, width: u64, height: u64) -> Vec<u8> {
+priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, fonts: Vec<PdfFont>, library: Vec<Family>, width: u64, height: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     let offsets: Vec<u64> = []
     out.push_str("%PDF-1.4\n")
@@ -276,7 +336,7 @@ priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, width: u64, heigh
     begin_object(mut out, mut offsets)
     out.push_str("<< /Type /Pages /Kids [")
     for i in 0..pages.len() {
-        out.push_u64(7 + images.len() + i * 2)
+        out.push_u64(7 + images.len() + fonts.len() * 5 + i * 2)
         out.push_str(" 0 R ")
     }
     out.push_str("] /Count ")
@@ -299,20 +359,30 @@ priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, width: u64, heigh
         out.push_str("\nendstream\nendobj\n")
     }
 
+    let extra = std.bytes.Bytes.new()
+    for i in 0..fonts.len() {
+        let first = 7 + images.len() + i * 5
+        let face = fonts[i].face
+        extra.push_str(" /T${face} ${first} 0 R")
+        push_font(mut out, mut offsets, fonts[i], library[(face - 1) / 4].faces[(face - 1) % 4], first)
+    }
+
     for i in 0..pages.len() {
         begin_object(mut out, mut offsets)
         out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
         push_length(mut out, width)
         out.push_byte(' ')
         push_length(mut out, height)
-        out.push_str("] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >>")
+        out.push_str("] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R")
+        out.push_bytes(extra.view_of())
+        out.push_str(" >>")
         if shown.len() > 0 {
             out.push_str(" /XObject << ")
             out.push_bytes(shown.view_of())
             out.push_str(">>")
         }
         out.push_str(" >> /Contents ")
-        out.push_u64(8 + images.len() + i * 2)
+        out.push_u64(8 + images.len() + fonts.len() * 5 + i * 2)
         out.push_str(" 0 R >>\nendobj\n")
 
         begin_object(mut out, mut offsets)
@@ -348,14 +418,34 @@ pub fn export_pdf(text: Rich) -> Exported { export_pdf_on(text, PageSetup {}) }
 
 /// Lays the text out on pages and returns the PDF.
 pub fn export_pdf_on(text: Rich, setup: PageSetup) -> Exported {
-    let page = geometry(setup)
-    let (looks, inks) = rich_looks(text)
+    let none: Vec<Family> = []
+    export_pdf_with(text, setup, none)
+}
+
+/// `export_pdf_on` with the fonts that have been loaded.
+pub fn export_pdf_with(text: Rich, setup: PageSetup, library: Vec<Family>) -> Exported {
+    export_pdf_heads(text, setup, library, no_heads())
+}
+
+/// `export_pdf_with` and the headers, footers and page numbers.
+pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, heads: Heads) -> Exported {
+    let page = geometry(body_setup(setup, heads, library))
+    let (looks, inks) = rich_looks_in(text, library)
+    let used_fonts: Vec<PdfFont> = []
     let w = helvetica_widths()
     // A character the fonts lack is drawn as '?', so it takes that width here.
     for p in 0..text.paragraphs.len() {
         for c in text.paragraphs[p].chars() {
             let u: u32 = c
             if u >= 32 && !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
+        }
+    }
+    for i in 0..heads.stories.len() {
+        for p in 0..heads.stories[i].text.paragraphs.len() {
+            for c in heads.stories[i].text.paragraphs[p].chars() {
+                let u: u32 = c
+                if u >= 32 && !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
+            }
         }
     }
     let marks = list_marks(text, mut looks, inks, w)
@@ -380,11 +470,33 @@ pub fn export_pdf_on(text: Rich, setup: PageSetup) -> Exported {
         for i in 0..lines.len() {
             let line = lines[i]
             if line.page != on { continue }
-            let y = height - points(page.top + line.y + line.raise + size_px(line.size) * ASCENT_PART)
-            replaced += draw_text(mut current, text, inks, line, w, page.left, y)
+            let y = height - points(page.top + line.y + line.raise + line.up)
+            replaced += draw_text(mut current, text, inks, line, w, page.left, y, library, mut used_fonts)
             if line.start == 0 {
                 for m in 0..marks.len() {
                     if marks[m].para == line.para { draw_mark(mut current, marks[m], page.left + line.cell_x + line.shift, y) }
+                }
+            }
+        }
+        // The header and footer this page shows, with its number written in.
+        for part in 0..2u64 {
+            let at = heads.story_for(part * FOOTER, on)
+            if !heads.stories[at].used { continue }
+            let shown = filled(heads.stories[at].text, number_text(heads.start + on, heads.number_style), "${last + 1}")
+            let laid = lay_story(shown, page, library, 1, w)
+            let top = if part == 0 {
+                heads.header_at.to_f64().to_f32() / 15.0
+            } else {
+                page.height - heads.footer_at.to_f64().to_f32() / 15.0 - laid.height
+            }
+            for i in 0..laid.lines.len() {
+                let line = laid.lines[i]
+                let y = height - points(top + line.y + line.raise + line.up)
+                replaced += draw_text(mut current, shown, laid.inks, line, w, page.left, y, library, mut used_fonts)
+                if line.start == 0 {
+                    for m in 0..laid.marks.len() {
+                        if laid.marks[m].para == line.para { draw_mark(mut current, laid.marks[m], page.left + line.cell_x + line.shift, y) }
+                    }
                 }
             }
         }
@@ -394,5 +506,5 @@ pub fn export_pdf_on(text: Rich, setup: PageSetup) -> Exported {
     let images: Vec<PdfImage> = []
     let used = used_pictures(text)
     for i in 0..used.len() { images.push(pdf_image(text.sheet.pictures[used[i] - 1].data.view_of(), used[i])) }
-    Exported { data: write_file(pages, images, points(page.width), height), pages: count, replaced }
+    Exported { data: write_file(pages, images, used_fonts, library, points(page.width), height), pages: count, replaced }
 }

@@ -1,4 +1,4 @@
-# Builds redink.exe and puts the icon inside it. Blood 0.0.28 has no way to add
+# Builds redink.exe, puts the icon inside it and makes it open without a console. Blood 0.0.28 has no way to add
 # resources, so this uses the Windows resource update calls afterwards.
 # The window, the taskbar, Explorer and shortcuts all read icon number 1.
 $ErrorActionPreference = 'Stop'
@@ -45,4 +45,19 @@ public static class ExeIcon {
 }
 "@
 [ExeIcon]::Set((Join-Path $PSScriptRoot 'redink.exe'), (Join-Path $PSScriptRoot 'assets\redink.ico'))
-'Built redink.exe with its icon'
+
+# Blood builds a console program, so Windows would open a terminal beside the window.
+# The subsystem field of the exe header says which: 3 is console, 2 is windowed.
+$exe = [IO.File]::Open((Join-Path $PSScriptRoot 'redink.exe'), 'Open', 'ReadWrite')
+try {
+    $read = New-Object IO.BinaryReader $exe
+    $exe.Position = 0x3C
+    # Past the PE signature and the file header, 68 bytes into the optional header.
+    $at = $read.ReadInt32() + 24 + 68
+    $exe.Position = $at
+    $kind = $read.ReadUInt16()
+    if ($kind -ne 3 -and $kind -ne 2) { throw "Unexpected subsystem $kind in redink.exe" }
+    $exe.Position = $at
+    $exe.Write([byte[]](2, 0), 0, 2)
+} finally { $exe.Dispose() }
+'Built redink.exe with its icon, without a console'

@@ -1,0 +1,161 @@
+namespace redink
+
+fn header_line(line: str, style: str) -> Rich {
+    let paragraphs: Vec<str> = [line.clone()]
+    let out = Rich.plain(paragraphs)
+    out.sheet = builtin_sheet()
+    out.paras.push(ParaFormat { style: style.clone() })
+    out.props[0] = 1u32
+    out
+}
+
+fn xml_part(data: [u8], path: str) -> str {
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    part_text(archive, path) ?? ""
+}
+
+fn plain_body() -> Vec<u8> {
+    let paragraphs: Vec<str> = ["Body text"]
+    let .Ok(data) = try new_docx(Rich.plain(paragraphs)) else { return [] }
+    data.clone()
+}
+
+test "page numbers are written in the section's style" {
+    assert number_text(4, "") == "4" && number_text(4, "lowerRoman") == "iv"
+    assert number_text(1994, "upperRoman") == "MCMXCIV"
+    assert number_text(28, "lowerLetter") == "bb" && number_text(2, "upperLetter") == "B"
+}
+
+test "a header and a footer with page fields are added and read back" {
+    let heads = no_heads()
+    heads.stories[HEADER] = Story { used: true, text: header_line("Left\tMiddle\tRight", "Header") }
+    heads.stories[FOOTER] = Story { used: true, text: header_line("Page ${PAGE_FIELD} of ${PAGES_FIELD}", "Footer") }
+    let body = plain_body()
+    let data = write_heads(body.view_of(), heads)?
+    let document = xml_part(data.view_of(), "word/document.xml")
+    assert document.contains("<w:headerReference w:type=\"default\"") && document.contains("<w:footerReference")
+    assert document.contains("xmlns:r=")
+    let footer = xml_part(data.view_of(), "word/footer1.xml")
+    assert footer.contains(" PAGE  \\* MERGEFORMAT ") && footer.contains(" NUMPAGES  \\* MERGEFORMAT ")
+    assert !footer.contains(PAGE_FIELD) && !footer.contains(PAGES_FIELD)
+    assert xml_part(data.view_of(), "word/styles.xml").contains("w:styleId=\"Header\"")
+
+    let back = read_heads(data.view_of())
+    assert back.stories[HEADER].used && back.stories[FOOTER].used && !back.stories[FIRST_PAGE].used
+    assert back.stories[HEADER].text.paragraphs[0] == "Left\tMiddle\tRight"
+    assert back.stories[FOOTER].text.paragraphs[0] == "Page ${PAGE_FIELD} of ${PAGES_FIELD}"
+    assert !back.stories[FOOTER].locked
+    assert read_docx(data.view_of())?.paragraphs[0] == "Body text"
+
+    // Nothing changed: the file is left byte for byte.
+    let again = write_heads(data.view_of(), back)?
+    assert std.bytes.eq(again.view_of(), data.view_of())
+
+    // A change rewrites the part that has it.
+    back.stories[HEADER].text = header_line("Other", "Header")
+    let changed = write_heads(data.view_of(), back)?
+    assert read_heads(changed.view_of()).stories[HEADER].text.paragraphs[0] == "Other"
+    assert xml_part(changed.view_of(), "word/footer1.xml") == footer
+}
+
+test "different first and even pages are switched on and off" {
+    let heads = no_heads()
+    heads.title_page = true
+    heads.even_odd = true
+    heads.stories[HEADER + EVEN_PAGES] = Story { used: true, text: header_line("Even", "Header") }
+    let body = plain_body()
+    let data = write_heads(body.view_of(), heads)?
+    assert xml_part(data.view_of(), "word/document.xml").contains("<w:titlePg/>")
+    assert xml_part(data.view_of(), "word/settings.xml").contains("<w:evenAndOddHeaders/>")
+    let back = read_heads(data.view_of())
+    assert back.title_page && back.even_odd && back.stories[EVEN_PAGES].used
+    assert back.story_for(HEADER, 0) == FIRST_PAGE
+    assert back.story_for(HEADER, 1) == EVEN_PAGES && back.story_for(FOOTER, 2) == FOOTER
+
+    back.title_page = false
+    back.even_odd = false
+    let off = write_heads(data.view_of(), back)?
+    let again = read_heads(off.view_of())
+    assert !again.title_page && !again.even_odd
+}
+
+test "a tall header pushes the body down, and a short one does not" {
+    let none: Vec<Family> = []
+    let heads = no_heads()
+    heads.stories[HEADER] = Story { used: true, text: header_line("One", "Header") }
+    assert body_setup(PageSetup {}, heads, none).top == 1440
+    heads.stories[HEADER].text = header_line("1\n2\n3\n4\n5\n6", "Header")
+    heads.stories[FOOTER] = Story { used: true, text: header_line("1\n2\n3\n4\n5\n6", "Footer") }
+    let pushed = body_setup(PageSetup {}, heads, none)
+    assert pushed.top > 1440 && pushed.bottom > 1440
+}
+
+test "centre and right tabs land on the middle and the right margin" {
+    let none: Vec<Family> = []
+    let page = geometry(PageSetup {})
+    let w = helvetica_widths()
+    let text = header_line("Left\tMiddle\tRight", "Header")
+    let laid = lay_story(text, page, none, 1, w)
+    assert laid.lines.len() == 1
+    let line = text.paragraphs[0]
+    let end = pen_at(text.paragraphs, laid.inks, 0, 0, line.len(), 0.0, -100000.0, w)
+    assert end > page.text_w - 2.0 && end <= page.text_w
+    let middle = pen_at(text.paragraphs, laid.inks, 0, 0, 5, 0.0, -100000.0, w)
+    let after = pen_at(text.paragraphs, laid.inks, 0, 0, 11, 0.0, -100000.0, w)
+    let centre = (middle + after) * 0.5
+    assert centre > page.text_w * 0.5 - 1.0 && centre < page.text_w * 0.5 + 1.0
+}
+
+test "a header is typed into, kept apart from the body, saved and exported" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Body" })
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+    assert s.part == HEADER + 1 && s.ed.paragraphs[0] == ""
+    // Only looked at: the document has no header yet.
+    assert !s.heads_now().stories[HEADER].used
+    apply(mut s, 0, Act.Type { text: "Title" })
+    assert s.body_rich().paragraphs[0] == "Body"
+    assert s.heads_now().stories[HEADER].used
+    apply(mut s, 0, Act.Body)
+    assert s.part == 0 && s.ed.paragraphs[0] == "Body"
+    apply(mut s, 0, Act.PageNumbers { kind: FOOTER, total: true })
+    assert s.heads.stories[FOOTER].text.paragraphs[0] == "Page ${PAGE_FIELD} of ${PAGES_FIELD}"
+    provide { std.sys.MemFs } {
+        save_to(mut s, "h")
+        assert s.status.starts_with("Saved") && !s.modified()
+        load(mut s, "h.docx")
+        assert s.heads.stories[HEADER].text.paragraphs[0] == "Title" && !s.modified()
+        export_to(mut s, "h")
+        let pdf = std.sys.Fs.read("h.pdf")?
+        let shown = std.text.from_utf8_lossy(pdf.view_of())
+        assert shown.contains("(Title)") && shown.contains("(Page 1 of 1)")
+    }
+    apply(mut s, 0, Act.NoPageNumbers)
+    assert s.heads.stories[FOOTER].text.paragraphs[0] == "" && s.modified()
+}
+
+test "headers, footers and page numbers come back with recovered work" {
+    provide { std.sys.MemFs } {
+        let first = blank()
+        first.recovery = "slot-0"
+        apply(mut first, 0, Act.Type { text: "Body" })
+        apply(mut first, 0, Act.Story { kind: HEADER, page: 0 })
+        apply(mut first, 0, Act.Type { text: "Title" })
+        sync_recovery(mut first)
+
+        // The window goes while the header is still being typed.
+        let next = blank()
+        next.recovery = "slot-0"
+        restore(mut next)
+        assert next.part == 0 && next.ed.paragraphs[0] == "Body"
+        assert next.heads.stories[HEADER].text.paragraphs[0] == "Title" && next.modified()
+
+        // Adding only page numbers is enough to make a new copy.
+        apply(mut next, 0, Act.PageNumbers { kind: FOOTER, total: false })
+        sync_recovery(mut next)
+        let last = blank()
+        last.recovery = "slot-0"
+        restore(mut last)
+        assert last.heads.stories[FOOTER].text.paragraphs[0] == PAGE_FIELD
+    }
+}

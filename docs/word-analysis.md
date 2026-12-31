@@ -553,7 +553,298 @@ Not tried in the real window: the "Picture..." button and its dialog, clicking b
 
 Limits:
 
-- Cut, Copy and Paste carry text only: a picture cut this way is not pasted back (Undo restores it).
+- Cut, Copy and Paste carried text only when this was built. Within one window they now keep formatting,
+  paragraph settings and pictures; text copied to or from another program is still plain.
 - No resizing, cropping or wrapping text around a picture.
 - A picture wider than its cell is shrunk on screen instead of widening the table.
 - Other image kinds (GIF, BMP, EMF) cannot be inserted.
+
+## 20. Fonts (2026-12-31)
+
+Static scan: `docs/evidence/scan_fonts.js`. Word experiments: `docs/evidence/experiment_fonts.ps1`.
+
+### What Word does
+
+| Behaviour | Observed |
+|---|---|
+| New document | Calibri 12 pt through the theme (`asciiTheme="minorHAnsi"`), headings Calibri Light, kerning from 1 pt, standard contextual ligatures, 8 pt after, line spacing 278/240 |
+| Single line height | (Windows ascent + Windows descent + external leading) / units per em |
+| A font that sets `USE_TYPO_METRICS` | its typographic ascender, descender and line gap instead (Aptos: 1.221 x size, not 1.285) |
+| Two fonts on a line | tallest ascent plus deepest descent |
+| Multiple spacing | the single line height times the factor |
+| Width | the font's advances, plus pair kerning when the run asks for it |
+| Kerning with ligatures on | Segoe UI Italic and Bold Italic are not kerned: their `GPOS` table lists no kerning, though they have a `kern` table. With ligatures off they are |
+| Bold Calibri Light | the Light face emboldened, at the same widths |
+| A font that is not installed | laid out like Cambria |
+| Office fonts such as Aptos | downloaded per face, when first needed; until then another face stands in |
+| In the file | `w:rFonts`, naming a font (`w:ascii`) or a theme font (`w:asciiTheme`), and `w:kern` |
+
+### What RedInk does
+
+- `app/fonts.blood` reads TrueType files: from the Windows font folder for a fixed list of families, and from
+  Word's cloud font folder for the others.
+- A run's font comes from its paragraph style, then its character style, then itself; theme names are read
+  from the document's theme.
+- The window draws with the same files. PDF export embeds them (`app/pdf_fonts.blood`), with the glyph to
+  character map that copy and search need.
+- A "Font:" button offers ten fonts, for the selection or for what is typed next. Saving to a new file keeps
+  fonts that are named; theme fonts are not carried into it.
+
+Tested: 104 automated tests. In a file made by Word (70 paragraphs, 6 pages, ten fonts, mixed sizes and
+styles) all 140 measured positions were within 1.5 pt of Word's. Word opened a new file and an edited file
+written by RedInk and reported the chosen fonts. The exported PDF was rendered by Windows and looked right.
+In the real window: the document's fonts, the font list, typing in a chosen font, and changing the font of
+the whole document.
+
+Not tried: opening the exported PDF in other readers, and copying text out of it.
+
+Limits:
+
+- The PDF holds each whole font file, not only the glyphs used, so it can be large (12 MB for the ten-font test file).
+- A family missing a bold or italic file is drawn with its regular one; bold Calibri Light does not look bold.
+- A character the font lacks is not borrowed from another font.
+- Ligatures are not formed. Segoe UI Italic is never kerned, although Word kerns it in a document with
+  ligatures off.
+- Only the listed Windows families and Word's downloaded fonts are found, not every installed font.
+
+## 21. The window: ribbon and page view (2026-12-31)
+
+Word inspection: `docs/evidence/inspect_ui.ps1` (accessibility tree and screenshots, 1300 x 900 window at
+96 dpi, dark Office theme).
+
+### What Word does
+
+| Part | Observed |
+|---|---|
+| Tab row | 30 px; File, Home, Insert, Design, Layout, References, Mailings, Review, View, Help; Table tabs appear in tables |
+| Ribbon (Home) | 93 px; named groups in order Clipboard, Font, Paragraph, Styles, Editing, separated by lines |
+| Buttons | small ones 22 x 23 px in two rows; Paste is large; font box 111 px, size box 43 px |
+| Styles | a gallery of tiles, each drawn in its style, with the name under it |
+| Status bar | 22 px; page N of M, word count, language; view buttons and zoom at the right |
+| Page number shown | the page being looked at, not the one holding the caret |
+| Page | 816 x 1056 px for Letter at 100%, centred, 1 px border, about 14 px of canvas between pages |
+| Dark theme | the page is dark with light text; View > Switch Modes makes it white |
+| Scrolling | by pixels; pages and lines can be partly in view; a scroll bar at the right |
+
+### What RedInk does
+
+- `app/chrome.blood` draws the tabs (File, Home, Insert, View, and Table Layout in a table), the ribbon
+  groups, the font and size lists and the status bar. The icons are RedInk's own drawings.
+- `app/editor_view.blood` scrolls by pixels, glides to the new position, clips partly visible lines, and has
+  a scroll bar that can be dragged.
+- The pages are laid out again only when the text changes, not on every frame.
+- "Switch Modes" turns the page dark. It starts white, matching the exported PDF.
+
+Tested: 106 automated tests. In the real window: wheel scrolling both ways, the gap between pages, dragging
+the scroll bar to the end, clicking and typing on page 2 while scrolled, the font list, both page colours,
+the Insert tab and the Table Layout tab. Scrolling a six-page document cost about 5 ms of processor time a
+frame and none when idle.
+
+Not tried in the real window: the size list, the File tab's buttons, selecting by dragging past the edge,
+touchpad scrolling, and narrow windows.
+
+Limits:
+
+- No views other than Print Layout. Zoom, rulers and the navigation pane came later (section 22).
+- The ribbon does not shrink or fold in a narrow window.
+- Tooltips are shown in the status bar, not beside the pointer.
+- Editing a very long document lays all of it out again on each keystroke.
+
+## 22. Zoom, rulers and the navigation pane (2026-12-31)
+
+Word inspection: `docs/evidence/inspect_view.ps1` (Word automation and screenshots, dark theme, inches).
+
+### What Word does
+
+| Part | Observed |
+|---|---|
+| Zoom range | 10% to 500%; 9 and 501 are refused |
+| Fits, in a 1300 x 900 window | whole page 63%, page width 104%, text width 134% |
+| Zoom control | status bar: minus, slider with a mark in the middle for 100%, plus, percentage |
+| Top ruler | above the pages, as wide as the page and scaled with it; margins shaded; inches counted from the left margin, with ticks between |
+| Markers | first line (triangle at the top), hanging (triangle below) with the left indent box under it, right indent |
+| Side ruler | left of the pages; inches from the top margin; margins shaded |
+| Navigation pane | at the left, about 350 px; title and close, search box, tabs Headings, Pages, Results |
+| Headings | a tree indented by level, the one holding the caret highlighted |
+
+### What RedInk does
+
+- Zoom: 10% to 500% from the status bar (buttons, slider, list), the View tab and Ctrl+wheel. Text is drawn at
+  its zoomed size, not stretched, and lines break the same at every zoom. A page wider than the view scrolls
+  sideways (bar, Shift+wheel).
+- Rulers (`app/ruler.blood`): dragging a marker shows a guide line and applies on release, snapped to an
+  eighth of an inch. The first-line marker moves the first line, the hanging marker the other lines, the box
+  both, the right marker the right indent. They follow the caret into table cells.
+- Navigation pane (`app/nav.blood`): headings 1 to 3, a small sheet per page, and search results (Ctrl+F).
+  Search ignores the case of A to Z and lists at most 200 places.
+
+Tested: 113 automated tests. In the real window: the rulers at 100%, opening the pane, jumping to a heading,
+the Pages tab, searching and picking a result, the zoom list at 50%, 75%, 200% and Whole Page, dragging the
+left indent box, and the window maximised.
+
+Not confirmed in the real window: dragging the right marker (the one full attempt was disturbed by other
+use of the window; the event handling has a test), the first-line and hanging markers, the zoom slider and
+its buttons, Ctrl+wheel, the sideways scroll bar, the View tab's buttons, Ctrl+F and hiding the rulers.
+
+Limits:
+
+- The heading tree does not collapse, and headings cannot be moved by dragging.
+- No tab stops on the ruler, no dragging of margins, and the side ruler only shows.
+- At small zooms pages stay in one column; Word puts them side by side.
+- The page thumbnails show the start of each page as small text, without pictures or tables.
+
+## 23. Find and replace (2026-12-31)
+
+Static (`docs/evidence/scan_find.js`, strings in `WWLIB.DLL`): the option names `MatchCase`, `MatchWholeWord`,
+`MatchWildcards`, `MatchPrefix`, `MatchSuffix`, `IgnorePunct`, `IgnoreSpace`, `Wrap`, `Forward`. REA's import
+list of `WWLIB.DLL` and the strings show `CompareStringEx` and `CompareStringOrdinal`; that Find uses either
+is not established. The function that searches was not decompiled.
+
+Experiments: `docs/evidence/experiment_find.ps1` (hidden Word 16.0, throwaway documents).
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Case | ignored unless Match case, also for accented letters; accents are not ignored |
+| Whole words | a word ends at anything but a letter or digit, so ink's, ink-well, ink_1 and (ink) count; ignored when the search has a space |
+| Quotes | a typed straight quote also finds curly ones; a typed curly quote only itself |
+| Space and hyphen | a space finds a no-break space; a hyphen finds a no-break hyphen, not a dash; optional hyphens are skipped |
+| Codes | `^t ^p ^l ^m ^^ ^# ^$ ^w` in the search; `^& ^p ^t ^^` in the replacement |
+| Overlap | left to right without overlap; replaced text is not searched again |
+| Capitals of the replacement | without Match case: found all capitals (a single capital too) gives all capitals; found starting with a capital capitalises the first letter; otherwise as typed |
+| Formatting | the replacement takes the formatting of the first character found |
+| Paragraph mark replaced away | the joined paragraph takes the settings of the mark that is left, the second one |
+| Replace All | one step to undo |
+| Replacing with nothing | the spaces around stay |
+| Straight quotes in the replacement | become curly when "smart quotes as you type" is on |
+| Shortcuts | Ctrl+F navigation pane, Ctrl+H Replace, Ctrl+G and F5 Go To, Shift+F4 repeat, Ctrl+Page Down and Up next and previous |
+
+### What RedInk does
+
+`app/find.blood` follows the table above, except that replacements keep the quotes as typed. The controls are in
+the navigation pane's Results tab (Word uses a separate dialog for Replace): Replace with, Match case, Whole
+words, Previous, Find Next, Replace, Replace All. The Home tab has Find and Replace buttons; Ctrl+H and
+Ctrl+Page Down and Up work. Matches are highlighted in yellow and the current one is the selection. Replace
+acts on the selected match, or finds the next one when none is selected (inferred from Word's dialog, not
+measured). Going past the end continues at the start without asking.
+
+Tested: 119 automated tests. In the real window: searching, the highlights, Find Next, Replace All over 100
+matches and undoing it, and the Replace button on the Home tab. Not tried there: replacing one match, Previous,
+Match case, Whole words and the keyboard shortcuts.
+
+Limits:
+
+- No wildcards, sounds-like, word forms, prefix or suffix, or ignoring punctuation and spaces.
+- No searching by formatting, and no Find in selection.
+- A match that runs from one table cell into another is not found.
+- No Go To.
+
+
+## 24. Headers, footers and page numbers
+
+Sources: `docs/evidence/scan_headers.js` (strings in `WWLIB.DLL`: `headerReference`, `titlePg`,
+`evenAndOddHeaders`, `pgNumType`, `fldSimple`, `instrText`, and the section properties `sprmSDyaHdrTop`,
+`sprmSFTitlePage`, `sprmSPgnStart`), `docs/evidence/experiment_headers.ps1` (hidden Word, throwaway documents)
+and the XML of the files it saved.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Distances | header 36 pt from the top of the paper, footer 36 pt from the bottom, margins 72 pt |
+| Header and Footer styles | based on Normal, single spacing, nothing after, a centre tab at 4680 and a right tab at 9360 twentieths of a point |
+| Tall header | the body starts at the larger of the top margin and the header's bottom: 72 pt with one line, 80.25 with three, 123.75 with six |
+| Tall footer | it grows upwards, and the body ends above it |
+| Parts | one per header or footer (`word/header1.xml`, `footer1.xml`), linked from `w:headerReference` and `w:footerReference` in `w:sectPr`, types `default`, `first`, `even` |
+| Different first page | `<w:titlePg/>` in `w:sectPr` |
+| Different odd and even | `<w:evenAndOddHeaders/>` in `settings.xml` |
+| Numbering | `<w:pgNumType w:fmt="lowerRoman" w:start="5"/>` |
+| Page fields | written two ways: runs with `w:fldChar` and `w:instrText`, or a `w:fldSimple` element; `PAGE` and `NUMPAGES` |
+| Page number gallery | the automation call `PageNumbers.Add` puts the number in a framed paragraph, and with `FirstPage` true it turns "different first page" off |
+
+### What RedInk does
+
+`app/headers.blood` reads and writes the parts, `app/stories.blood` lays them out and edits them.
+
+- Double-click the top or bottom margin, or use Insert, Header or Footer. The body greys, a rule and the word
+  Header or Footer mark the edge, and typing, formatting and Undo work there. Esc, a double-click in the body or
+  Close Header and Footer goes back.
+- Insert, Page Number: at the top or bottom, centred, alone or as "Page X of Y"; Remove; and, while editing, at
+  the caret.
+- Different first page and Different odd and even.
+- The body moves to make room for a tall header or footer, on screen and in the PDF. The PDF has them too.
+- A page field is one character in the text and is written back as a field with `w:fldChar`. A part whose text
+  did not change is left byte for byte.
+
+Checked against Word: it opened a file Word had made and RedInk had edited, and a file RedInk made, and showed
+the text, the live fields, the Header style and the first-page switch. Tested: 126 automated tests. In the real
+window: showing a Word file's header and footer, double-click to edit, Esc, adding "Page X of Y", a new header,
+and Different first page.
+
+Limits:
+
+- One height for all pages: the tallest header and footer decide where the body starts, also on pages that show
+  a shorter one.
+- Only the last section's page numbering and distances are used, and they cannot be changed in the app.
+- A header or footer with content RedInk cannot rewrite (content controls, frames, other fields) is shown but
+  not edited. Its pictures are left as empty room. Tables and pictures cannot be inserted there.
+- Other fields (date, file name) show their last result.
+- Undo does not reach back into a header after it has been left.
+
+## 25. Text colour, highlight and hyperlinks
+
+Method: a string scan of WWLIB.DLL (`docs/evidence/scan_links.js`), a static list of its imports, and a
+controlled experiment that set colours, highlights and links in Word and read the XML of the saved files
+(`docs/evidence/experiment_links.ps1`).
+
+### What static analysis showed
+
+WWLIB holds the element names for highlight, hyperlink, screen tip, anchor, theme colour and bookmarks, and the
+names of the binary properties behind highlighting and colour. Its import table does not show how a link is
+followed.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Highlight | `w:highlight w:val`, one of 16 named colours; a fixed list, not any colour |
+| Font colour | `w:color w:val="FF0000"`; back to automatic removes the element |
+| Theme colour | `w:color` also carries `w:themeColor` (and `w:themeTint` or `w:themeShade`), with the resolved value |
+| Web link | `w:hyperlink r:id` around runs styled `Hyperlink`; the address is an external relationship |
+| Link to a bookmark | `w:hyperlink w:anchor` |
+| Screen tip | `w:tooltip` on the link |
+| Hyperlink style | a character style: colour 0563C1 (theme `hyperlink`), single underline |
+| Typing at a link's edge | before and after stay outside the link, inside extends it |
+| AutoFormat | links `http://`, `https://`, `ftp://`, `file://`, `www.` and e-mail addresses, not a bare `example.com`; surrounding brackets and trailing punctuation stay outside |
+
+Typing through automation does not run AutoFormat As You Type, so what is linked was measured with AutoFormat.
+
+### What RedInk does
+
+`app/links.blood` holds the links. Each linked byte's format names its link, so editing, copying and Undo carry
+links along.
+
+- Font colour and Text highlight colour buttons, each with a palette. The ten font colours offered are Office's
+  standard colours, taken from memory and not measured.
+- Insert, Link or Ctrl+K: a bar with the address and the text, and Remove Link. The body only.
+- An address is linked when Space, Enter or Tab follows it; Undo takes the link off and keeps the text.
+- Ctrl+click opens `http`, `https` and `mailto` links, or goes to a bookmark. Other schemes are refused.
+- The status bar names the link under the pointer.
+- A file's links, screen tips and highlighting are kept when it is saved, and the PDF draws the highlighting.
+
+Differences from Word: Automatic writes `w:color w:val="auto"` instead of removing the element, so that it also
+overrides a coloured style. A paragraph with a link, which RedInk used to refuse to rewrite, can now be edited
+and removed.
+
+Checked: Word opened a file the app had written and showed the three links with their addresses, blue underlined
+link text, both highlights and both colours. In a real window: autolinking, both buttons and palettes, the Link
+bar, Ctrl+click on a bookmark link, and the recovery copy bringing all of it back. 136 automated tests pass.
+
+Limits:
+
+- No theme colours or "More colors" in the palette.
+- No screen tip box, no list of bookmarks in the Link bar, and bookmarks cannot be made.
+- Links in headers and footers are kept but cannot be added.
+- Links written as `HYPERLINK` fields are not recognised as links.
+- The PDF shows the look of a link but cannot be clicked.

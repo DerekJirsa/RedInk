@@ -4,6 +4,7 @@ Package {
     entry: "redink.main"
     test_caps: [.Fs]
     deps: [
+        Dep { name: "motion", source: .Blood },
         Dep { name: "pdf", source: .Blood },
         Dep { name: "image", source: .Blood },
         Dep { name: "xml", source: .Blood },
