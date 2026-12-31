@@ -95,7 +95,7 @@ priv fn recovery_dir() -> Option<str> needs { std.sys.Env } {
 }
 
 /// Runs the window while holding a recovery slot, when one can be had.
-pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom } {
     let .Some(dir) = recovery_dir() else { return run_window("") }
     match take_slot(dir) {
         .Some(slot) => {
@@ -109,7 +109,7 @@ pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.s
     }
 }
 
-priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom } {
     let s = blank()
     if recovery.is_empty() {
         s.status = "No recovery copies this time: save often"
@@ -130,6 +130,8 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
     for k in 0u8..4u8 {
         r.font(VIEW_FACE + k, "${windir}/Fonts/${files[k.to_u64()]}")
     }
+    // No checker means no spelling marks, nothing more.
+    let speller = open_speller("")
     let opened = false
     let clean = true
     defer { if !clean { r.abort_turn() } }
@@ -161,6 +163,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                     pump = r.poll_and_begin_route()
                 }
                 .Draw { slot } => {
+                    if speller is .Some(checker) { refresh_spelling(mut s, checker) }
                     if s.stale {
                         let had = s.fonts.len()
                         load_fonts(mut s)

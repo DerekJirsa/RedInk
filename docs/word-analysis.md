@@ -895,3 +895,47 @@ Limits:
 - No mirrored margins preset or display, and the gutter cannot be set in the app.
 - No columns, breaks or section breaks. The ruler cannot be dragged to set margins.
 - Tables keep their widths when the text gets narrower, as in Word, and can then reach past the margin.
+
+## 27. Spell checking (2027-01-01)
+
+Method: a string scan of WWLIB.DLL and msproof7.dll (`docs/evidence/scan_spell.js`) and a controlled experiment
+that asked Word what it flags (`docs/evidence/experiment_spell.ps1`).
+
+### What static analysis showed
+
+WWLIB holds the element names `proofErr`, `noProof`, `proofState`, `hideSpellingErrors` and `lang`. The scan
+found nothing that shows how Word calls its proofing tools.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Defaults | check while typing; ignore words in capitals, words with numbers, and web and e-mail addresses |
+| Flagged | misspellings, the second of a repeated word, a lone lowercase `i`, `dosn't`, `mixedCASEword`, `helloo,world` |
+| Hyphens | of `e-mial` only `mial` is flagged |
+| Suggestions for `speling` | spelling, spieling, spilling, spewing, spellings, sperling |
+| In the file | a document saved by automation had no `w:proofErr` marks |
+
+### What RedInk does
+
+RedInk does not ship a word list. `app/spell.blood` calls the Windows Spell Checking API (`ISpellChecker`)
+through Blood's `@indirect` calls, in the user's language, or US English when Windows has none for it.
+Windows agreed with Word on the cases above, except that it lets a lone `i` pass, so RedInk adds that rule.
+A paragraph of 75 characters took about 0.2 ms to check, and only paragraphs that changed are checked again.
+
+- A red wave under each flagged word; the word still being typed is not marked.
+- Right-click: up to five suggestions, Ignore All, Add to Dictionary; for a repeated word, Delete Repeated Word.
+- View, Spelling switches the marks off and on.
+
+Ignore All lasts until the window closes. Add to Dictionary writes to the Windows user dictionary, which other
+programs also use. Word keeps its own custom dictionary.
+
+Checked: in a real window the marks matched the list above; a suggestion, Delete Repeated Word and Ignore All
+worked. Add to Dictionary was not tried, to leave the dictionary as it was. 149 automated tests pass, one of
+them against the real Windows checker.
+
+Limits:
+
+- One language for the whole document; `w:lang` and `w:noProof` in a file are not followed.
+- No grammar check, no AutoCorrect, no F7 walk through the errors.
+- The marks are not drawn in a header or footer while the body is being edited.

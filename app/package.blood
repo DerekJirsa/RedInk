@@ -3,6 +3,11 @@ Package {
     version: "0.1.0"
     entry: "redink.main"
     test_caps: [.Fs]
+    // The Windows spell checker.
+    ffi: Ffi {
+        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "@indirect"]
+        windows: Link { libs: ["ole32"] }
+    }
     deps: [
         Dep { name: "motion", source: .Blood },
         Dep { name: "pdf", source: .Blood },

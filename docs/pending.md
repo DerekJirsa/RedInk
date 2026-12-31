@@ -13,7 +13,7 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Headers, footers and page numbers (24)
 - [x] Text colour, highlight and hyperlinks (25)
 - [x] Page layout: margins, paper size, orientation (26)
-- [ ] Spell check
+- [x] Spell check (27)
 - [ ] Footnotes
 - [ ] Comments
 - [ ] Track changes (last, since it affects every kind of edit)
@@ -22,6 +22,7 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+- [ ] Spell check (27): Add to Dictionary, View > Spelling, a long document while typing, in a header
 - [ ] Page layout (26): Undo, the header and footer boxes, saving with Save As, a landscape PDF
 - [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web
   address in the browser, Remove Link, the Insert tab's Link button
@@ -66,6 +67,11 @@ These have automated tests or were built, but were not confirmed in a real windo
 - [ ] Page settings per section, section breaks and columns
 - [ ] Mirrored margins and setting the gutter; margins in centimetres
 - [ ] Dragging margins on the rulers
+
+### Spell check (27)
+
+- [ ] The document's own language (`w:lang`) and `w:noProof`
+- [ ] F7 to walk through the errors; AutoCorrect; grammar
 
 ### Window and view (21, 22)
 

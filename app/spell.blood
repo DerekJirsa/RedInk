@@ -1,0 +1,172 @@
+namespace redink
+
+// Spelling, checked by the Windows Spell Checking API (ISpellChecker, a COM interface).
+// Only the window loop calls Windows; the rest works on what it found.
+
+/// A word the checker does not accept: the bytes of its paragraph, and whether it is a
+/// word written twice.
+@derive(Copy)
+pub struct Miss { pub start: u64, pub end: u64, pub doubled: bool = false }
+
+/// What was found in one paragraph, and the text it was found in.
+pub struct Checked { pub text: str, pub misses: Vec<Miss> }
+
+/// The Windows checker, open for one language. It lives as long as the window.
+@derive(Copy)
+pub struct Speller { pub checker: u64 }
+
+@repr(C) @derive(Copy)
+struct ComId { a: u32, b: u16, c: u16, d0: u8, d1: u8, d2: u8, d3: u8, d4: u8, d5: u8, d6: u8, d7: u8 }
+
+pub extern service WinCom {
+    fn init(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    fn create(clsid: ComId, outer: u64, context: u32, iid: ComId, mut out: u64) -> i32 = "CoCreateInstance"
+    fn free(p: u64) = "CoTaskMemFree"
+    fn locale(mut name: [u16]) -> i32 = "GetUserDefaultLocaleName"
+    @indirect fn make_checker(fp: u64, this: u64, @ptr language: Option<[u16]>, mut out: u64) -> i32
+    @indirect fn with_text(fp: u64, this: u64, @ptr text: Option<[u16]>, mut out: u64) -> i32
+    @indirect fn tell(fp: u64, this: u64, @ptr word: Option<[u16]>) -> i32
+    @indirect fn take(fp: u64, this: u64, mut out: u64) -> i32
+    @indirect fn number(fp: u64, this: u64, mut out: u32) -> i32
+    @indirect fn next_string(fp: u64, this: u64, count: u32, mut out: u64, mut fetched: u32) -> i32
+    @indirect fn release(fp: u64, this: u64) -> u32
+}
+
+/// The function in slot `n` of a COM object's table.
+priv fn method(object: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr<u64>.from_raw(object).read()
+    std.ffi.Ptr<u64>.from_raw(table + n * 8).read()
+}
+
+priv fn drop_object(object: u64) needs { std.Unsafe, WinCom } {
+    let _ = WinCom.release(method(object, 2), object)
+}
+
+/// `text` in UTF-16 with a closing zero, and for each unit the byte it starts at. What
+/// is not text, such as a picture or a page field, becomes a space.
+pub fn wide_text(text: str) -> (Vec<u16>, Vec<u64>) {
+    let units: Vec<u16> = []
+    let at: Vec<u64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let first = text.byte(i).to_u32()
+        let size: u64 = if first < 128 { 1 } else if first < 224 { 2 } else if first < 240 { 3 } else { 4 }
+        let code = if size == 1 { first } else if size == 2 { first & 31 } else if size == 3 { first & 15 } else { first & 7 }
+        for k in 1..size { code = code * 64 + (text.byte(i + k).to_u32() & 63) }
+        if code < 32 || (code >= 0xE000 && code < 0xF900) || code == 0xFFFC { code = 32 }
+        if code > 0xFFFF {
+            let rest = code - 0x10000
+            units.push((0xD800 + rest / 1024).to_u16())
+            at.push(i)
+            units.push((0xDC00 + rest % 1024).to_u16())
+        } else {
+            units.push(code.to_u16())
+        }
+        at.push(i)
+        i += size
+    }
+    units.push(0u16)
+    at.push(text.len())
+    (move units, move at)
+}
+
+/// The words Word flags that the Windows checker lets pass: "i" on its own.
+pub fn lone_i(text: str) -> Vec<Miss> {
+    let out: Vec<Miss> = []
+    for i in 0..text.len() {
+        if text.byte(i) != 'i' { continue }
+        if (i == 0 || text.byte(i - 1) == ' ') && i + 1 < text.len() && text.byte(i + 1) == ' ' {
+            out.push(Miss { start: i, end: i + 1 })
+        }
+    }
+    out
+}
+
+/// A checker for the user's language, or for US English when Windows has none for it.
+/// `language` names one instead.
+pub fn open_speller(language: str) -> Option<Speller> needs { std.Unsafe, WinCom } {
+    let _ = WinCom.init(0, 2u32)
+    let factory_class = ComId { a: 0x7AB36653u32, b: 0x1796u16, c: 0x484Bu16, d0: 0xBDu8, d1: 0xFAu8, d2: 0xE7u8, d3: 0x4Fu8, d4: 0x1Du8, d5: 0xB7u8, d6: 0xC1u8, d7: 0xDCu8 }
+    let factory_face = ComId { a: 0x8E018A9Du32, b: 0x2415u16, c: 0x4677u16, d0: 0xBFu8, d1: 0x08u8, d2: 0x79u8, d3: 0x4Eu8, d4: 0xA6u8, d5: 0x1Fu8, d6: 0x94u8, d7: 0xBBu8 }
+    let factory: u64 = 0
+    if WinCom.create(factory_class, 0, 1u32, factory_face, mut factory) != 0 { return .None }
+    let wanted: Vec<u16> = []
+    if language.is_empty() {
+        let name: Vec<u16> = []
+        for _ in 0..86 { name.push(0u16) }
+        let _ = WinCom.locale(mut name)
+        wanted = move name
+    } else {
+        let (units, _) = wide_text(language)
+        wanted = move units
+    }
+    let checker: u64 = 0
+    if WinCom.make_checker(method(factory, 5), factory, .Some(wanted.view_of()), mut checker) != 0 || checker == 0 {
+        let (english, _) = wide_text("en-US")
+        checker = 0
+        if WinCom.make_checker(method(factory, 5), factory, .Some(english.view_of()), mut checker) != 0 { checker = 0 }
+    }
+    drop_object(factory)
+    if checker == 0 { return .None }
+    .Some(Speller { checker: checker })
+}
+
+/// The misspelled words of one paragraph.
+pub fn Speller.misses(s: Speller, text: str) -> Vec<Miss> needs { std.Unsafe, WinCom } {
+    let out = lone_i(text)
+    if text.trim().is_empty() { return out }
+    let (units, at) = wide_text(text)
+    let errors: u64 = 0
+    if WinCom.with_text(method(s.checker, 4), s.checker, .Some(units.view_of()), mut errors) != 0 { return out }
+    loop {
+        let error: u64 = 0
+        if WinCom.take(method(errors, 3), errors, mut error) != 0 { break }
+        let start: u32 = 0
+        let length: u32 = 0
+        let action: u32 = 0
+        let _ = WinCom.number(method(error, 3), error, mut start)
+        let _ = WinCom.number(method(error, 4), error, mut length)
+        let _ = WinCom.number(method(error, 5), error, mut action)
+        drop_object(error)
+        let from = start.to_u64()
+        let to = from + length.to_u64()
+        if length != 0u32 && to < at.len() { out.push(Miss { start: at[from], end: at[to], doubled: action == 3u32 }) }
+    }
+    drop_object(errors)
+    out
+}
+
+/// Up to `most` words the checker offers in place of `word`.
+pub fn Speller.suggestions(s: Speller, word: str, most: u64) -> Vec<str> needs { std.Unsafe, WinCom } {
+    let out: Vec<str> = []
+    if word == "i" {
+        out.push("I")
+        return out
+    }
+    let (units, _) = wide_text(word)
+    let list: u64 = 0
+    if WinCom.with_text(method(s.checker, 5), s.checker, .Some(units.view_of()), mut list) != 0 { return out }
+    while out.len() < most {
+        let item: u64 = 0
+        let got: u32 = 0
+        if WinCom.next_string(method(list, 3), list, 1u32, mut item, mut got) != 0 { break }
+        let from = std.ffi.Ptr<u16>.from_raw(item)
+        let found = ""
+        let i: u64 = 0
+        while from.read_at(i) != 0u16 {
+            if std.text.Char.check(from.read_at(i).to_u32()) is .Some(c) { found.push_char(c) }
+            i += 1
+        }
+        WinCom.free(item)
+        out.push(move found)
+    }
+    drop_object(list)
+    out
+}
+
+/// Accepts `word` from now on: until the window closes, or with `forever` by putting it
+/// in the user's Windows dictionary.
+pub fn Speller.learn(s: Speller, word: str, forever: bool) needs { std.Unsafe, WinCom } {
+    let (units, _) = wide_text(word)
+    let _ = WinCom.tell(method(s.checker, if forever { 6 } else { 7 }), s.checker, .Some(units.view_of()))
+}

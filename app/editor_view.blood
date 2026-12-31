@@ -168,6 +168,14 @@ pub enum Msg {
     MarginText { which: u64, text: str },
     MarginsOk { page: ui.Id },
     MarginsCancel { page: ui.Id },
+    /// Right-click on a misspelled word: where on the window, and the word's bytes.
+    SpellMenu { x: f32, y: f32, from: Pos, to: Pos, doubled: bool },
+    /// Put a suggestion in place of the word.
+    Correct { word: str, page: ui.Id },
+    DeleteRepeat { page: ui.Id },
+    /// Ignore the word, or with `forever` add it to the dictionary.
+    Learn { forever: bool, page: ui.Id },
+    ShowSpelling { page: ui.Id },
     /// The pointer went onto a link, or with "" off one.
     Over { url: str },
     /// Time to update the recovery copy.
@@ -617,6 +625,15 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
     let top = f.top
     match e.kind {
         .Down { button, clicks } => {
+            if button is .Right {
+                let at = hit(s, f, e.x, e.y)
+                let misses = s.misses_in(at.para)
+                for i in 0..misses.len() {
+                    if at.off < misses[i].start || at.off > misses[i].end { continue }
+                    return .Send(Msg.SpellMenu { x: e.rect.x + e.x, y: e.rect.y + e.y, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, doubled: misses[i].doubled })
+                }
+                return .Pass
+            }
             if !(button is .Left) { return .Pass }
             // Which page the pointer is on, and whether in its top or bottom margin.
             let page = s.view.page
@@ -721,6 +738,39 @@ priv fn draw_marked(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, l
             n += 1
         }
         from = to
+    }
+}
+
+/// The red waves under a line's misspelled words.
+priv fn draw_waves(s: State, mut v: ui.View<Msg>, line: Line, z: f32) {
+    let misses = s.misses_in(line.para)
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    for n in 0..misses.len() {
+        let lo = if misses[n].start > line.start { misses[n].start } else { line.start }
+        let hi = if misses[n].end < line.end { misses[n].end } else { line.end }
+        if lo >= hi { continue }
+        let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+        let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths))
+        let wide = (x1 - x0) * z
+        v.row_ix(n, ui.Box { h: tall }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+            v.col("under", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: tall }) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: line.h * z - 4.0 } })
+                v.canvas("wave", ui.Size { w: wide, h: 4.0 }) { mut c, _t =>
+                    let red = ui.Color.srgb(232u8, 17u8, 35u8, 1.0)
+                    let x: f32 = 0.0
+                    let up = true
+                    while x < wide {
+                        let next = if x + 2.0 < wide { x + 2.0 } else { wide }
+                        let from: f32 = if up { 3.0 } else { 1.0 }
+                        let to: f32 = if up { 1.0 } else { 3.0 }
+                        c.line(ui.canvas.Pt.new(x, from), ui.canvas.Pt.new(next, to), ui.canvas.StrokeStyle { width: 1.0, ink: red })
+                        x = next
+                        up = !up
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -849,6 +899,7 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: s
             }
         }
         let pen = draw_words(mut v, s.ed.paragraphs, s.view, s.textures, line, z, s.dark_page, false, page_label, pages_label)
+        v.stack("spelling", ui.Box { h: tall }) { mut v => draw_waves(s, mut v, line, z) }
         if line.breaks {
             let grey = v.style(ui.Style { color: .Some(ui.Color.srgb(120u8, 120u8, 120u8, 1.0)), font: text_font(Ink {}, z) })
             v.row("break", ui.Box { h: tall }) { mut v =>

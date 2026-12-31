@@ -29,6 +29,7 @@ pub const MENU_MARKER: u8 = 6
 pub const MENU_MARGINS: u8 = 7
 pub const MENU_ORIENT: u8 = 8
 pub const MENU_PAPER: u8 = 9
+pub const MENU_SPELL: u8 = 10
 
 /// The fonts the list offers.
 priv const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
@@ -433,6 +434,56 @@ priv fn setup_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id) {
     v.on_click(Msg.Menu { which: s.menu, page: page })
 }
 
+/// What a right-click on a misspelled word offers, at the pointer.
+priv fn spell_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 220.0
+    let names: Vec<str> = []
+    let msgs: u64 = if s.spell_doubled { 1 } else if s.offers.is_empty() { 3 } else { s.offers.len() + 2 }
+    for i in 0..msgs {
+        if s.spell_doubled {
+            names.push("Delete Repeated Word")
+        } else if s.offers.is_empty() && i == 0 {
+            names.push("(no spelling suggestions)")
+        } else if i + 2 == msgs {
+            names.push("Ignore All")
+        } else if i + 1 == msgs {
+            names.push("Add to Dictionary")
+        } else {
+            names.push(s.offers[i].clone())
+        }
+    }
+    let tall = msgs.to_u32().to_f32() * 22.0 + 8.0
+    // Kept inside the window.
+    let left = if s.spell_x + w < v.vp().w { s.spell_x } else { v.vp().w - w }
+    let top = if s.spell_y + tall < v.vp().h { s.spell_y } else { s.spell_y - tall }
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.rect("above", sized_box(1.0, top))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..msgs {
+                    let look = pressable(mut v, false)
+                    v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w - 8.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                        label(mut v, "text", names[i].clone(), w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
+                    }
+                    if s.spell_doubled {
+                        v.on_click(Msg.DeleteRepeat { page: page })
+                    } else if i + 2 == msgs {
+                        v.on_click(Msg.Learn { forever: false, page: page })
+                    } else if i + 1 == msgs {
+                        v.on_click(Msg.Learn { forever: true, page: page })
+                    } else if !s.offers.is_empty() {
+                        v.on_click(Msg.Correct { word: s.offers[i].clone(), page: page })
+                    }
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
 /// Word's Page Setup margins as a bar above the pages.
 priv fn margins_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
@@ -662,6 +713,7 @@ priv fn view_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
         v.col("rows", ui.Box { gap: 6.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             worded(mut v, mut hint, "ruler", "Show or hide the rulers", "Ruler", 140.0, s.ruler, ui.Font.sized(13.0, VIEW_FACE), Msg.ShowRuler { page: page })
             worded(mut v, mut hint, "nav", "Show or hide the navigation pane (Ctrl+F searches)", "Navigation Pane", 140.0, s.nav != 0u8, ui.Font.sized(13.0, VIEW_FACE), Msg.Nav { tab: if s.nav == 0u8 { NAV_HEADINGS } else { 0u8 }, page: page })
+            worded(mut v, mut hint, "spelling", "Mark misspelled words", "Spelling", 140.0, !s.no_spelling, ui.Font.sized(13.0, VIEW_FACE), Msg.ShowSpelling { page: page })
         }
     }
     divider(mut v, "d1")
@@ -971,6 +1023,7 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
         if s.menu == MENU_NUMBERS { numbers_menu(s, mut v, page) }
         if s.menu == MENU_COLOR || s.menu == MENU_MARKER { palette(s, mut v, page) }
         if s.menu == MENU_MARGINS || s.menu == MENU_ORIENT || s.menu == MENU_PAPER { setup_menu(s, mut v, page, margin) }
+        if s.menu == MENU_SPELL { spell_menu(s, mut v, page) }
     }
 }
 

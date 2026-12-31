@@ -18,6 +18,20 @@ pub struct State {
     /// The page setup on disk, and in the recovery copy.
     pub saved_page: PageSetup = PageSetup {},
     pub kept_page: PageSetup = PageSetup {},
+    /// The misspelled words of each paragraph, as last checked.
+    pub spelled: Vec<Checked> = [],
+    pub no_spelling: bool = false,
+    /// The word the spelling menu is about, where the menu opens, and what it offers.
+    pub spell_word: str = "",
+    pub spell_x: f32 = 0.0,
+    pub spell_y: f32 = 0.0,
+    pub spell_doubled: bool = false,
+    pub offers: Vec<str> = [],
+    /// What the window loop is to ask the checker for: suggestions for a word, or to
+    /// accept one, for good when `learn_forever`.
+    pub ask_word: str = "",
+    pub learn_word: str = "",
+    pub learn_forever: bool = false,
     /// The Custom Margins bar: top, bottom, left, right, header and footer, in inches.
     pub setting: bool = false,
     pub margin_text: Vec<str> = [],
@@ -555,6 +569,69 @@ pub fn replace_everywhere(mut s: State) {
     s.status = if count == 0 { "No match for ${s.query}" } else if count == 1 { "Made 1 replacement" } else { "Made ${count} replacements" }
 }
 
+/// Removes the selected second writing of a word, with the space before it.
+pub fn delete_repeat(mut s: State) {
+    if !s.ed.has_selection() { return }
+    let (from, to) = s.ed.ordered()
+    if from.off > 0 && s.ed.paragraphs[from.para].byte(from.off - 1) == ' ' {
+        apply(mut s, s.top, Act.Press { at: Pos { para: from.para, off: from.off - 1 }, extend: false })
+        apply(mut s, s.top, Act.Press { at: to, extend: true })
+        apply(mut s, s.top, Act.Release)
+    }
+    apply(mut s, s.top, Act.Erase { forward: false, word: false })
+}
+
+/// The misspelled words to mark in paragraph `p`. As in Word, the word still being
+/// typed is not one of them.
+pub fn State.misses_in(s: State, p: u64) -> Vec<Miss> {
+    let out: Vec<Miss> = []
+    if s.no_spelling || p >= s.spelled.len() || s.spelled[p].text != s.ed.paragraphs[p] { return out }
+    for i in 0..s.spelled[p].misses.len() {
+        let miss = s.spelled[p].misses[i]
+        if !s.ed.has_selection() && s.ed.caret.para == p && s.ed.caret.off == miss.end { continue }
+        out.push(miss)
+    }
+    out
+}
+
+/// Does what the menu asked of the checker, then checks the paragraphs that changed.
+pub fn refresh_spelling(mut s: State, speller: Speller) needs { std.Unsafe, WinCom } {
+    if !s.learn_word.is_empty() {
+        speller.learn(s.learn_word, s.learn_forever)
+        s.learn_word = ""
+        s.spelled = []
+    }
+    if !s.ask_word.is_empty() {
+        s.offers = speller.suggestions(s.ask_word, 5)
+        s.ask_word = ""
+    }
+    if s.no_spelling { return }
+    let count = s.ed.paragraphs.len()
+    let same = count == s.spelled.len()
+    for i in 0..count {
+        if !same { break }
+        same = s.spelled[i].text == s.ed.paragraphs[i]
+    }
+    if same { return }
+    let next: Vec<Checked> = []
+    for i in 0..count {
+        let text = s.ed.paragraphs[i].clone()
+        // A paragraph added or removed above moves the others by one.
+        let found: Option<u64> = .None
+        for k in [i, i + 1, if i > 0 { i - 1 } else { i }] {
+            if found is .None && k < s.spelled.len() && s.spelled[k].text == text { found = .Some(k) }
+        }
+        let misses: Vec<Miss> = []
+        if found is .Some(k) {
+            for j in 0..s.spelled[k].misses.len() { misses.push(s.spelled[k].misses[j]) }
+        } else {
+            misses = speller.misses(text)
+        }
+        next.push(Checked { text: move text, misses: move misses })
+    }
+    s.spelled = move next
+}
+
 /// Puts the body on `page`, unless nothing would be left for text.
 pub fn change_page(mut s: State, page: PageSetup) {
     if !page.fits() {
@@ -682,6 +759,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
         .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
         .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
+        .SpellMenu { .. } | .Learn { .. } | .ShowSpelling { .. } => false,
         .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
         _ => true,
     }
@@ -793,6 +871,38 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         }
         .Follow { url } => follow_link(mut s, url),
         .Over { url } => s.over = url.clone(),
+        .SpellMenu { x, y, from, to, doubled } => {
+            apply(mut s, s.top, Act.Press { at: from, extend: false })
+            apply(mut s, s.top, Act.Press { at: to, extend: true })
+            apply(mut s, s.top, Act.Release)
+            s.spell_word = s.ed.selected_text()
+            s.spell_x = x
+            s.spell_y = y
+            s.spell_doubled = doubled
+            s.offers = []
+            s.ask_word = if doubled { "" } else { s.spell_word.clone() }
+            s.menu = MENU_SPELL
+        }
+        .Correct { word, page } => {
+            s.menu = 0u8
+            apply(mut s, s.top, Act.Type { text: word.clone() })
+            cmds.focus(page)
+        }
+        .DeleteRepeat { page } => {
+            s.menu = 0u8
+            delete_repeat(mut s)
+            cmds.focus(page)
+        }
+        .Learn { forever, page } => {
+            s.menu = 0u8
+            s.learn_word = s.spell_word.clone()
+            s.learn_forever = forever
+            cmds.focus(page)
+        }
+        .ShowSpelling { page } => {
+            s.no_spelling = !s.no_spelling
+            cmds.focus(page)
+        }
         .MarginsOpen { field } => {
             s.menu = 0u8
             open_margins_bar(mut s)
@@ -902,7 +1012,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, std.Unsafe, WinCom } {
         run_app()
     }
 }
