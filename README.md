@@ -1,2 +1,2 @@
 # RedInk
-Word processing program made with Blood.
+Word processing program written in Blood.
