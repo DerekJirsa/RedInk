@@ -1,0 +1,150 @@
+namespace redink
+
+// What Blood's window library does not offer: the system's caret blink time, whether the
+// window is the active one, and resizing that redraws while the edge is dragged.
+//
+// Dragging a window's edge runs a loop inside Windows, and Blood cannot lay this window
+// out again from in there (it does so only for a screen that never asks how big it is):
+// the old picture is stretched until the button is let go. So the press on an edge is kept
+// from Windows, and the window loop moves the edge itself, redrawing at each step.
+
+@repr(C) @derive(Copy)
+pub struct ScreenPoint { pub x: i32 = 0, pub y: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct ScreenRect { pub left: i32 = 0, pub top: i32 = 0, pub right: i32 = 0, pub bottom: i32 = 0 }
+
+/// Names the shape of a window procedure, for its address.
+@repr(C, nopad) @derive(Copy)
+pub struct WindowProcAbi { priv tag: u8 }
+
+pub extern service WinWindow {
+    /// The window of this program that has the keyboard, 0 for none.
+    fn active() -> u64 = "GetActiveWindow"
+    fn blink_time() -> u32 = "GetCaretBlinkTime"
+    fn get_long(window: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn set_proc(window: u64, index: i32, proc: std.ffi.CFn<WindowProcAbi>) -> u64 = "SetWindowLongPtrW"
+    fn call_proc(proc: u64, window: u64, message: u32, wide: u64, long: u64) -> i64 = "CallWindowProcW"
+    fn set_prop(window: u64, name: u64, value: u64) -> i32 = "SetPropW"
+    fn get_prop(window: u64, name: u64) -> u64 = "GetPropW"
+    fn remove_prop(window: u64, name: u64) -> u64 = "RemovePropW"
+    fn post(window: u64, message: u32, wide: u64, long: u64) -> i32 = "PostMessageW"
+    fn cursor(mut at: ScreenPoint) -> i32 = "GetCursorPos"
+    fn frame(window: u64, mut out: ScreenRect) -> i32 = "GetWindowRect"
+    fn place(window: u64, after: u64, x: i32, y: i32, wide: i32, tall: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn key(which: i32) -> i16 = "GetAsyncKeyState"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn dpi(window: u64) -> u32 = "GetDpiForWindow"
+    /// Keeps the pointer's messages, and so its shape, while it is outside the window.
+    fn capture(window: u64) -> u64 = "SetCapture"
+    fn let_go() -> i32 = "ReleaseCapture"
+    @c_symbol("redink_window_proc")
+    fn proc_address() -> std.ffi.CFn<WindowProcAbi>
+}
+
+// Names for what is kept on the window: numbers in the range Windows takes for names.
+priv const PROP_PROC: u64 = 0x7A01
+priv const PROP_EDGE: u64 = 0x7A02
+priv const PROP_AT: u64 = 0x7A03
+
+priv const GWLP_WNDPROC: i32 = -4
+priv const WM_NCLBUTTONDOWN: u32 = 0x00A1
+/// A change of setting that Blood's window answers by waking its loop.
+priv const WM_SETTINGCHANGE: u32 = 0x001A
+priv const SPI_ANIMATION: u64 = 0x1043
+/// `HTLEFT` to `HTBOTTOMRIGHT`: the edges and corners.
+priv const HT_LEFT: u64 = 10
+priv const HT_RIGHT: u64 = 11
+priv const HT_TOP: u64 = 12
+priv const HT_TOPLEFT: u64 = 13
+priv const HT_TOPRIGHT: u64 = 14
+priv const HT_BOTTOM: u64 = 15
+priv const HT_BOTTOMLEFT: u64 = 16
+priv const HT_BOTTOMRIGHT: u64 = 17
+
+/// The smallest the window is dragged to, at 100% scaling.
+priv const LEAST_WIDE: i32 = 640
+priv const LEAST_TALL: i32 = 480
+
+/// An edge being dragged: which, where the pointer took hold, and the window then.
+@derive(Copy)
+pub struct EdgeDrag {
+    pub edge: u64 = 0,
+    pub at: ScreenPoint = ScreenPoint {},
+    pub frame: ScreenRect = ScreenRect {},
+}
+
+@c_fn("redink_window_proc")
+pub fn redink_window_proc(window: u64, message: u32, wide: u64, long: u64) -> i64 needs { WinWindow } {
+    if message == WM_NCLBUTTONDOWN && wide >= HT_LEFT && wide <= HT_BOTTOMRIGHT {
+        let _ = WinWindow.set_prop(window, PROP_AT, long)
+        let _ = WinWindow.set_prop(window, PROP_EDGE, wide)
+        let _ = WinWindow.capture(window)
+        let _ = WinWindow.post(window, WM_SETTINGCHANGE, SPI_ANIMATION, 0)
+        return 0
+    }
+    WinWindow.call_proc(WinWindow.get_prop(window, PROP_PROC), window, message, wide, long)
+}
+
+/// Puts `redink_window_proc` before the window's own procedure. False when there is no
+/// window to put it on yet; else the window.
+pub fn take_over_resizing() -> u64 needs { WinWindow } {
+    let window = WinWindow.active()
+    if window == 0 { return 0 }
+    let old = WinWindow.get_long(window, GWLP_WNDPROC)
+    // Without the old procedure kept, nothing would answer the window.
+    if old == 0 || WinWindow.set_prop(window, PROP_PROC, old) == 0 { return 0 }
+    let _ = WinWindow.set_proc(window, GWLP_WNDPROC, WinWindow.proc_address())
+    window
+}
+
+/// A coordinate from a message: a signed 16-bit number.
+priv fn signed_half(bits: u64) -> i32 {
+    let n = (bits % 65536).to_u32()
+    if n >= 32768u32 { (n.to_i64() - 65536).to_i32() } else { n.to_i32() }
+}
+
+/// The drag that a press on an edge has started, if one has since the last call.
+pub fn new_sizing(window: u64) -> Option<EdgeDrag> needs { WinWindow } {
+    if window == 0 { return .None }
+    let edge = WinWindow.remove_prop(window, PROP_EDGE)
+    if edge == 0 { return .None }
+    let long = WinWindow.remove_prop(window, PROP_AT)
+    let frame = ScreenRect {}
+    if WinWindow.frame(window, mut frame) == 0 { return .None }
+    .Some(EdgeDrag { edge: edge, at: ScreenPoint { x: signed_half(long), y: signed_half(long / 65536) }, frame: frame })
+}
+
+/// `frame` with the edge `drag` holds moved as far as the pointer has, no smaller than
+/// `wide` by `tall`.
+pub fn dragged_frame(drag: EdgeDrag, to: ScreenPoint, wide: i32, tall: i32) -> ScreenRect {
+    let e = drag.edge
+    let dx = to.x - drag.at.x
+    let dy = to.y - drag.at.y
+    let r = drag.frame
+    if e == HT_LEFT || e == HT_TOPLEFT || e == HT_BOTTOMLEFT { r.left = if r.left + dx < r.right - wide { r.left + dx } else { r.right - wide } }
+    if e == HT_RIGHT || e == HT_TOPRIGHT || e == HT_BOTTOMRIGHT { r.right = if r.right + dx > r.left + wide { r.right + dx } else { r.left + wide } }
+    if e == HT_TOP || e == HT_TOPLEFT || e == HT_TOPRIGHT { r.top = if r.top + dy < r.bottom - tall { r.top + dy } else { r.bottom - tall } }
+    if e == HT_BOTTOM || e == HT_BOTTOMLEFT || e == HT_BOTTOMRIGHT { r.bottom = if r.bottom + dy > r.top + tall { r.bottom + dy } else { r.top + tall } }
+    r
+}
+
+/// Moves the dragged edge to the pointer. False once the button has been let go.
+pub fn follow_sizing(window: u64, drag: EdgeDrag) -> bool needs { WinWindow } {
+    if window == 0 { return false }
+    // The left button, which is the right one when they are swapped.
+    let button: i32 = if WinWindow.metric(23) != 0 { 2 } else { 1 }
+    if WinWindow.key(button) >= 0i16 {
+        let _ = WinWindow.let_go()
+        return false
+    }
+    let to = ScreenPoint {}
+    if WinWindow.cursor(mut to) == 0 { return false }
+    let scale = WinWindow.dpi(window).to_i32()
+    let r = dragged_frame(drag, to, LEAST_WIDE * scale / 96, LEAST_TALL * scale / 96)
+    let now = ScreenRect {}
+    if WinWindow.frame(window, mut now) != 0 && now.left == r.left && now.top == r.top && now.right == r.right && now.bottom == r.bottom { return true }
+    // Neither the window's place among others nor which is active changes.
+    let _ = WinWindow.place(window, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, 0x14u32)
+    true
+}

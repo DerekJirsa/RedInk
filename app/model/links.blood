@@ -131,7 +131,7 @@ priv fn Editor.link_range(mut e: Editor, p: u64, lo: u64, hi: u64, n: u64) {
     e.styles[p] = move row
 }
 
-priv fn Editor.with_link_look(mut e: Editor) {
+pub fn Editor.with_link_look(mut e: Editor) {
     if e.sheet.find(LINK_STYLE_ID) is .Some(_) { return }
     let ours = builtin_sheet()
     if ours.find(LINK_STYLE_ID) is .Some(at) { e.sheet.list.push(ours.list[at].clone()) }

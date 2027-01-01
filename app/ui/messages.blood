@@ -56,6 +56,8 @@ pub enum Act {
     Paste { text: str },
     /// Paste what was copied in this window, formatting and all.
     PasteCopied,
+    /// HTML from another program, and its plain text for when the HTML holds nothing.
+    PasteHtml { html: str, text: str, how: u8 },
     /// Switch bold, italic or underline.
     Toggle { bit: u8 },
     /// Switch strikethrough, superscript or subscript.
@@ -115,7 +117,7 @@ pub enum Act {
 }
 
 @derive(Copy)
-pub enum ClipKind { Cut, Copy, Paste }
+pub enum ClipKind { Cut, Copy, Paste, PasteMerge, PasteText }
 
 /// What to do about unsaved changes.
 @derive(Copy)
@@ -207,8 +209,9 @@ pub enum Msg {
     /// The Tabs bar: what is typed into it, and its buttons; see `TABS_OPEN`.
     TabText { text: str },
     Tabs { what: u8, page: ui.Id },
-    /// Right-click on a misspelled word: where on the window, and the word's bytes.
-    SpellMenu { x: f32, y: f32, from: Pos, to: Pos, doubled: bool },
+    /// Right-click or Shift+F10 on the page: where on the window, the place in the text,
+    /// and the bytes of the misspelled word there, when `wrong`.
+    ContextMenu { x: f32, y: f32, at: Pos, from: Pos, to: Pos, wrong: bool, doubled: bool },
     /// Put a suggestion in place of the word.
     Correct { word: str, page: ui.Id },
     DeleteRepeat { page: ui.Id },
@@ -217,6 +220,10 @@ pub enum Msg {
     ShowSpelling { page: ui.Id },
     /// The pointer went onto a link, or with "" off one.
     Over { url: str },
+    /// Time to show or hide the caret.
+    Blink,
+    /// Time to move a dragged window edge.
+    EdgeStep,
     /// Time to update the recovery copy.
     Tick,
     /// Time to check more of a long document's spelling.

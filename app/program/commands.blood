@@ -89,6 +89,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Cut => s.ed.delete_selection(),
         .Paste { text } => s.ed.paste(text),
         .PasteCopied => s.ed.paste_copied(s.copied),
+        .PasteHtml { html, text, how } => if !s.ed.paste_html(html, how) { s.ed.paste(text) },
         .Toggle { bit } => s.ed.toggle(bit),
         .Emphasize { what } => s.ed.emphasize(what),
         .Border { what } => {

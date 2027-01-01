@@ -286,7 +286,7 @@ fn clip_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ClipKind> {
             if !word { return .None }
             if ch == 'c' || ch == 'C' { return .Some(ClipKind.Copy) }
             if ch == 'x' || ch == 'X' { return .Some(ClipKind.Cut) }
-            if ch == 'v' || ch == 'V' { return .Some(ClipKind.Paste) }
+            if ch == 'v' || ch == 'V' { return .Some(if mods.shift { ClipKind.PasteText } else { ClipKind.Paste }) }
             .None
         }
         .Insert => {
@@ -369,18 +369,30 @@ priv fn border_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
     .None
 }
 
+/// The right-click menu for the place `at`, opened at a point of the window.
+priv fn context_at(s: State, at: Pos, x: f32, y: f32) -> Msg {
+    let misses = s.misses_in(at.para)
+    for i in 0..misses.len() {
+        if at.off < misses[i].start || at.off > misses[i].end { continue }
+        return Msg.ContextMenu { x: x, y: y, at: at, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, wrong: true, doubled: misses[i].doubled }
+    }
+    Msg.ContextMenu { x: x, y: y, at: at, from: at, to: at, wrong: false, doubled: false }
+}
+
 fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
     let top = f.top
     match e.kind {
         .Down { button, clicks } => {
             if button is .Right {
-                let at = hit(s, f, e.x, e.y)
-                let misses = s.misses_in(at.para)
-                for i in 0..misses.len() {
-                    if at.off < misses[i].start || at.off > misses[i].end { continue }
-                    return .Send(Msg.SpellMenu { x: e.rect.x + e.x, y: e.rect.y + e.y, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, doubled: misses[i].doubled })
+                // While a header or footer is edited, the greyed body has no menu.
+                if s.part != 0 {
+                    let page = s.view.page
+                    let down = (e.y + f.scroll) / f.zoom
+                    let leaf = leaf_at(s.view.leaves, page, page_at(s.view.leaves, page, down))
+                    let inside = down - leaf.top
+                    if inside >= leaf.geo.top && inside <= leaf.geo.top + leaf.geo.text_h { return .Take }
                 }
-                return .Pass
+                return .Send(context_at(s, hit(s, f, e.x, e.y), e.rect.x + e.x, e.rect.y + e.y))
             }
             if !(button is .Left) { return .Pass }
             let card = drawn_under(s, f, e.x, e.y, DRAWN_CARD)
@@ -463,6 +475,13 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: Act.Type { text: text.clone() } })
         }
         .Key { key, repeat } => {
+            // Shift+F10 opens the right-click menu at the caret.
+            if key is .F { n } && n == 10u8 && e.mods.shift {
+                let line = s.view.lines[f.caret_line]
+                let x = f.lead + (s.view.page.left + f.caret_x) * f.zoom
+                let y = (line_y(line, s.view.page) + line.h) * f.zoom - f.scroll
+                return .Send(context_at(s, s.ed.caret, e.rect.x + x, e.rect.y + y))
+            }
             if clip_key(key, e.mods) is .Some(what) {
                 return .Send(Msg.Clip { what: what, top: top, page: .None })
             }

@@ -108,3 +108,12 @@ test "saving a Word file keeps every other part byte for byte" {
         }
     }
 }
+
+test "a body with no paragraph takes all that is put in it, the empty last line too" {
+    let data = std.bytes.of_str("<w:document xmlns:w=\"x\"><w:body><w:sectPr><w:pgSz w:w=\"12240\"/></w:sectPr></w:body></w:document>")
+    let e = Editor.open_rich(parse_body(data.view_of())?.rich())
+    assert e.paste_html("<table><tr><td>a</td></tr></table>", KEEP_SOURCE)
+    let saved = rewrite_body(data.view_of(), e.rich())?
+    let back = parse_body(saved.view_of())?.rich()
+    assert back.paragraphs.len() == 2 && back.paragraphs[0] == "a" && back.paragraphs[1] == ""
+}

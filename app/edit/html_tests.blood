@@ -1,0 +1,134 @@
+namespace redink
+
+fn html_seen(doc: HtmlDoc, p: u64, off: u64) -> HtmlLook {
+    let n = doc.paras[p].looks[off].to_u64()
+    HtmlLook { dress: doc.looks[n].dress, font: doc.looks[n].font.clone(), color: doc.looks[n].color.clone(), shade: doc.looks[n].shade.clone(), highlight: doc.looks[n].highlight.clone(), link: doc.looks[n].link.clone() }
+}
+
+fn editor_with_html(html: str, how: u8) -> Editor {
+    let e = Editor.open([""])
+    assert e.paste_html(html, how)
+    e
+}
+
+test "text formatting is read from elements and from styles" {
+    let doc = read_html("<p><b>a</b><i>b</i> <span style='font-family:\"Georgia\",serif;font-size:16px;color:rgb(255, 0, 0);background:yellow;mso-highlight:yellow'>c</span><sup>d</sup></p>")
+    assert doc.paras.len() == 1 && doc.paras[0].text == "ab cd"
+    assert html_seen(doc, 0, 0).dress.bold && html_seen(doc, 0, 1).dress.italic
+    let c = html_seen(doc, 0, 3)
+    assert c.font == "Georgia" && c.dress.size == 24u16 && c.color == "FF0000" && c.highlight == "yellow" && c.shade == ""
+    assert html_seen(doc, 0, 4).dress.script == 1u8
+}
+
+test "spaces run together, hard spaces and line breaks stay, and only the marked part is read" {
+    let doc = read_html("<html><body><p>before</p><!--StartFragment--><p>\r\n  one\r\n two&nbsp;&nbsp;3 &amp; &#x41;<br>next<br></p><p><o:p>&nbsp;</o:p></p><!--EndFragment--><p>after</p></body></html>")
+    assert doc.paras.len() == 2
+    assert doc.paras[0].text == "one two  3 & A\nnext" && doc.paras[1].text == ""
+}
+
+test "headings, alignment and lists nested in lists are read" {
+    let doc = read_html("<h2 style='text-align:center'>Head</h2><ul><li>a<ul><li>b</li></ul></li></ul><ol><li><p>one</p></li></ol>")
+    assert doc.paras.len() == 4
+    assert doc.paras[0].heading == 2u8 && doc.paras[0].align == CENTER
+    assert doc.paras[1].kind == BULLETS && doc.paras[1].level == 0u8
+    assert doc.paras[2].kind == BULLETS && doc.paras[2].level == 1u8 && doc.paras[2].list == doc.paras[1].list
+    assert doc.paras[3].kind == NUMBERS && doc.paras[3].list != doc.paras[1].list && doc.paras[3].text == "one"
+}
+
+test "Word's own lists keep their kind and level, without the bullet as text" {
+    let doc = read_html("<p class=MsoListParagraphCxSpFirst style='text-indent:-.25in;mso-list:l1 level1 lfo1'><![if !supportLists]><span style='font-family:Symbol'><span style='mso-list:Ignore'>\u{b7}<span style='font:7.0pt \"Times New Roman\"'>&nbsp;&nbsp;&nbsp;</span></span></span><![endif]>dot</p><p style='mso-list:l0 level2 lfo2'><![if !supportLists]><span style='mso-list:Ignore'>1.<span>&nbsp; </span></span><![endif]>number</p>")
+    assert doc.paras.len() == 2
+    assert doc.paras[0].text == "dot" && doc.paras[0].kind == BULLETS
+    assert doc.paras[1].text == "number" && doc.paras[1].kind == NUMBERS && doc.paras[1].level == 1u8
+}
+
+test "a table's cells are read with spans, merged rows and empty cells" {
+    let doc = read_html("<table><tr><td rowspan=2>a</td><td colspan=2>b</td></tr><tr><td>c</td><td></td></tr></table>")
+    assert doc.columns.len() == 1 && doc.columns[0] == 3
+    assert doc.cells.len() == 5 && doc.paras.len() == 5
+    assert doc.cells[0].merge == 1u8 && doc.cells[1].span == 2 && doc.cells[2].merge == 2u8 && doc.cells[2].col == 0
+    assert doc.paras[2].text == "" && doc.paras[3].text == "c" && doc.paras[4].text == ""
+}
+
+test "broken and unknown markup is read for the text in it" {
+    let doc = read_html("a < b <unknown x=\"1>2\">c</p></div><p>d<script>no()</script><!-- no -->")
+    assert doc.paras.len() == 2 && doc.paras[0].text == "a < b c" && doc.paras[1].text == "d"
+    assert read_html("").paras.is_empty()
+}
+
+test "pasted HTML arrives with its headings, formatting, list and link, as one undo step" {
+    let e = editor_with_html("<h1>Title</h1><p><b>bold</b> <a href=\"https://example.com/\">link</a></p><ul><li>item</li></ul>", KEEP_SOURCE)
+    assert e.paragraphs.len() == 4 && e.paragraphs[0] == "Title" && e.paragraphs[1] == "bold link" && e.paragraphs[2] == "item"
+    assert e.style_of(0) == "Heading1" && e.style_of(1) == ""
+    assert e.formats[e.styles[1][0].to_u64()].flags == BOLD
+    assert e.address(e.link_at(1, 6)) == "https://example.com/"
+    assert e.list_kind(2) == BULLETS && e.list_kind(3) == NO_LIST
+    e.undo()
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == ""
+}
+
+test "merging formatting keeps the emphasis and leaves the font and colour behind" {
+    let html = "<p style='text-align:center'><span style='font-family:Georgia;font-size:30pt;color:#ff0000'><i>word</i></span></p>"
+    let kept = editor_with_html(html, KEEP_SOURCE)
+    let f = kept.formats[kept.styles[0][0].to_u64()].clone()
+    assert f.size == 60u16 && f.flags == ITALIC && run_of(f.rpr).font == "Georgia"
+    assert para_look(kept.sheet, "", kept.paras[kept.props[0].to_u64()].rest).align == CENTER
+    let merged = editor_with_html(html, MERGE)
+    let g = merged.formats[merged.styles[0][0].to_u64()].clone()
+    assert g.size == 0u16 && g.flags == ITALIC && g.rpr == ""
+    assert merged.paras[merged.props[0].to_u64()].rest == ""
+}
+
+test "a pasted table is a table, with text after it, and inside a cell it is lines" {
+    let e = Editor.open(["ab"])
+    e.place(Pos { para: 0, off: 1 }, false)
+    assert e.paste_html("<table><tr><td>x</td><td style='background:#ddeeff'>y</td></tr></table>", KEEP_SOURCE)
+    assert e.paragraphs.len() == 4 && e.paragraphs[0] == "a" && e.paragraphs[1] == "x" && e.paragraphs[2] == "y" && e.paragraphs[3] == "b"
+    assert e.cell(0) == 0 && e.cell(1) != 0 && e.cell(2) != 0 && e.cell(3) == 0
+    assert e.sheet.tables.cells[e.cell(2) - 1].pr.contains("DDEEFF")
+    e.place(Pos { para: 1, off: 0 }, false)
+    assert e.paste_html("<table><tr><td>1</td><td>2</td></tr></table>", KEEP_SOURCE)
+    assert e.sheet.tables.list.len() == 1 && e.cell(2) == e.cell(1)
+}
+
+test "nothing to paste changes nothing" {
+    let e = Editor.open(["ab"])
+    assert !e.paste_html("<html><body><img src=x></body></html>", KEEP_SOURCE)
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "ab"
+}
+
+test "a copy written as HTML reads back with the same text and formatting" {
+    let source = editor_with_html("<h2>Head</h2><p><b>bo</b> <s>st</s> &nbsp;<span style='color:#00ff00;font-size:20pt'>&lt;g&gt;</span></p><ol><li>one<ul><li>two</li></ul></li></ol><table><tr><td>a</td><td>b</td></tr><tr><td colspan=2>c</td></tr></table>", KEEP_SOURCE)
+    source.select_all()
+    let html = source.html_of(source.copied())
+    let back = editor_with_html(clipboard_html(html), KEEP_SOURCE)
+    assert back.paragraphs.len() == source.paragraphs.len()
+    for i in 0..source.paragraphs.len() {
+        assert back.paragraphs[i] == source.paragraphs[i]
+        assert back.style_of(i) == source.style_of(i)
+        assert back.list_of(i).1 == source.list_of(i).1 && back.list_kind(i) == source.list_kind(i)
+        assert (back.cell(i) == 0) == (source.cell(i) == 0)
+    }
+    let g = back.formats[back.styles[1][7].to_u64()].clone()
+    assert back.paragraphs[1] == "bo st  <g>" && g.size == 40u16 && run_of(g.rpr).color == .Some(0x00FF00u32)
+}
+
+test "the clipboard header points at the bytes it says" {
+    let whole = clipboard_html("<p>é</p>")
+    let at: Option<u64> = try whole.find("StartFragment:")
+    let .Some(n) = at else { assert false
+        return }
+    let start = std.num.parse_u64(whole[n + 14..n + 24]) catch { _ => 0 }
+    assert whole[start..start + 9] == "<p>é</p>"
+}
+
+test "Word's base font comes from its style sheet, and a link gets the link style" {
+    let html = "<html><head><style>/* Style Definitions */\n p.MsoNormal, li.MsoNormal\n {margin-left:1in; font-size:12.0pt; font-family:\"Calibri\",sans-serif;}</style></head><body><p class=MsoNormal>a <a href=\"https://example.com/\">b</a></p><h1 class=MsoNormal>c</h1></body></html>"
+    let doc = read_html(html)
+    assert html_seen(doc, 0, 0).font == "Calibri" && html_seen(doc, 0, 0).dress.size == 24u16 && doc.paras[0].left == 0
+    assert html_seen(doc, 1, 0).font == "" && html_seen(doc, 1, 0).dress.size == 0u16
+    let e = Editor.open([""])
+    e.sheet.list.clear()
+    assert e.paste_html(html, KEEP_SOURCE)
+    assert e.sheet.find(LINK_STYLE_ID) is .Some(_)
+}

@@ -53,6 +53,7 @@ In this order:
 
 - [x] Headers, footers and page numbers (24)
 - [x] Text colour, highlight and hyperlinks (25)
+- [x] Clipboard: formatting to and from other programs, paste options (53)
 - [x] Page layout: margins, paper size, orientation (26)
 - [x] Spell check (27)
 - [x] Footnotes and endnotes: insert, edit, delete (39)
@@ -154,6 +155,14 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
 ## Gaps compared with Word
 
+### Window and right-click menu (54)
+
+- [ ] Try by hand: drag each edge and corner, and drag on a second screen with other scaling
+- [ ] Dragging an edge to the top of the screen no longer stretches the window to full height
+  (double-clicking the edge still does)
+- [ ] Right-click menu: Font and Paragraph dialogs, list numbering (restart, set value), table
+  properties; arrow keys in the menu; no menu in a header's boxes or the search box
+
 ### Find and replace (23)
 
 - [ ] Enter in the search box does nothing (Word goes to the next match); Blood's text field has no
@@ -218,5 +227,9 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
 ### Clipboard and safety (11, 19)
 
-- [ ] Keep formatting when copying to or from another program
+- [x] Keep formatting when copying to or from another program (53)
+- [ ] Clipboard (53): pictures in pasted or copied HTML; Rich Text for programs that give no HTML;
+  the paste options button beside a paste; a table copied and pasted within RedInk becomes lines;
+  borders, column widths and paragraph spacing of pasted text are not kept
+- [ ] Try by hand (53): copies from a browser, Outlook and Excel, Cut, Ctrl+Shift+V
 - [ ] Recovery copy that keeps the undo history (up to 5 seconds of typing can be lost in a crash)

@@ -797,6 +797,9 @@ pub struct Fragment {
     pub pictures: Vec<Picture> = [],
     pub links: Vec<Link> = [],
     pub fields: Vec<DocField> = [],
+    /// The tables `paras` put text in, when they come along: those of a paste from
+    /// another program. A copy made in RedInk leaves them out, and pastes as lines.
+    pub tables: Tables = Tables {},
     /// The document it was copied from.
     pub origin: u64 = 0,
 }
@@ -934,6 +937,9 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     // A plain text control holds one paragraph.
     if control % 2 == 1 && f.paragraphs.len() > 1 { return }
     let copies: Vec<u64> = []
+    // The fragment's tables become this document's; inside a cell they paste as lines.
+    let cells: Vec<u64> = []
+    if cell == 0 && !f.tables.cells.is_empty() { cells = e.adopt_tables(f.tables) }
 
     // A note's number that cannot come along leaves no character behind.
     let pieces: Vec<str> = []
@@ -963,7 +969,9 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     let kinds: Vec<u32> = []
     for k in 0..f.props.len() {
         let n = f.props[k].to_u64()
-        let settings = ParaFormat { style: f.paras[n].style.clone(), rest: f.paras[n].rest.clone(), cell: cell, control: control }
+        let own = f.paras[n].cell
+        let place = if own != 0 && own <= cells.len() { cells[own - 1] } else { cell }
+        let settings = ParaFormat { style: f.paras[n].style.clone(), rest: f.paras[n].rest.clone(), cell: place, control: control }
         kinds.push(intern_para(mut e.paras, move settings))
     }
 
@@ -1003,6 +1011,20 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     e.caret = caret
     e.anchor = caret
     e.track_new(at, caret)
+}
+
+/// Adds `tables` to the document's and gives the number of each of their cells here.
+priv fn Editor.adopt_tables(mut e: Editor, tables: Tables) -> Vec<u64> {
+    let first_table = e.sheet.tables.list.len()
+    let first_row = e.sheet.tables.rows.len()
+    for i in 0..tables.list.len() { e.sheet.tables.list.push(Table { grid: tables.list[i].grid.clone(), pr: tables.list[i].pr.clone() }) }
+    for i in 0..tables.rows.len() { e.sheet.tables.rows.push(tables.rows[i].clone()) }
+    let cells: Vec<u64> = []
+    for i in 0..tables.cells.len() {
+        let old = Cell { table: first_table + tables.cells[i].table, row: first_row + tables.cells[i].row, col: tables.cells[i].col, span: tables.cells[i].span, pr: tables.cells[i].pr.clone() }
+        cells.push(e.sheet.tables.add_cell(move old))
+    }
+    cells
 }
 
 /// Removes the selection, as Cut does after copying it.

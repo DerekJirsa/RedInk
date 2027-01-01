@@ -1866,3 +1866,59 @@ Limits: theme colours are saved as plain colours, so they do not follow a change
 Colors, Gradient or Stop Highlighting; the border list lacks Word's inside vertical and inside borders,
 diagonals, Horizontal Line, Draw Table and the dialog; breaks are still four buttons, three with the
 same icon; lists open at fixed places, as the interface library does not say where a button is.
+
+## 53. The clipboard (2027-01-01)
+
+Measured with `docs/evidence/experiment_clipboard.ps1`.
+
+A copy in Word puts these on the clipboard, among others: `HTML Format`, `Rich Text Format`, plain
+text, a metafile and OLE formats. Pasted into Word, plain HTML keeps headings (`h1` becomes Heading
+1), bold, italic, underline, strikethrough, superscript, font, size, colour, background (as shading),
+alignment, left margin, bulleted and numbered lists with their levels, tables and links.
+
+Word's own HTML says its base font in rules for `p.MsoNormal` in the style sheet, not on the text.
+Its lists are paragraphs with `mso-list:l1 level1 lfo1`, whose bullet or number is text inside
+`mso-list:Ignore`.
+
+| Feature | RedInk |
+|---|---|
+| Copy, Cut | Plain text and HTML |
+| Paste (Ctrl+V) | Keeps source formatting, from HTML; plain text when there is no HTML |
+| Merge Formatting | Emphasis, headings, lists, tables and links; the document's font, size and colours |
+| Keep Text Only | In the Paste button's list, and Ctrl+Shift+V |
+
+HTML alone is used: Word, browsers and mail programs all write and read it, so Rich Text is not
+needed for them. Blood's clipboard calls carry plain text only, so `program/system_clipboard.blood`
+calls Windows itself. A paste inside RedInk still uses RedInk's own copy, which has more in it
+(pictures, notes, comments).
+
+Found on the way: a document whose body has no paragraph could not be saved when what was put in it
+ended with an empty line, as a pasted table does. Fixed.
+
+Tested: 310 automated tests. In the window: Word's HTML pasted (Keep Source, Merge, Text Only),
+copied out again, saved and opened in Word; RedInk's HTML pasted into Word. Not tried: copies from a
+browser, Outlook or Excel, Cut, and Ctrl+Shift+V.
+
+## 54. The window: resizing, the caret and the right-click menu (2027-01-01)
+
+Measured with `docs/evidence/experiment_window.ps1`, on Word's command bars and screenshots.
+
+Resizing: Word lays out again while the edge is dragged. The page keeps its zoom and stays centred;
+when the window is too narrow it gets a scroll bar across, and ribbon groups fold into buttons.
+
+The caret: Word uses the system's blink time (530 ms here). It does not show one beside a selection.
+
+Right-click: outside the selection it moves the caret there, inside it the selection is kept. The menu
+starts with Cut, Copy (greyed with nothing selected) and Paste, then depends on the place: in a table,
+insert and delete, split and merge; in a list, indents and numbering; on a link, open, edit and
+remove; then New Comment. Suggestions for a misspelled word come first. Shift+F10 opens it at the
+caret.
+
+RedInk: Blood redraws during Windows' own resize loop only for a screen that never asks its size, so
+`program/system_window.blood` keeps presses on the edges from Windows and moves the edge itself. The
+menu is `ui/context_menu.blood`. Word's Font and Paragraph dialogs are not in it, as RedInk has none.
+
+Tested: 310 automated tests. In the window: the menu on text, a selection, a link, a misspelled word,
+a table, a list and a table of contents, Shift+F10, Cut, Insert Row Below, New Comment; the caret
+blinking; widening through the new edge handling, with the held button stood in for. Not tried: a real
+drag of each edge and corner.

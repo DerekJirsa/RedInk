@@ -1,0 +1,972 @@
+namespace redink
+
+// Reading the HTML another program put on the clipboard: Word, a browser, a mail program
+// or a spreadsheet. It is not a browser: it keeps what a document can hold (text, its
+// formatting, headings, lists, tables and links) and drops the rest. Word's own HTML is
+// what docs/evidence/experiment_clipboard.ps1 captured.
+
+/// The formatting of a piece of pasted text.
+@derive(Copy)
+pub struct Dress {
+    pub bold: bool = false,
+    pub italic: bool = false,
+    pub underline: bool = false,
+    pub strike: bool = false,
+    /// 0 on the line, 1 raised, 2 lowered.
+    pub script: u8 = 0,
+    /// In half-points, 0 when not said.
+    pub size: u16 = 0,
+}
+
+pub struct HtmlLook {
+    pub dress: Dress = Dress {},
+    pub font: str = "",
+    /// Six hex digits, or empty.
+    pub color: str = "",
+    pub shade: str = "",
+    /// One of `HIGHLIGHT_NAMES`, or empty.
+    pub highlight: str = "",
+    pub link: str = "",
+}
+
+pub struct HtmlPara {
+    pub text: str = "",
+    /// For each byte, its place in `HtmlDoc.looks`.
+    pub looks: Vec<u32> = [],
+    /// 0 for none, else the level of the heading.
+    pub heading: u8 = 0,
+    pub align: u8 = 0,
+    /// The left indent in twentieths of a point.
+    pub left: u64 = 0,
+    /// Which list it is in (0 for none), that list's kind and the level.
+    pub list: u64 = 0,
+    pub kind: u8 = 0,
+    pub level: u8 = 0,
+    /// One more than its place in `HtmlDoc.cells`, 0 outside a table.
+    pub cell: u64 = 0,
+}
+
+pub struct HtmlCell {
+    pub table: u64 = 0,
+    /// Counted in its table.
+    pub row: u64 = 0,
+    pub col: u64 = 0,
+    pub span: u64 = 1,
+    /// 0 alone, 1 the top of a merged cell, 2 below it.
+    pub merge: u8 = 0,
+    pub fill: str = "",
+}
+
+pub struct HtmlDoc {
+    pub paras: Vec<HtmlPara> = [],
+    pub looks: Vec<HtmlLook> = [],
+    pub cells: Vec<HtmlCell> = [],
+    /// For each table, how many columns it has.
+    pub columns: Vec<u64> = [],
+}
+
+/// A space that is not to be run together with others, until the paragraph is done.
+priv const HARD_SPACE: str = "\u{a0}"
+
+/// An element that is open.
+priv struct Open {
+    name: str = "",
+    dress: Dress = Dress {},
+    font: str = "",
+    color: str = "",
+    shade: str = "",
+    highlight: str = "",
+    link: str = "",
+    align: u8 = 0,
+    left: u64 = 0,
+    heading: u8 = 0,
+    /// Spaces and line ends are kept.
+    pre: bool = false,
+    /// Nothing in it is wanted.
+    hidden: bool = false,
+    /// It holds a list item's own bullet or number.
+    marker: bool = false,
+}
+
+priv struct Grid {
+    table: u64 = 0,
+    rows: u64 = 0,
+    col: u64 = 0,
+    /// For each column, how many more rows the cell above reaches, and its width in columns.
+    below: Vec<u64> = [],
+    wide: Vec<u64> = [],
+}
+
+priv struct Reader {
+    doc: HtmlDoc = HtmlDoc {},
+    open: Vec<Open> = [],
+    /// The selector and declarations of the style sheet's rules.
+    rules: Vec<(str, str)> = [],
+    para: HtmlPara = HtmlPara {},
+    /// True once `para` is a paragraph, with or without text.
+    begun: bool = false,
+    /// True when the last thing added was a space that may be dropped.
+    spaced: bool = true,
+    /// A line break not yet written: one at the end of a block shows nothing.
+    broke: bool = false,
+    /// True between the marks of the copied part, or everywhere when there are none.
+    inside: bool = true,
+    /// The lists that are open, and their kinds.
+    lists: Vec<u8> = [],
+    list_key: u64 = 0,
+    /// Word's lists are paragraphs that name their list.
+    mso_list: u64 = 0,
+    mso_level: u8 = 0,
+    marker: str = "",
+    grid: Grid = Grid {},
+    in_table: bool = false,
+    /// Tables inside a table are read as its text.
+    nested: u64 = 0,
+    cell: u64 = 0,
+    cell_filled: bool = false,
+}
+
+// ---------- characters
+
+priv fn html_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12u8 }
+
+priv fn html_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
+
+priv fn named_entity(name: str) -> u32 {
+    match name {
+        "amp" => 38u32, "lt" => 60u32, "gt" => 62u32, "quot" => 34u32, "apos" => 39u32, "nbsp" => 160u32,
+        "ndash" => 8211u32, "mdash" => 8212u32, "lsquo" => 8216u32, "rsquo" => 8217u32,
+        "ldquo" => 8220u32, "rdquo" => 8221u32, "bull" => 8226u32, "hellip" => 8230u32,
+        "copy" => 169u32, "reg" => 174u32, "trade" => 8482u32, "deg" => 176u32, "middot" => 183u32,
+        "times" => 215u32, "divide" => 247u32, "plusmn" => 177u32, "euro" => 8364u32, "pound" => 163u32,
+        "sect" => 167u32, "para" => 182u32, "laquo" => 171u32, "raquo" => 187u32, "larr" => 8592u32,
+        "rarr" => 8594u32,
+        _ => 0u32,
+    }
+}
+
+/// The character a reference at `at` (an '&') stands for, and where it ends.
+priv fn entity(text: str, at: u64) -> Option<(u32, u64)> {
+    let end = at + 1
+    while end < text.len() && end < at + 12 && text.byte(end) != ';' { end += 1 }
+    if end >= text.len() || text.byte(end) != ';' || end == at + 1 { return .None }
+    if text.byte(at + 1) != '#' {
+        let code = named_entity(text[at + 1..end].clone())
+        if code == 0u32 { return .None }
+        return .Some((code, end + 1))
+    }
+    let hex = at + 2 < end && (text.byte(at + 2) == 'x' || text.byte(at + 2) == 'X')
+    let from = if hex { at + 3 } else { at + 2 }
+    if from >= end { return .None }
+    let code: u32 = 0
+    for i in from..end {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if hex && c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else if hex && c >= 'A' && c <= 'F' { c - 'A' + 10u8 } else { return .None }
+        code = code * (if hex { 16u32 } else { 10u32 }) + digit.to_u32()
+        if code > 0x10FFFFu32 { return .None }
+    }
+    .Some((code, end + 1))
+}
+
+/// `text` with its character references written out.
+priv fn decoded(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '&' && entity(text, i) is .Some((code, next)) {
+            out.push(text[from..i])
+            out.push(std.text.from_scalar(code))
+            i = next
+            from = next
+        } else {
+            i += 1
+        }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+// ---------- styles
+
+/// The declarations of a `style` attribute, names in lower case.
+priv fn declarations(style: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let parts = style.split(";")
+    for i in 0..parts.len() {
+        let colon: Option<u64> = try parts[i].find(":")
+        if colon is .Some(at) {
+            let name = lower(parts[i][0..at].trim().clone())
+            let value = parts[i][at + 1..parts[i].len()].trim().clone()
+            out.push((move name, move value))
+        }
+    }
+    out
+}
+
+/// A number with up to two decimals, times a hundred, and where its unit starts.
+priv fn hundredths(value: str) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    let n: u64 = 0
+    let decimals: u64 = 0
+    let dot = false
+    let any = false
+    while i < value.len() {
+        let c = value.byte(i)
+        if c >= '0' && c <= '9' {
+            any = true
+            if !dot || decimals < 2 {
+                n = n * 10 + (c - '0').to_u64()
+                if dot { decimals += 1 }
+            }
+            if n > 100000000 { return .None }
+        } else if c == '.' && !dot {
+            dot = true
+        } else {
+            break
+        }
+        i += 1
+    }
+    if !any { return .None }
+    while decimals < 2 {
+        n *= 10
+        decimals += 1
+    }
+    .Some((n, i))
+}
+
+/// A CSS length in twentieths of a point; 0 for what is not understood or negative.
+priv fn twentieths(value: str) -> u64 {
+    let .Some((n, at)) = hundredths(value) else { return 0 }
+    let unit = lower(value[at..value.len()].trim().clone())
+    let per_hundred: u64 = match unit {
+        "pt" => 2000,
+        "px" => 1500,
+        "in" => 144000,
+        "cm" => 56693,
+        "mm" => 5669,
+        "pc" => 24000,
+        _ => 0,
+    }
+    n * per_hundred / 10000
+}
+
+priv fn channel(value: str) -> u32 {
+    let .Some((n, _)) = hundredths(value.trim().clone()) else { return 0u32 }
+    let whole = n / 100
+    (if whole > 255 { 255 } else { whole }).to_u32()
+}
+
+priv fn six_hex(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for k in 0..6u64 {
+        let shift = 20u32 - 4u32 * k.to_u32()
+        let d = ((rgb >> shift) & 15u32).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// A CSS colour as six hex digits; empty for none and for what is not understood.
+pub fn css_color(value: str) -> str {
+    let v = lower(value.trim().clone())
+    if v.starts_with("#") {
+        let body = v[1..v.len()].clone()
+        let end: u64 = 0
+        while end < body.len() && ((body.byte(end) >= '0' && body.byte(end) <= '9') || (body.byte(end) >= 'a' && body.byte(end) <= 'f')) { end += 1 }
+        if end == 3 {
+            let out = ""
+            for i in 0..3u64 {
+                out.push(body[i..i + 1])
+                out.push(body[i..i + 1])
+            }
+            return std.text.ascii_upper_str(out)
+        }
+        if end >= 6 { return std.text.ascii_upper_str(body[0..6].clone()) }
+        return ""
+    }
+    if v.starts_with("rgb") {
+        let open: Option<u64> = try v.find("(")
+        let close: Option<u64> = try v.find(")")
+        let .Some(a) = open else { return "" }
+        let .Some(b) = close else { return "" }
+        if b <= a { return "" }
+        let parts = v[a + 1..b].clone().split(",")
+        if parts.len() < 3 { return "" }
+        // Fully see-through is no colour.
+        if parts.len() > 3 && parts[3].trim() == "0" { return "" }
+        return six_hex(channel(parts[0].clone()) * 65536u32 + channel(parts[1].clone()) * 256u32 + channel(parts[2].clone()))
+    }
+    // A named colour, possibly followed by the rest of a `background` shorthand.
+    let word = v.split(" ")[0].clone()
+    match word {
+        "black" => "000000", "white" => "FFFFFF", "red" => "FF0000", "lime" => "00FF00",
+        "blue" => "0000FF", "yellow" => "FFFF00", "aqua" | "cyan" => "00FFFF",
+        "fuchsia" | "magenta" => "FF00FF", "gray" | "grey" => "808080", "silver" => "C0C0C0",
+        "maroon" => "800000", "green" => "008000", "navy" => "000080", "olive" => "808000",
+        "purple" => "800080", "teal" => "008080", "orange" => "FFA500", "darkred" => "8B0000",
+        "darkblue" => "00008B", "darkgreen" => "006400", "lightgray" | "lightgrey" => "D3D3D3",
+        _ => "",
+    }
+}
+
+priv fn highlight_name(value: str) -> str {
+    let v = lower(value.trim().clone())
+    for i in 0..16u64 {
+        if lower(HIGHLIGHT_NAMES[i].clone()) == v { return HIGHLIGHT_NAMES[i].clone() }
+    }
+    ""
+}
+
+/// The first font of a list that names a real one.
+priv fn first_font(value: str) -> str {
+    let parts = value.split(",")
+    for i in 0..parts.len() {
+        let name = parts[i].trim().replace("\"", "").replace("'", "")
+        let low = lower(name.clone())
+        if name.is_empty() || low.starts_with("-") { continue }
+        if low == "serif" || low == "sans-serif" || low == "monospace" || low == "system-ui" || low == "inherit" || low == "cursive" { continue }
+        return name
+    }
+    ""
+}
+
+/// What `style` changes about `o`.
+priv fn Reader.apply_style(mut r: Reader, mut o: Open, style: str) {
+    let list = declarations(style)
+    for i in 0..list.len() {
+        let value = lower(list[i].1.clone())
+        let dress = o.dress
+        match list[i].0 {
+            "font-weight" => {
+                if value.starts_with("bold") { dress.bold = true }
+                if value.starts_with("normal") { dress.bold = false }
+                if hundredths(value) is .Some((n, _)) { dress.bold = n >= 60000 }
+            }
+            "font-style" => dress.italic = value.starts_with("italic") || value.starts_with("oblique"),
+            "text-decoration" | "text-decoration-line" => {
+                if value.contains("underline") { dress.underline = true }
+                if value.contains("line-through") { dress.strike = true }
+                if value.starts_with("none") {
+                    dress.underline = false
+                    dress.strike = false
+                }
+            }
+            "vertical-align" => {
+                if value.starts_with("super") { dress.script = 1u8 }
+                if value.starts_with("sub") { dress.script = 2u8 }
+                if value.starts_with("baseline") { dress.script = 0u8 }
+            }
+            "font-size" => {
+                let half = twentieths(value) / 10
+                if half >= 2 && half <= 3276 { dress.size = (half % 65536).to_u32().to_u16() }
+            }
+            "font-family" => {
+                let font = first_font(list[i].1.clone())
+                if !font.is_empty() { o.font = font }
+            }
+            "color" => {
+                let color = css_color(value)
+                // Black is what text is anyway.
+                o.color = if color == "000000" { "" } else { color }
+            }
+            "background" | "background-color" => {
+                let color = css_color(value)
+                o.shade = if color == "FFFFFF" { "" } else { color }
+            }
+            "mso-highlight" => {
+                o.highlight = highlight_name(value)
+                if !o.highlight.is_empty() { o.shade = "" }
+            }
+            "text-align" => {
+                if value.starts_with("center") { o.align = CENTER }
+                if value.starts_with("right") || value.starts_with("end") { o.align = RIGHT }
+                if value.starts_with("justify") { o.align = JUSTIFY }
+                if value.starts_with("left") || value.starts_with("start") { o.align = LEFT }
+            }
+            "margin-left" => o.left = twentieths(value),
+            "white-space" => o.pre = value.starts_with("pre"),
+            "display" => if value.starts_with("none") { o.hidden = true },
+            "mso-list" => {
+                if value.starts_with("ignore") {
+                    o.marker = true
+                } else {
+                    // Such as "l1 level2 lfo3".
+                    let words = value.split(" ")
+                    for k in 0..words.len() {
+                        if words[k].starts_with("level") {
+                            let n = std.num.parse_u64(words[k][5..words[k].len()]) catch { _ => 1 }
+                            r.mso_level = (if n >= 1 && n <= 9 { n - 1 } else { 0 }).to_u32().to_u8()
+                        }
+                        if words[k].starts_with("lfo") {
+                            let n = std.num.parse_u64(words[k][3..words[k].len()]) catch { _ => 1 }
+                            r.mso_list = 1000000 + n
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        o.dress = dress
+    }
+}
+
+/// `css` without its comments.
+priv fn uncommented(css: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < css.len() {
+        let open = found_from(css, "/*", i)
+        out.push(css[i..open])
+        if open == css.len() { break }
+        let close = found_from(css, "*/", open + 2)
+        i = if close < css.len() { close + 2 } else { close }
+    }
+    out
+}
+
+/// Keeps the rules of a style sheet that name a class: a spreadsheet formats its cells
+/// that way, and Word says its base font in rules of its own classes.
+priv fn Reader.read_rules(mut r: Reader, css: str) {
+    let text = uncommented(css.replace("<!--", " ").replace("-->", " "))
+    let blocks = text.split("}")
+    for i in 0..blocks.len() {
+        let brace: Option<u64> = try blocks[i].find("{")
+        let .Some(at) = brace else { continue }
+        let selectors = blocks[i][0..at].clone().split(",")
+        let body = blocks[i][at + 1..blocks[i].len()].clone()
+        for k in 0..selectors.len() {
+            let selector = selectors[k].trim().clone()
+            if !selector.contains(".") || selector.contains(" ") { continue }
+            if !selector.contains(".Mso") {
+                r.rules.push((move selector, body.clone()))
+                continue
+            }
+            // Of Word's own classes only the font: the rest of their shape is the
+            // document's to give.
+            let kept = ""
+            let list = declarations(body)
+            for d in 0..list.len() {
+                if list[d].0 == "font-family" || list[d].0 == "font-size" { kept.push("${list[d].0}:${list[d].1};") }
+            }
+            r.rules.push((move selector, move kept))
+        }
+    }
+}
+
+// ---------- paragraphs
+
+priv fn Reader.look_number(mut r: Reader, move look: HtmlLook) -> u32 {
+    for i in 0..r.doc.looks.len() {
+        let a = r.doc.looks[i].dress
+        let b = look.dress
+        if a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.strike == b.strike && a.script == b.script && a.size == b.size && r.doc.looks[i].font == look.font && r.doc.looks[i].color == look.color && r.doc.looks[i].shade == look.shade && r.doc.looks[i].highlight == look.highlight && r.doc.looks[i].link == look.link {
+            return i.to_u32()
+        }
+    }
+    r.doc.looks.push(move look)
+    (r.doc.looks.len() - 1).to_u32()
+}
+
+priv fn Reader.top(r: Reader) -> u64 { r.open.len() - 1 }
+
+/// Makes `para` a paragraph, shaped by what is open around it.
+priv fn Reader.begin(mut r: Reader) {
+    if r.begun { return }
+    r.begun = true
+    r.spaced = true
+    let at = r.top()
+    r.para = HtmlPara { heading: r.open[at].heading, align: r.open[at].align, left: r.open[at].left, cell: r.cell }
+    if r.mso_list != 0 {
+        r.para.list = r.mso_list
+        r.para.level = r.mso_level
+        let first = if r.marker.is_empty() { 0u8 } else { r.marker.byte(0) }
+        let counted = (first >= '0' && first <= '9') || (html_letter(first) && r.marker.len() > 1 && (r.marker.contains(".") || r.marker.contains(")")))
+        r.para.kind = if counted { NUMBERS } else { BULLETS }
+        r.para.left = 0
+    } else if !r.lists.is_empty() && (r.open.any { o => o.name == "li" }) {
+        let depth = r.lists.len()
+        r.para.list = r.list_key
+        r.para.kind = r.lists[depth - 1]
+        r.para.level = (if depth > 9 { 8 } else { depth - 1 }).to_u32().to_u8()
+        r.para.left = 0
+    }
+}
+
+/// Puts `piece` into the paragraph with the formatting in force.
+priv fn Reader.put(mut r: Reader, piece: str) {
+    r.begin()
+    if r.broke {
+        r.broke = false
+        r.add("\n")
+    }
+    r.add(piece)
+}
+
+priv fn Reader.add(mut r: Reader, piece: str) {
+    let at = r.top()
+    let linked = !r.open[at].link.is_empty()
+    let dress = r.open[at].dress
+    // A link has the look of a link in the document it goes into.
+    if linked { dress.underline = false }
+    let look = HtmlLook { dress: dress, font: r.open[at].font.clone(), color: if linked { "" } else { r.open[at].color.clone() }, shade: r.open[at].shade.clone(), highlight: r.open[at].highlight.clone(), link: r.open[at].link.clone() }
+    let n = r.look_number(move look)
+    r.para.text.push(piece)
+    for _ in 0..piece.len() { r.para.looks.push(n) }
+    r.cell_filled = true
+}
+
+/// Ends the paragraph being read, if there is one.
+priv fn Reader.flush(mut r: Reader) {
+    r.broke = false
+    if !r.begun { return }
+    r.begun = false
+    // A space before the end shows nothing.
+    if r.spaced && r.para.text.ends_with(" ") {
+        let n = r.para.text.len() - 1
+        r.para.text = r.para.text[0..n].clone()
+        let _ = try r.para.looks.pop()
+    }
+    // Hard spaces become spaces; a paragraph of nothing but those is an empty line.
+    let text = ""
+    let looks: Vec<u32> = []
+    let only = true
+    let i: u64 = 0
+    while i < r.para.text.len() {
+        let hard = i + 1 < r.para.text.len() && r.para.text.byte(i) == 0xC2u8 && r.para.text.byte(i + 1) == 0xA0u8
+        if hard {
+            text.push(" ")
+            looks.push(r.para.looks[i])
+            i += 2
+        } else {
+            only = false
+            text.push(r.para.text[i..next_off(r.para.text, i)])
+            for k in i..next_off(r.para.text, i) { looks.push(r.para.looks[k]) }
+            i = next_off(r.para.text, i)
+        }
+    }
+    if only {
+        text = ""
+        looks.clear()
+    }
+    let para = std.mem.replace(mut r.para, HtmlPara {})
+    r.doc.paras.push(HtmlPara { text: move text, looks: move looks, heading: para.heading, align: para.align, left: para.left, list: para.list, kind: para.kind, level: para.level, cell: para.cell })
+}
+
+priv fn Reader.text(mut r: Reader, raw: str) {
+    if !r.inside { return }
+    let at = r.top()
+    if r.open[at].hidden { return }
+    if (r.open.any { o => o.marker }) {
+        r.marker.push(decoded(raw).trim())
+        return
+    }
+    let pre = r.open[at].pre
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if html_space(c) {
+            if pre {
+                if c == '\n' { r.put("\n") } else if c == '\t' { r.put("\t") } else if c == ' ' { r.put(" ") }
+                i += 1
+                continue
+            }
+            while i < raw.len() && html_space(raw.byte(i)) { i += 1 }
+            if r.begun && !r.spaced && !r.broke {
+                r.put(" ")
+                r.spaced = true
+            }
+        } else if c == '&' && entity(raw, i) is .Some((code, next)) {
+            r.put(if code == 160u32 { HARD_SPACE } else { std.text.from_scalar(code) })
+            r.spaced = false
+            i = next
+        } else {
+            let from = i
+            i += 1
+            while i < raw.len() && !html_space(raw.byte(i)) && raw.byte(i) != '&' { i += 1 }
+            r.put(raw[from..i])
+            r.spaced = false
+        }
+    }
+}
+
+// ---------- tables
+
+priv fn Reader.new_cell(mut r: Reader, move cell: HtmlCell) {
+    r.doc.cells.push(move cell)
+    r.cell = r.doc.cells.len()
+    r.cell_filled = false
+}
+
+/// Every cell has at least one paragraph.
+priv fn Reader.end_cell(mut r: Reader) {
+    if r.cell == 0 { return }
+    r.flush()
+    if !r.cell_filled { r.doc.paras.push(HtmlPara { cell: r.cell }) }
+    r.cell = 0
+    r.cell_filled = false
+}
+
+/// The cells of this row that are the lower parts of cells above, from `grid.col` on.
+priv fn Reader.fill_merged(mut r: Reader) {
+    while r.grid.col < r.grid.below.len() && r.grid.below[r.grid.col] > 0 {
+        let col = r.grid.col
+        let span = r.grid.wide[col]
+        r.grid.below[col] -= 1
+        r.new_cell(HtmlCell { table: r.grid.table, row: r.grid.rows - 1, col: col, span: span, merge: 2u8 })
+        r.end_cell()
+        r.grid.col += span
+    }
+}
+
+priv fn Reader.end_row(mut r: Reader) {
+    if r.grid.rows == 0 { return }
+    r.end_cell()
+    r.fill_merged()
+    if r.grid.col > r.doc.columns[r.grid.table] { r.doc.columns[r.grid.table] = r.grid.col }
+    r.grid.col = 0
+}
+
+priv fn Reader.start_row(mut r: Reader) {
+    r.end_row()
+    r.grid.rows += 1
+    r.grid.col = 0
+}
+
+priv fn Reader.start_cell(mut r: Reader, span: u64, down: u64, move fill: str) {
+    if r.grid.rows == 0 { r.start_row() }
+    r.end_cell()
+    r.fill_merged()
+    let col = r.grid.col
+    while r.grid.below.len() < col + span {
+        r.grid.below.push(0)
+        r.grid.wide.push(1)
+    }
+    if down > 1 {
+        r.grid.below[col] = down - 1
+        r.grid.wide[col] = span
+    }
+    r.new_cell(HtmlCell { table: r.grid.table, row: r.grid.rows - 1, col: col, span: span, merge: if down > 1 { 1u8 } else { 0u8 }, fill: move fill })
+    r.grid.col += span
+}
+
+// ---------- tags
+
+priv fn is_void(name: str) -> bool {
+    match name {
+        "br" | "img" | "meta" | "link" | "hr" | "input" | "col" | "area" | "base" | "source" | "wbr" | "embed" | "param" => true,
+        _ => false,
+    }
+}
+
+priv fn is_block(name: str) -> bool {
+    match name {
+        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "ul" | "ol" | "table" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" | "blockquote" | "pre" | "section" | "article" | "header" | "footer" | "nav" | "aside" | "main" | "figure" | "figcaption" | "caption" | "dl" | "dt" | "dd" | "address" | "center" | "form" | "body" => true,
+        _ => false,
+    }
+}
+
+priv fn attribute(attrs: Vec<(str, str)>, name: str) -> str {
+    for i in 0..attrs.len() {
+        if attrs[i].0 == name { return attrs[i].1.clone() }
+    }
+    ""
+}
+
+priv fn number_in(value: str, or: u64) -> u64 {
+    let n = std.num.parse_u64(value) catch { _ => or }
+    if n == 0 { or } else if n > 63 { 63 } else { n }
+}
+
+/// Closes elements down to and including the nearest called `name`. False when none is.
+priv fn Reader.close(mut r: Reader, name: str) {
+    let at = r.open.len()
+    let found = false
+    while at > 1 {
+        at -= 1
+        if r.open[at].name == name {
+            found = true
+            break
+        }
+    }
+    if !found { return }
+    while r.open.len() > at {
+        let last = r.top()
+        let gone = r.open[last].name.clone()
+        r.leave(gone)
+        let _ = try r.open.pop()
+    }
+}
+
+/// What the end of an element means, before it is forgotten.
+priv fn Reader.leave(mut r: Reader, name: str) {
+    if is_block(name) { r.flush() }
+    match name {
+        "ul" | "ol" => {
+            let _ = try r.lists.pop()
+        }
+        "p" => {
+            r.mso_list = 0
+            r.mso_level = 0u8
+            r.marker = ""
+        }
+        "td" | "th" => if r.nested == 0 { r.end_cell() },
+        "tr" => if r.nested == 0 { r.end_row() },
+        "table" => {
+            if r.nested > 0 {
+                r.nested -= 1
+            } else if r.in_table {
+                r.end_row()
+                r.in_table = false
+            }
+        }
+        _ => {}
+    }
+}
+
+/// An element that a new one of `name` ends without saying so.
+priv fn Reader.implied(mut r: Reader, name: str) {
+    let i = r.open.len()
+    while i > 1 {
+        i -= 1
+        let open = r.open[i].name.clone()
+        let ends = (name == "li" && open == "li") || ((name == "td" || name == "th") && (open == "td" || open == "th")) || (name == "tr" && open == "tr") || (is_block(name) && open == "p")
+        if ends {
+            r.close(open)
+            return
+        }
+        // Looking no further than the list or table it belongs to.
+        if open == "ul" || open == "ol" || open == "table" { return }
+    }
+}
+
+priv fn Reader.start_tag(mut r: Reader, name: str, attrs: Vec<(str, str)>, closed: bool) {
+    if name == "br" {
+        // A page break between pages of a copy is not text.
+        if r.inside && !attribute(attrs, "style").contains("page-break") && !(r.open.any { o => o.hidden }) {
+            if r.broke { r.put("") }
+            r.begin()
+            r.broke = true
+            r.spaced = true
+        }
+        return
+    }
+    if is_void(name) { return }
+    r.implied(name)
+    if is_block(name) { r.flush() }
+    let at = r.top()
+    let o = Open { name: name.clone(), dress: r.open[at].dress, font: r.open[at].font.clone(), color: r.open[at].color.clone(), shade: r.open[at].shade.clone(), highlight: r.open[at].highlight.clone(), link: r.open[at].link.clone(), align: r.open[at].align, left: r.open[at].left, heading: r.open[at].heading, pre: r.open[at].pre, hidden: r.open[at].hidden }
+    let dress = o.dress
+    match name {
+        "b" | "strong" => dress.bold = true,
+        "i" | "em" | "cite" | "var" => dress.italic = true,
+        "u" | "ins" => dress.underline = true,
+        "s" | "strike" | "del" => dress.strike = true,
+        "sup" => dress.script = 1u8,
+        "sub" => dress.script = 2u8,
+        "h1" => o.heading = 1u8,
+        "h2" => o.heading = 2u8,
+        "h3" | "h4" | "h5" | "h6" => o.heading = 3u8,
+        "th" => dress.bold = true,
+        "center" => o.align = CENTER,
+        "blockquote" => o.left += 720,
+        "pre" => {
+            o.pre = true
+            o.font = "Courier New"
+        }
+        "code" | "tt" | "kbd" => o.font = "Courier New",
+        "a" => {
+            let url = decoded(attribute(attrs, "href"))
+            if opens_outside(url) { o.link = url }
+        }
+        "font" => {
+            let face = first_font(attribute(attrs, "face"))
+            if !face.is_empty() { o.font = face }
+            let color = css_color(attribute(attrs, "color"))
+            if !color.is_empty() { o.color = color }
+        }
+        "title" | "script" | "style" | "xml" | "template" | "noscript" => o.hidden = true,
+        _ => {}
+    }
+    // A heading's own look comes from the style it gets.
+    if o.heading != r.open[at].heading {
+        dress = Dress {}
+        o.font = ""
+        o.color = ""
+    }
+    o.dress = dress
+    let align = lower(attribute(attrs, "align"))
+    if name != "table" && name != "img" {
+        if align == "center" { o.align = CENTER }
+        if align == "right" { o.align = RIGHT }
+        if align == "justify" { o.align = JUSTIFY }
+    }
+    let classes = attribute(attrs, "class").split(" ")
+    for i in 0..r.rules.len() {
+        // A heading's font is its style's.
+        if o.heading != 0u8 && r.rules[i].0.contains(".Mso") { continue }
+        let selector = r.rules[i].0.clone()
+        let body = r.rules[i].1.clone()
+        for k in 0..classes.len() {
+            if classes[k].is_empty() { continue }
+            let class = classes[k].clone()
+            if selector == ".${class}" || selector == "${name}.${class}" { r.apply_style(mut o, body) }
+        }
+    }
+    r.apply_style(mut o, decoded(attribute(attrs, "style")))
+    let fill = css_color(attribute(attrs, "bgcolor"))
+    if fill.is_empty() { fill = o.shade.clone() }
+    if name == "td" || name == "th" || name == "tr" || name == "table" || name == "tbody" {
+        // A cell's background is the cell's, not a shading of its text.
+        o.shade = ""
+    }
+    r.open.push(move o)
+    match name {
+        "ul" | "ol" => {
+            if r.lists.is_empty() { r.list_key += 1 }
+            r.lists.push(if name == "ol" { NUMBERS } else { BULLETS })
+        }
+        "table" => {
+            if r.in_table {
+                r.nested += 1
+            } else {
+                r.in_table = true
+                r.grid = Grid { table: r.doc.columns.len() }
+                r.doc.columns.push(0)
+            }
+        }
+        "tr" => if r.in_table && r.nested == 0 { r.start_row() },
+        "td" | "th" => {
+            if r.in_table && r.nested == 0 {
+                r.start_cell(number_in(attribute(attrs, "colspan"), 1), number_in(attribute(attrs, "rowspan"), 1), move fill)
+            }
+        }
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" => {
+            // These are lines even when empty; an empty one is kept once it has a hard space.
+            r.spaced = true
+        }
+        _ => {}
+    }
+    if closed { r.close(name) }
+}
+
+/// The attributes of a tag from `at`, and the offset of the byte after its '>'.
+priv fn read_attributes(html: str, from: u64) -> (Vec<(str, str)>, u64, bool) {
+    let out: Vec<(str, str)> = []
+    let i = from
+    let closed = false
+    while i < html.len() {
+        let c = html.byte(i)
+        if c == '>' { return (move out, i + 1, closed) }
+        closed = c == '/'
+        if html_space(c) || c == '/' {
+            i += 1
+            continue
+        }
+        let start = i
+        i += 1
+        while i < html.len() && !html_space(html.byte(i)) && html.byte(i) != '=' && html.byte(i) != '>' && html.byte(i) != '/' { i += 1 }
+        let name = lower(html[start..i].clone())
+        while i < html.len() && html_space(html.byte(i)) { i += 1 }
+        let value = ""
+        if i < html.len() && html.byte(i) == '=' {
+            i += 1
+            while i < html.len() && html_space(html.byte(i)) { i += 1 }
+            if i < html.len() && (html.byte(i) == '"' || html.byte(i) == '\'') {
+                let quote = html.byte(i)
+                i += 1
+                let open = i
+                while i < html.len() && html.byte(i) != quote { i += 1 }
+                value = html[open..i].clone()
+                if i < html.len() { i += 1 }
+            } else {
+                let open = i
+                while i < html.len() && !html_space(html.byte(i)) && html.byte(i) != '>' { i += 1 }
+                value = html[open..i].clone()
+            }
+        }
+        out.push((move name, move value))
+    }
+    (move out, html.len(), closed)
+}
+
+/// Where `what` next is from `from`, or the end.
+priv fn found_from(text: str, what: str, from: u64) -> u64 {
+    let rest = text[from..text.len()].clone()
+    let at: Option<u64> = try rest.find(what)
+    match at {
+        .Some(n) => from + n,
+        .None => text.len(),
+    }
+}
+
+/// What `html` says, as paragraphs. Only the part marked as copied, when it is marked.
+pub fn read_html(html: str) -> HtmlDoc {
+    let r = Reader { inside: !html.contains("<!--StartFragment") }
+    r.open.push(Open {})
+    let i: u64 = 0
+    while i < html.len() {
+        if html.byte(i) != '<' {
+            let end = found_from(html, "<", i)
+            r.text(html[i..end].clone())
+            i = end
+            continue
+        }
+        let next = if i + 1 < html.len() { html.byte(i + 1) } else { 0u8 }
+        if next == '!' || next == '?' {
+            if html[i..html.len()].starts_with("<!--") {
+                let end = found_from(html, "-->", i + 4)
+                let note = html[i + 4..end].trim().clone()
+                if note == "StartFragment" { r.inside = true }
+                if note == "EndFragment" {
+                    r.flush()
+                    r.inside = false
+                }
+                i = if end < html.len() { end + 3 } else { end }
+            } else {
+                let end = found_from(html, ">", i)
+                i = if end < html.len() { end + 1 } else { end }
+            }
+            continue
+        }
+        let ending = next == '/'
+        let from = if ending { i + 2 } else { i + 1 }
+        if from >= html.len() || !html_letter(html.byte(from)) {
+            r.text("&lt;")
+            i += 1
+            continue
+        }
+        let at = from
+        while at < html.len() && !html_space(html.byte(at)) && html.byte(at) != '>' && html.byte(at) != '/' { at += 1 }
+        let name = lower(html[from..at].clone())
+        let (attrs, after, closed) = read_attributes(html, at)
+        i = after
+        if ending {
+            r.close(name)
+        } else if name == "style" || name == "script" {
+            // Their contents are not markup.
+            let low = lower(html[i..html.len()].clone())
+            let close = "</${name}"
+            let end: Option<u64> = try low.find(close)
+            let length = match end {
+                .Some(n) => n,
+                .None => low.len(),
+            }
+            if name == "style" { r.read_rules(html[i..i + length].clone()) }
+            i += length
+        } else {
+            r.start_tag(name, attrs, closed)
+        }
+    }
+    while r.open.len() > 1 {
+        let last = r.top()
+        let name = r.open[last].name.clone()
+        r.close(name)
+    }
+    r.flush()
+    let doc = std.mem.replace(mut r.doc, HtmlDoc {})
+    doc
+}

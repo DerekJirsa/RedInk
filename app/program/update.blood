@@ -16,11 +16,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .TabText { .. } => false,
         .Shape { .. } => false,
         .CommentOpen { .. } | .CommentTyped { .. } | .CommentCancel { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } => false,
-        .SpellMenu { .. } | .Learn { .. } | .ShowSpelling { .. } => false,
+        .ContextMenu { .. } | .Learn { .. } | .ShowSpelling { .. } => false,
         .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
         _ => true,
     }
     if elsewhere { s.stale = true }
+    // These come from the right-click menu too, which they close.
+    match msg {
+        .LinkOpen { .. } | .LinkRemove { .. } | .CommentOpen { .. } | .Follow { .. } => { s.menu = 0u8 }
+        _ => {}
+    }
     // Changes recorded from here on carry this name.
     if s.ed.sheet.tracking && s.ed.sheet.reviser != s.author { s.ed.sheet.reviser = s.author.clone() }
     // The navigation pane and search work on the body.
@@ -38,7 +43,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     // Which handler the message is for; the rest are about the file and the page.
     let handler: u8 = match msg {
         .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkOk { .. } | .LinkRemove { .. } | .LinkCancel { .. } | .CommentOpen { .. } | .CommentTyped { .. } | .CommentOk { .. } | .CommentCancel { .. } | .CommentResolve { .. } | .CommentDelete { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } | .Review { .. } | .NextFootnote { .. } | .TabText { .. } | .Tabs { .. } | .MarginsOpen { .. } | .MarginText { .. } | .MarginsOk { .. } | .MarginsCancel { .. } => 1u8,
-        .SpellMenu { .. } | .Correct { .. } | .DeleteRepeat { .. } | .Learn { .. } | .ShowSpelling { .. } => 2u8,
+        .ContextMenu { .. } | .Correct { .. } | .DeleteRepeat { .. } | .Learn { .. } | .ShowSpelling { .. } => 2u8,
         .Follow { .. } | .Over { .. } | .Shape { .. } | .Menu { .. } | .SwitchModes { .. } | .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } | .PanBar { .. } | .Find { .. } | .Go { .. } | .Ruler { .. } => 3u8,
         _ => 0u8,
     }
@@ -239,20 +244,31 @@ priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// The menu about a misspelled word.
+priv fn comes_before(a: Pos, b: Pos) -> bool { a.para < b.para || (a.para == b.para && a.off < b.off) }
+
+/// The right-click menu, and what it says about a misspelled word.
 priv fn spell_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .SpellMenu { x, y, from, to, doubled } => {
-            apply(mut s, s.top, Act.Press { at: from, extend: false })
-            apply(mut s, s.top, Act.Press { at: to, extend: true })
-            apply(mut s, s.top, Act.Release)
-            s.spell.word = s.ed.selected_text()
+        .ContextMenu { x, y, at, from, to, wrong, doubled } => {
+            // As in Word, a right-click inside the selection keeps it; elsewhere it
+            // moves the caret, and on a misspelled word it takes the word.
+            let (first, last) = s.ed.ordered()
+            let inside = s.ed.has_selection() && !comes_before(at, first) && comes_before(at, last)
+            if !inside {
+                apply(mut s, s.top, Act.Press { at: if wrong { from } else { at }, extend: false })
+                if wrong { apply(mut s, s.top, Act.Press { at: to, extend: true }) }
+                apply(mut s, s.top, Act.Release)
+            }
+            s.spell.wrong = wrong && !inside
+            s.spell.word = if s.spell.wrong { s.ed.selected_text() } else { "" }
             s.spell.x = x
             s.spell.y = y
             s.spell.doubled = doubled
             s.spell.offers = []
             s.spell.ask = if doubled { "" } else { s.spell.word.clone() }
-            s.menu = MENU_SPELL
+            // The view stays where it was scrolled to.
+            s.follow = false
+            s.menu = MENU_CONTEXT
         }
         .Correct { word, page } => {
             s.menu = 0u8

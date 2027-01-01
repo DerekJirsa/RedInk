@@ -3,10 +3,10 @@ Package {
     version: "0.1.0"
     entry: "redink.main"
     test_caps: [.Fs]
-    // The Windows spell checker, and the clock for date fields.
+    // The Windows spell checker, the clock for date fields, and the clipboard's HTML.
     ffi: Ffi {
-        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "GetLocalTime", "@indirect"]
-        windows: Link { libs: ["ole32"] }
+        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "GetLocalTime", "GetActiveWindow", "OpenClipboard", "CloseClipboard", "EmptyClipboard", "RegisterClipboardFormatW", "GetClipboardData", "SetClipboardData", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "Sleep", "GetWindowLongPtrW", "SetWindowLongPtrW", "CallWindowProcW", "SetPropW", "GetPropW", "RemovePropW", "PostMessageW", "GetCursorPos", "GetWindowRect", "SetWindowPos", "GetAsyncKeyState", "GetSystemMetrics", "GetDpiForWindow", "GetCaretBlinkTime", "SetCapture", "ReleaseCapture", "redink_window_proc", "@indirect"]
+        windows: Link { libs: ["ole32", "user32", "kernel32"] }
     }
     deps: [
         Dep { name: "motion", source: .Blood },

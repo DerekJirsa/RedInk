@@ -322,7 +322,7 @@ priv fn Editor.set_level(mut e: Editor, p: u64, level: u8) {
     e.set_para(p, e.style_of(p), move rest)
 }
 
-priv fn Numbering.add(mut n: Numbering, kind: u8) -> u64 {
+pub fn Numbering.add(mut n: Numbering, kind: u8) -> u64 {
     let abs: u64 = 0
     for i in 0..n.abstracts.len() {
         if n.abstracts[i].id >= abs { abs = n.abstracts[i].id + 1 }

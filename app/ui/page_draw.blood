@@ -404,7 +404,8 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: s
                 v.text_box("t", "- - - - - - - -  Page break  - - - - - - - -", ui.Sizing.Fixed { pt: 320.0 * z }, tall, grey)
             }
         }
-        if i == f.caret_line {
+        // Word shows no caret beside a selection.
+        if i == f.caret_line && s.caret_on && !s.ed.has_selection() {
             let black = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
             v.row("caret", ui.Box { h: tall }) { mut v =>
                 v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(s.view.page.left + f.caret_x) * z }, h: tall })

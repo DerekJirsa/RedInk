@@ -16,6 +16,8 @@ pub struct SpellUi {
     pub word: str = "",
     pub x: f32 = 0.0,
     pub y: f32 = 0.0,
+    /// The right-click menu is about a misspelled word.
+    pub wrong: bool = false,
     pub doubled: bool = false,
     pub offers: Vec<str> = [],
     /// What the window loop is to ask the checker for: suggestions for a word, or to
@@ -74,6 +76,8 @@ pub struct Search {
 }
 
 pub struct State {
+    /// The caret's half of its blink.
+    pub caret_on: bool = true,
     pub status: str = "New document. Click the page and type.",
     pub ed: Editor = Editor {},
     /// The document as it is on disk.

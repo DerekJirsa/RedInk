@@ -6,7 +6,7 @@ namespace redink
 @derive(Copy, Eq)
 enum Icon {
     Save, Undo, Redo, New, Open, SaveAs, Pdf,
-    Paste, Cut, Copy,
+    Paste, PasteMerge, PasteText, Cut, Copy,
     AlignLeft, AlignCenter, AlignRight, Justify,
     Bullets, Numbers, Outdent, Indent,
     Table, Picture, PageBreak, Mode,
@@ -162,6 +162,18 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
             frame(mut c, k, 6.0, 1.5, 4.0, 3.0, mark)
             stroke(mut c, k, 5.5, 8.0, 10.5, 8.0, ink)
             stroke(mut c, k, 5.5, 11.0, 10.5, 11.0, ink)
+        }
+        .PasteMerge => {
+            frame(mut c, k, 3.0, 3.0, 10.0, 11.5, ink)
+            frame(mut c, k, 6.0, 1.5, 4.0, 3.0, mark)
+            stroke(mut c, k, 5.0, 11.5, 8.0, 7.5, mark)
+            stroke(mut c, k, 8.0, 7.5, 11.0, 11.5, mark)
+        }
+        .PasteText => {
+            frame(mut c, k, 3.0, 3.0, 10.0, 11.5, ink)
+            frame(mut c, k, 6.0, 1.5, 4.0, 3.0, mark)
+            stroke(mut c, k, 5.5, 7.5, 10.5, 7.5, ink)
+            stroke(mut c, k, 8.0, 7.5, 8.0, 12.5, ink)
         }
         .Cut => {
             stroke(mut c, k, 4.0, 2.0, 11.0, 11.0, ink)

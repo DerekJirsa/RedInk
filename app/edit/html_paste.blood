@@ -1,0 +1,165 @@
+namespace redink
+
+// Putting pasted HTML into the document: `read_html`'s paragraphs become a `Fragment` in
+// this document's own terms (its styles, lists, links and tables), which is then pasted
+// as a copy made in RedInk is.
+
+/// How much of the source's formatting a paste brings, as Word's paste options do.
+pub const KEEP_SOURCE: u8 = 0
+/// Bold, italic, underline and the like, with headings, lists and tables; the font, size
+/// and colours are the document's.
+pub const MERGE: u8 = 1
+
+/// The width a pasted table fills when the page does not say.
+priv const TABLE_WIDTH: u64 = 9360
+
+priv fn Editor.look_format(e: Editor, look: HtmlLook, how: u8, mut links: Vec<Link>) -> Format {
+    let d = look.dress
+    let rpr = ""
+    let keep = how == KEEP_SOURCE
+    if keep && !look.font.is_empty() { rpr = with_font(rpr, xml_escape(look.font)) }
+    if d.strike { rpr = with_strike(rpr, "") }
+    if keep && !look.color.is_empty() { rpr = with_color(rpr, look.color) }
+    if keep && !look.highlight.is_empty() { rpr = with_highlight(rpr, look.highlight) }
+    if keep && !look.shade.is_empty() { rpr = with_shading(rpr, look.shade) }
+    if d.script != 0u8 { rpr = with_script(rpr, if d.script == 1u8 { "superscript" } else { "subscript" }) }
+    let link: u64 = 0
+    if !look.link.is_empty() {
+        link = link_number(mut links, look.link)
+        rpr = with_link_style(rpr, true)
+    }
+    let flags = (if d.bold { BOLD } else { 0u8 }) | (if d.italic { ITALIC } else { 0u8 }) | (if d.underline { UNDERLINE } else { 0u8 })
+    let format = format_of(move rpr)
+    format.flags = format.flags | flags
+    format.set = format.set | flags
+    if keep { format.size = d.size }
+    format.link = link
+    format
+}
+
+/// The number of a list of this kind for each list of the source.
+priv fn Editor.pasted_list(mut e: Editor, mut seen: Vec<(u64, u8, u64)>, key: u64, kind: u8) -> u64 {
+    for i in 0..seen.len() {
+        if seen[i].0 == key && seen[i].1 == kind { return seen[i].2 }
+    }
+    let id = e.sheet.numbering.add(kind)
+    seen.push((key, kind, id))
+    id
+}
+
+/// The tables of `doc`, filling `width` with columns of equal size.
+priv fn pasted_tables(doc: HtmlDoc, width: u64) -> Tables {
+    let tables = Tables {}
+    for t in 0..doc.columns.len() {
+        let columns = if doc.columns[t] == 0 { 1 } else { doc.columns[t] }
+        tables.list.push(Table { grid: even_grid(width, columns), pr: plain_table_pr() })
+    }
+    let row_of: Vec<(u64, u64)> = []
+    for i in 0..doc.cells.len() {
+        let table = doc.cells[i].table
+        let place = (table, doc.cells[i].row)
+        let row = row_of.len()
+        for k in 0..row_of.len() {
+            if row_of[k].0 == place.0 && row_of[k].1 == place.1 { row = k }
+        }
+        if row == row_of.len() {
+            row_of.push(place)
+            tables.rows.push("")
+        }
+        let span = doc.cells[i].span
+        let merge = if doc.cells[i].merge == 1u8 { "<w:vMerge w:val=\"restart\"/>" } else if doc.cells[i].merge == 2u8 { "<w:vMerge/>" } else { "" }
+        let pr = cell_pr(span_of(tables.list[table].grid, doc.cells[i].col, span), span, merge)
+        if !doc.cells[i].fill.is_empty() {
+            let shade = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${doc.cells[i].fill}\"/></w:tcPr>"
+            pr = pr.replace("</w:tcPr>", shade)
+        }
+        tables.cells.push(Cell { table: table, row: row, col: doc.cells[i].col, span: span, pr: move pr })
+    }
+    tables
+}
+
+/// Puts what `html` says at the caret, as one undo step. False when it says nothing a
+/// document can hold, and then nothing is changed.
+pub fn Editor.paste_html(mut e: Editor, html: str, how: u8) -> bool {
+    let doc = read_html(html)
+    let count = doc.paras.len()
+    if count == 0 || (count == 1 && doc.paras[0].text.is_empty() && doc.paras[0].cell == 0) { return false }
+
+    let (from, _) = e.ordered()
+    let here = e.paras[e.props[from.para].to_u64()].style.clone()
+    let rest_here = e.paras[e.props[from.para].to_u64()].rest.clone()
+    let tables = e.cell(from.para) == 0
+
+    let f = Fragment {}
+    if (doc.looks.any { look => !look.link.is_empty() }) { e.with_link_look() }
+    f.formats = plain_formats()
+    let numbers: Vec<u32> = []
+    for i in 0..doc.looks.len() {
+        let format = e.look_format(doc.looks[i], how, mut f.links)
+        numbers.push(intern(mut f.formats, move format))
+    }
+    f.paras = plain_paras()
+    if tables { f.tables = pasted_tables(doc, TABLE_WIDTH) }
+
+    // A table does not start in the middle of a line.
+    if tables && doc.paras[0].cell != 0 && from.off > 0 {
+        add_piece(mut f, "", [], ParaFormat { style: here.clone(), rest: rest_here.clone() })
+    }
+    let lists: Vec<(u64, u8, u64)> = []
+    for p in 0..count {
+        // Each line of a plain text control's text, as plain text pastes it.
+        let text = doc.paras[p].text.replace(NOTE_MARK, "").replace(PICTURE, "")
+        let row: Vec<u32> = []
+        if text.len() == doc.paras[p].text.len() {
+            for k in 0..doc.paras[p].looks.len() { row.push(numbers[doc.paras[p].looks[k].to_u64()]) }
+        } else {
+            for _ in 0..text.len() { row.push(0u32) }
+        }
+        let style = if how == MERGE { here.clone() } else { "" }
+        let rest = ""
+        if doc.paras[p].heading != 0u8 {
+            style = e.sheet.local_id("Heading${doc.paras[p].heading.to_u32()}")
+        }
+        if doc.paras[p].list != 0 {
+            let id = e.pasted_list(mut lists, doc.paras[p].list, doc.paras[p].kind)
+            let level = doc.paras[p].level.to_u64()
+            style = e.sheet.local_id("ListParagraph")
+            rest = with_child(rest, "numPr", "<w:numPr><w:ilvl w:val=\"${level}\"/><w:numId w:val=\"${id}\"/></w:numPr>")
+        }
+        if how == KEEP_SOURCE {
+            if doc.paras[p].left > 0 { rest = with_child(rest, "ind", "<w:ind w:left=\"${doc.paras[p].left}\"/>") }
+            let align = doc.paras[p].align
+            if align != LEFT {
+                let name = if align == CENTER { "center" } else if align == RIGHT { "right" } else { "both" }
+                rest = with_child(rest, "jc", "<w:jc w:val=\"${name}\"/>")
+            }
+        }
+        let cell = if tables { doc.paras[p].cell } else { 0 }
+        add_piece(mut f, text, row, ParaFormat { style: move style, rest: move rest, cell: cell })
+    }
+    // A heading, a list item or a table keeps its paragraph mark: text after it starts afresh.
+    let last = count - 1
+    let whole = doc.paras[last].heading != 0u8 || doc.paras[last].list != 0 || (tables && doc.paras[last].cell != 0)
+    if whole { add_piece(mut f, "", [], ParaFormat { style: here.clone(), rest: rest_here.clone() }) }
+
+    // A line pasted into an empty one brings its own shape.
+    let empty = e.paragraphs[from.para].is_empty() && !whole && e.cell(from.para) == 0
+    let n = f.props.len()
+    let shape = f.props[n - 1].to_u64()
+    let settings = ParaFormat { style: f.paras[shape].style.clone(), rest: f.paras[shape].rest.clone() }
+    e.paste_copied(f)
+    if empty {
+        let settings = ParaFormat { style: settings.style.clone(), rest: settings.rest.clone(), control: e.control(e.caret.para) }
+        e.props[e.caret.para] = intern_para(mut e.paras, move settings)
+    }
+    true
+}
+
+priv fn add_piece(mut f: Fragment, move text: str, move row: Vec<u32>, move settings: ParaFormat) {
+    let styles = move row
+    styles.push(0u32)
+    f.paragraphs.push(move text)
+    f.styles.push(move styles)
+    let n = intern_para(mut f.paras, move settings)
+    f.props.push(n)
+}

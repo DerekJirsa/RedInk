@@ -1,0 +1,188 @@
+namespace redink
+
+// The menu of a right-click on the page, with what Word offers for the place: the
+// spelling, the clipboard, a table, a list, a field, a link and a comment.
+
+/// One row of the menu.
+@derive(Copy)
+priv struct ContextRow {
+    /// What the row does; see `context_message`.
+    pub what: u8,
+    pub icon: Icon,
+    /// A greyed row does nothing.
+    pub live: bool,
+    /// A line is drawn above it.
+    pub parted: bool,
+}
+
+priv const ROW_SUGGESTION: u8 = 0
+priv const ROW_NO_SUGGESTION: u8 = 1
+priv const ROW_IGNORE: u8 = 2
+priv const ROW_LEARN: u8 = 3
+priv const ROW_REPEAT: u8 = 4
+priv const ROW_CUT: u8 = 5
+priv const ROW_COPY: u8 = 6
+priv const ROW_PASTE: u8 = 7
+priv const ROW_MERGE: u8 = 8
+priv const ROW_TEXT: u8 = 9
+priv const ROW_ABOVE: u8 = 10
+priv const ROW_BELOW: u8 = 11
+priv const ROW_LEFT: u8 = 12
+priv const ROW_RIGHT: u8 = 13
+priv const ROW_DROP_ROW: u8 = 14
+priv const ROW_DROP_COLUMN: u8 = 15
+priv const ROW_MERGE_CELLS: u8 = 16
+priv const ROW_SPLIT_CELLS: u8 = 17
+priv const ROW_INDENT: u8 = 18
+priv const ROW_OUTDENT: u8 = 19
+priv const ROW_UPDATE: u8 = 20
+priv const ROW_LINK: u8 = 21
+priv const ROW_OPEN_LINK: u8 = 22
+priv const ROW_EDIT_LINK: u8 = 23
+priv const ROW_REMOVE_LINK: u8 = 24
+priv const ROW_COMMENT: u8 = 25
+
+priv const CONTEXT_W: f32 = 240.0
+priv const CONTEXT_ROW: f32 = 24.0
+priv const CONTEXT_LINE: f32 = 7.0
+
+priv fn context_name(what: u8) -> str {
+    let names: [str; 26] = [
+        "", "(no spelling suggestions)", "Ignore All", "Add to Dictionary", "Delete Repeated Word",
+        "Cut", "Copy", "Paste", "Paste: Merge Formatting", "Paste: Keep Text Only",
+        "Insert Row Above", "Insert Row Below", "Insert Column Left", "Insert Column Right",
+        "Delete Row", "Delete Column", "Merge Cells", "Split Cells",
+        "Increase Indent", "Decrease Indent", "Update Field",
+        "Link...", "Open Link", "Edit Link...", "Remove Link", "New Comment",
+    ]
+    names[what.to_u64() % 26].clone()
+}
+
+/// The rows for where the caret is.
+priv fn context_rows(s: State) -> Vec<ContextRow> {
+    let rows: Vec<ContextRow> = []
+    if s.spell.wrong {
+        if s.spell.doubled {
+            rows.push(ContextRow { what: ROW_REPEAT, icon: .Spelling, live: true, parted: false })
+        } else {
+            if s.spell.offers.is_empty() { rows.push(ContextRow { what: ROW_NO_SUGGESTION, icon: .Spelling, live: false, parted: false }) }
+            for _ in 0..s.spell.offers.len() { rows.push(ContextRow { what: ROW_SUGGESTION, icon: .Spelling, live: true, parted: false }) }
+            rows.push(ContextRow { what: ROW_IGNORE, icon: .Reject, live: true, parted: true })
+            rows.push(ContextRow { what: ROW_LEARN, icon: .Accept, live: true, parted: false })
+        }
+    }
+    let chosen = s.ed.has_selection()
+    rows.push(ContextRow { what: ROW_CUT, icon: .Cut, live: chosen, parted: !rows.is_empty() })
+    rows.push(ContextRow { what: ROW_COPY, icon: .Copy, live: chosen, parted: false })
+    rows.push(ContextRow { what: ROW_PASTE, icon: .Paste, live: true, parted: false })
+    rows.push(ContextRow { what: ROW_MERGE, icon: .PasteMerge, live: true, parted: false })
+    rows.push(ContextRow { what: ROW_TEXT, icon: .PasteText, live: true, parted: false })
+    // A header or footer holds text only.
+    if s.part != 0 { return rows }
+    if s.ed.in_table() {
+        rows.push(ContextRow { what: ROW_ABOVE, icon: .RowAbove, live: true, parted: true })
+        rows.push(ContextRow { what: ROW_BELOW, icon: .RowAdd, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_LEFT, icon: .ColumnLeft, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_RIGHT, icon: .ColumnAdd, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_DROP_ROW, icon: .RowRemove, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_DROP_COLUMN, icon: .ColumnRemove, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_MERGE_CELLS, icon: .Merge, live: s.ed.can_merge(), parted: false })
+        rows.push(ContextRow { what: ROW_SPLIT_CELLS, icon: .Split, live: true, parted: false })
+    }
+    if s.ed.list_kind(s.ed.caret.para) != 0u8 {
+        rows.push(ContextRow { what: ROW_INDENT, icon: .Indent, live: true, parted: true })
+        rows.push(ContextRow { what: ROW_OUTDENT, icon: .Outdent, live: true, parted: false })
+    }
+    if in_contents(s) || s.ed.caret_field() != 0 { rows.push(ContextRow { what: ROW_UPDATE, icon: .Redo, live: true, parted: true }) }
+    let (link, _, _) = s.ed.link_around()
+    if link == 0 {
+        rows.push(ContextRow { what: ROW_LINK, icon: .Link, live: true, parted: true })
+    } else {
+        rows.push(ContextRow { what: ROW_OPEN_LINK, icon: .Link, live: true, parted: true })
+        rows.push(ContextRow { what: ROW_EDIT_LINK, icon: .Link, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_REMOVE_LINK, icon: .Reject, live: true, parted: false })
+    }
+    rows.push(ContextRow { what: ROW_COMMENT, icon: .CommentNew, live: true, parted: false })
+    rows
+}
+
+priv fn in_contents(s: State) -> bool {
+    match s.ed.toc_range() {
+        .Some((first, last)) => s.ed.caret.para >= first && s.ed.caret.para <= last,
+        .None => false,
+    }
+}
+
+priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui.Id, comment: ui.Id) -> Msg {
+    let top = s.top
+    let table = match what {
+        ROW_ABOVE => TableAct.RowAbove,
+        ROW_BELOW => TableAct.AddRow,
+        ROW_LEFT => TableAct.ColumnLeft,
+        ROW_RIGHT => TableAct.AddColumn,
+        ROW_DROP_ROW => TableAct.RemoveRow,
+        ROW_DROP_COLUMN => TableAct.RemoveColumn,
+        ROW_MERGE_CELLS => TableAct.Merge,
+        _ => TableAct.Split,
+    }
+    match what {
+        ROW_SUGGESTION => Msg.Correct { word: s.spell.offers[offer].clone(), page: page },
+        ROW_IGNORE => Msg.Learn { forever: false, page: page },
+        ROW_LEARN => Msg.Learn { forever: true, page: page },
+        ROW_REPEAT => Msg.DeleteRepeat { page: page },
+        ROW_CUT => Msg.Clip { what: ClipKind.Cut, top: top, page: .Some(page) },
+        ROW_COPY => Msg.Clip { what: ClipKind.Copy, top: top, page: .Some(page) },
+        ROW_PASTE => Msg.Clip { what: ClipKind.Paste, top: top, page: .Some(page) },
+        ROW_MERGE => Msg.Clip { what: ClipKind.PasteMerge, top: top, page: .Some(page) },
+        ROW_TEXT => Msg.Clip { what: ClipKind.PasteText, top: top, page: .Some(page) },
+        ROW_INDENT => Msg.Command { act: Act.Indent { more: true }, page: page },
+        ROW_OUTDENT => Msg.Command { act: Act.Indent { more: false }, page: page },
+        ROW_UPDATE => Msg.Command { act: if in_contents(s) { Act.Contents { update: true } } else { Act.UpdateFields }, page: page },
+        ROW_LINK | ROW_EDIT_LINK => Msg.LinkOpen { field: address },
+        ROW_OPEN_LINK => {
+            let (link, _, _) = s.ed.link_around()
+            Msg.Follow { url: s.ed.address(link) }
+        }
+        ROW_REMOVE_LINK => Msg.LinkRemove { page: page },
+        ROW_COMMENT => Msg.CommentOpen { mode: COMMENT_NEW, field: comment },
+        _ => Msg.Command { act: Act.Table { what: table }, page: page },
+    }
+}
+
+/// The menu itself, at the pointer.
+fn context_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id, comment: ui.Id) {
+    let rows = context_rows(s)
+    let tall: f32 = 8.0
+    for i in 0..rows.len() { tall += CONTEXT_ROW + (if rows[i].parted { CONTEXT_LINE } else { 0.0 }) }
+    // Kept inside the window: to the left of or above the pointer when there is no room.
+    let left = if s.spell.x + CONTEXT_W < v.vp().w { s.spell.x } else { v.vp().w - CONTEXT_W }
+    let top = if s.spell.y + tall < v.vp().h { s.spell.y } else if s.spell.y > tall { s.spell.y - tall } else if v.vp().h > tall { v.vp().h - tall } else { 0.0 }
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        // An open menu keeps keys from the rest of the window.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, top))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: CONTEXT_W }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                let offer: u64 = 0
+                for i in 0..rows.len() {
+                    let row = rows[i]
+                    if row.parted { menu_line(mut v, 100 + i, CONTEXT_W - 8.0) }
+                    let name = if row.what == ROW_SUGGESTION { s.spell.offers[offer].clone() } else { context_name(row.what) }
+                    let w = CONTEXT_W - 8.0
+                    let look = if row.live { pressable(mut v, false) } else { ui.StyleId.none() }
+                    v.row_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: CONTEXT_ROW }, align: ui.Align.Center, gap: 10.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: look }) { mut v =>
+                        picture_of(mut v, "icon", row.icon, 16.0)
+                        let ink = v.style(ui.Style { color: .Some(grey(if row.live { 235u8 } else { 125u8 })), font: ui.Font.sized(13.0, VIEW_FACE) })
+                        v.text_box("name", name, ui.Sizing.Fixed { pt: w - 36.0 }, ui.Sizing.Fixed { pt: 17.0 }, ink)
+                    }
+                    if row.live { v.on_click(context_message(s, row.what, offer, page, address, comment)) }
+                    if row.what == ROW_SUGGESTION { offer += 1 }
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}

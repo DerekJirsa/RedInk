@@ -1,0 +1,124 @@
+namespace redink
+
+// The Windows clipboard's "HTML Format", which Blood's own clipboard calls (plain text
+// only) do not reach. Only the window loop calls these.
+
+pub extern service WinClip {
+    /// The window of this program that has the keyboard, 0 for none.
+    fn window() -> u64 = "GetActiveWindow"
+    fn open(owner: u64) -> i32 = "OpenClipboard"
+    fn close() -> i32 = "CloseClipboard"
+    fn empty() -> i32 = "EmptyClipboard"
+    fn format(@ptr name: Option<[u16]>) -> u32 = "RegisterClipboardFormatW"
+    fn get(format: u32) -> u64 = "GetClipboardData"
+    fn set(format: u32, memory: u64) -> u64 = "SetClipboardData"
+    fn alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn release(memory: u64) -> u64 = "GlobalFree"
+    fn size(memory: u64) -> u64 = "GlobalSize"
+    fn lock(memory: u64) -> u64 = "GlobalLock"
+    fn unlock(memory: u64) -> i32 = "GlobalUnlock"
+    fn nap(milliseconds: u32) = "Sleep"
+}
+
+priv const UNICODE_TEXT: u32 = 13
+priv const MOVEABLE: u32 = 2
+
+/// No copy from elsewhere is larger than this.
+priv const MOST_BYTES: u64 = 16777216
+
+priv fn html_clip_format() -> u32 needs { WinClip } {
+    let units: Vec<u16> = []
+    for c in "HTML Format".chars() {
+        let code: u32 = c
+        units.push(code.to_u16())
+    }
+    units.push(0u16)
+    WinClip.format(.Some(units.view_of()))
+}
+
+/// Another program may hold the clipboard for a moment.
+priv fn open_clipboard(owner: u64) -> bool needs { WinClip } {
+    for _ in 0..50u64 {
+        if WinClip.open(owner) != 0 { return true }
+        WinClip.nap(2u32)
+    }
+    false
+}
+
+/// Gives the open clipboard `data` under `format`.
+priv fn give(format: u32, data: Vec<u8>) -> bool needs { std.Unsafe, WinClip } {
+    let memory = WinClip.alloc(MOVEABLE, data.len())
+    if memory == 0 { return false }
+    let at = WinClip.lock(memory)
+    if at == 0 {
+        let _ = WinClip.release(memory)
+        return false
+    }
+    for i in 0..data.len() { std.ffi.MutPtr<u8>.from_raw(at + i).write(data[i]) }
+    let _ = WinClip.unlock(memory)
+    // The clipboard owns the memory once it has taken it.
+    if WinClip.set(format, memory) != 0 { return true }
+    let _ = WinClip.release(memory)
+    false
+}
+
+/// `text` as UTF-16 with a closing zero, in bytes.
+priv fn utf16_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in text.chars() {
+        let code: u32 = c
+        if code > 0xFFFFu32 {
+            let rest = code - 0x10000u32
+            for unit in [0xD800u32 + rest / 1024u32, 0xDC00u32 + rest % 1024u32] {
+                out.push((unit % 256u32).to_u8())
+                out.push((unit / 256u32).to_u8())
+            }
+        } else {
+            out.push((code % 256u32).to_u8())
+            out.push((code / 256u32).to_u8())
+        }
+    }
+    out.push(0u8)
+    out.push(0u8)
+    out
+}
+
+/// Puts the same copy on the clipboard as plain text and as HTML. False when that could
+/// not be done.
+pub fn write_clipboard(text: str, html: str) -> bool needs { std.Unsafe, WinClip } {
+    let owner = WinClip.window()
+    // Without an owner the clipboard takes no data.
+    if owner == 0 || !open_clipboard(owner) { return false }
+    defer { let _ = WinClip.close() }
+    if WinClip.empty() == 0 { return false }
+    let bytes: Vec<u8> = []
+    for i in 0..html.len() { bytes.push(html.byte(i)) }
+    bytes.push(0u8)
+    let format = html_clip_format()
+    if format != 0u32 {
+        // Plain text is what matters; without the HTML the copy still works.
+        let _ = give(format, bytes)
+    }
+    give(UNICODE_TEXT, utf16_bytes(text))
+}
+
+/// The HTML on the clipboard, when a program put some there.
+pub fn read_clipboard_html() -> Option<str> needs { std.Unsafe, WinClip } {
+    let format = html_clip_format()
+    if format == 0u32 || !open_clipboard(WinClip.window()) { return .None }
+    defer { let _ = WinClip.close() }
+    let memory = WinClip.get(format)
+    if memory == 0 { return .None }
+    let size = WinClip.size(memory)
+    if size == 0 || size > MOST_BYTES { return .None }
+    let at = WinClip.lock(memory)
+    if at == 0 { return .None }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..size {
+        let b = std.ffi.Ptr<u8>.from_raw(at + i).read()
+        if b == 0u8 { break }
+        bytes.push_byte(b)
+    }
+    let _ = WinClip.unlock(memory)
+    .Some(bytes.into_str_lossy())
+}

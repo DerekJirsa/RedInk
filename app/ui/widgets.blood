@@ -46,6 +46,23 @@ fn large(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, w:
     large_button(mut v, mut hint, key, name, icon, w, false, move msg)
 }
 
+/// The Paste button, which pastes, with the arrow under it that opens the other ways.
+fn paste_button(mut v: ui.View<Msg>, mut hint: str, move put: Msg, move open: Msg) {
+    v.col("paste", ui.Box { w: ui.Sizing.Fixed { pt: 46.0 } }) { mut v =>
+        if v.is_hovered(v.scope_id().child("put")) { hint = "Paste (Ctrl+V)" }
+        let look = pressable(mut v, false)
+        v.col("put", ui.Box { w: ui.Sizing.Fixed { pt: 46.0 }, h: ui.Sizing.Fixed { pt: 54.0 }, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, gap: 2.0, style: look }) { mut v =>
+            picture_of(mut v, "icon", .Paste, 32.0)
+            label(mut v, "name", "Paste", 42.0, 16.0, grey(225u8), ui.Font.sized(12.0, VIEW_FACE))
+        }
+        v.on_click(move put)
+        if v.is_hovered(v.scope_id().child("more")) { hint = "Paste options" }
+        let arrow = pressable(mut v, false)
+        v.col("more", ui.Box { w: ui.Sizing.Fixed { pt: 46.0 }, h: ui.Sizing.Fixed { pt: 14.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: arrow }) { mut v => chevron(mut v, "arrow") }
+        v.on_click(move open)
+    }
+}
+
 /// A button on one line: an icon, then its name.
 fn small(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, text: str, w: f32, on: bool, move msg: Msg) {
     if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }

@@ -32,7 +32,7 @@ pub const MENU_ORIENT: u8 = 8
 
 pub const MENU_PAPER: u8 = 9
 
-pub const MENU_SPELL: u8 = 10
+pub const MENU_CONTEXT: u8 = 10
 
 pub const MENU_SHADE: u8 = 11
 
@@ -41,6 +41,8 @@ pub const MENU_BORDER: u8 = 12
 pub const MENU_DATE: u8 = 13
 
 pub const MENU_COLUMNS: u8 = 14
+
+pub const MENU_PASTE: u8 = 15
 
 /// The fonts the list offers.
 priv const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
@@ -90,7 +92,7 @@ priv fn menu_item(mut v: ui.View<Msg>, ix: u64, icon: Icon, name: str, detail: s
 }
 
 /// The line between two parts of a list.
-priv fn menu_line(mut v: ui.View<Msg>, ix: u64, w: f32) {
+fn menu_line(mut v: ui.View<Msg>, ix: u64, w: f32) {
     let line = v.style(ui.Style { bg: .Some(grey(90u8)) })
     v.col_ix(ix, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 7.0 }, justify: ui.Justify.Center }) { mut v =>
         v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 1.0 }, style: line })
@@ -122,6 +124,30 @@ fn border_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     if i == 4 || i == 7 { menu_line(mut v, 20 + i, w - 8.0) }
                     let what = order[i]
                     menu_item(mut v, i, border_icon(what), BORDER_NAMES[what].clone(), "", w - 8.0, what == s.border.to_u64(), Msg.Command { act: Act.Border { what: what.to_u32().to_u8() }, page: page })
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// The other ways to paste, named as Word names them.
+fn paste_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 220.0
+    let names: [str; 3] = ["Keep Source Formatting", "Merge Formatting", "Keep Text Only"]
+    let icons: [Icon; 3] = [Icon.Paste, Icon.PasteMerge, Icon.PasteText]
+    let kinds: [ClipKind; 3] = [ClipKind.Paste, ClipKind.PasteMerge, ClipKind.PasteText]
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        // An open menu keeps keys from the rest of the window.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TAB_H + 68.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(8.0, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..3u64 {
+                    menu_item(mut v, i, icons[i % 3], names[i].clone(), "", w - 8.0, false, Msg.Clip { what: kinds[i % 3], top: s.top, page: .Some(page) })
                 }
             }
         }
@@ -320,58 +346,6 @@ fn date_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                         label(mut v, "text", date_text(DATE_FORMATS[i], s.clock), w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
                     }
                     v.on_click(Msg.Command { act: Act.InsertDate { picture: DATE_FORMATS[i].clone() }, page: page })
-                }
-            }
-        }
-    }
-    v.on_click(Msg.Menu { which: s.menu, page: page })
-}
-
-/// What a right-click on a misspelled word offers, at the pointer.
-fn spell_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
-    let w: f32 = 220.0
-    let names: Vec<str> = []
-    let msgs: u64 = if s.spell.doubled { 1 } else if s.spell.offers.is_empty() { 3 } else { s.spell.offers.len() + 2 }
-    for i in 0..msgs {
-        if s.spell.doubled {
-            names.push("Delete Repeated Word")
-        } else if s.spell.offers.is_empty() && i == 0 {
-            names.push("(no spelling suggestions)")
-        } else if i + 2 == msgs {
-            names.push("Ignore All")
-        } else if i + 1 == msgs {
-            names.push("Add to Dictionary")
-        } else {
-            names.push(s.spell.offers[i].clone())
-        }
-    }
-    let tall = msgs.to_u32().to_f32() * 22.0 + 8.0
-    // Kept inside the window.
-    let left = if s.spell.x + w < v.vp().w { s.spell.x } else { v.vp().w - w }
-    let top = if s.spell.y + tall < v.vp().h { s.spell.y } else { s.spell.y - tall }
-    let backdrop = v.style(ui.Style { overlay: true })
-    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
-        // An open menu keeps keys from the rest of the window.
-        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, top))
-        v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(left, 1.0))
-            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
-            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
-                for i in 0..msgs {
-                    let look = pressable(mut v, false)
-                    v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w - 8.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
-                        label(mut v, "text", names[i].clone(), w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
-                    }
-                    if s.spell.doubled {
-                        v.on_click(Msg.DeleteRepeat { page: page })
-                    } else if i + 2 == msgs {
-                        v.on_click(Msg.Learn { forever: false, page: page })
-                    } else if i + 1 == msgs {
-                        v.on_click(Msg.Learn { forever: true, page: page })
-                    } else if !s.spell.offers.is_empty() {
-                        v.on_click(Msg.Correct { word: s.spell.offers[i].clone(), page: page })
-                    }
                 }
             }
         }

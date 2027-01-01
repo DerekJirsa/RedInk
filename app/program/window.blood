@@ -5,25 +5,36 @@ namespace redink
 // the recovery copy, and the window handle the text clipboard needs.
 
 /// Runs the clipboard half of Cut, Copy and Paste; returns the edit that follows.
-priv fn clipboard(mut s: State, what: ClipKind, host: u64) -> Option<Act> needs { ui.WindowHost } {
+priv fn clipboard(mut s: State, what: ClipKind, host: u64) -> Option<Act> needs { ui.WindowHost, std.Unsafe, WinClip } {
     match what {
-        .Paste => {
+        .Paste | .PasteMerge => {
             if ui.engine.host_clipboard_read(host) is .Some(text) {
+                let merge = what is .PasteMerge
                 // Our own copy keeps its formatting and pictures.
-                if s.copied.matches(text) { return .Some(Act.PasteCopied) }
+                if !merge && s.copied.matches(text) { return .Some(Act.PasteCopied) }
+                if read_clipboard_html() is .Some(html) {
+                    return .Some(Act.PasteHtml { html: html.clone(), text: text.clone(), how: if merge { MERGE } else { KEEP_SOURCE } })
+                }
                 return .Some(Act.Paste { text: text.clone() })
             }
+            s.status = "There is no text on the clipboard"
+            .None
+        }
+        .PasteText => {
+            if ui.engine.host_clipboard_read(host) is .Some(text) { return .Some(Act.Paste { text: text.clone() }) }
             s.status = "There is no text on the clipboard"
             .None
         }
         .Copy | .Cut => {
             let text = s.ed.selected_text()
             if text.is_empty() { return .None }
-            if !ui.engine.host_clipboard_write(host, text) {
+            let copied = s.ed.copied()
+            let html = clipboard_html(s.ed.html_of(copied))
+            if !write_clipboard(text, html) && !ui.engine.host_clipboard_write(host, text) {
                 s.status = "Could not use the clipboard"
                 return .None
             }
-            s.copied = s.ed.copied()
+            s.copied = move copied
             // Cut only removes text that is safely on the clipboard.
             if what is .Cut { .Some(Act.Cut) } else { .None }
         }
@@ -95,7 +106,7 @@ priv fn recovery_dir() -> Option<str> needs { std.sys.Env } {
 }
 
 /// Runs the window while holding a recovery slot, when one can be had.
-pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom } {
+pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom, WinClip, WinWindow } {
     let .Some(dir) = recovery_dir() else { return run_window("") }
     match take_slot(dir) {
         .Some(slot) => {
@@ -109,7 +120,7 @@ pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.s
     }
 }
 
-priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom } {
+priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom, WinClip, WinWindow } {
     let s = blank()
     // As Word does, new comments carry the Windows user's name.
     if std.sys.Env.var("USERNAME") is .Some(name) {
@@ -138,6 +149,13 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
     let speller = open_speller("")
     let opened = false
     let clean = true
+    // The edge being dragged, and whether presses on the edges come to us yet:
+    // 0 until they do, then the window.
+    let drag: Option<EdgeDrag> = .None
+    let hooked: u64 = 0
+    let blink = WinWindow.blink_time()
+    // The next blink leaves the caret showing: it has just moved.
+    let fresh = false
     defer { if !clean { r.abort_turn() } }
 
     while !r.should_exit() {
@@ -146,12 +164,17 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
         r.sh.window(ui.app.MAIN, "RedInk", 1180.0, 820.0)
         r.sh.on_close(Msg.CloseAsked)
         r.sh.every("recovery", std.time.seconds(5), Msg.Tick)
+        // Windows says 0 or all ones for a caret that is not to blink.
+        if blink != 0u32 && blink != 4294967295u32 { r.sh.every("blink", std.time.millis(blink.to_i64()), Msg.Blink) }
+        if drag.is_none() { drag = new_sizing(hooked) }
+        if drag.is_some() { r.sh.every("sizing", std.time.millis(8), Msg.EdgeStep) }
         if s.spell.left && !s.spell.off { r.sh.every("spelling", std.time.millis(30), Msg.SpellMore) }
         r.reconcile_windows()
         if !opened {
             if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
             opened = true
         }
+        if hooked == 0 { hooked = take_over_resizing() }
         let pump = r.begin_pre_shell()
         loop {
             match move pump {
@@ -187,8 +210,28 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                     let sink = r.begin_on_any(slot)
                     s.clock = local_moment()
                     let host = r.window_handle(ui.app.MAIN)
+                    // Whatever the user does shows the caret at once.
+                    let idle = match msg {
+                        .Blink | .EdgeStep | .Tick | .SpellMore | .Over { .. } => true,
+                        _ => false,
+                    }
+                    if !idle {
+                        s.caret_on = true
+                        fresh = true
+                    }
                     match move msg {
+                        .Blink => {
+                            // No caret in a window that has no keyboard.
+                            s.caret_on = WinWindow.active() != 0 && (fresh || !s.caret_on)
+                            fresh = false
+                        }
+                        .EdgeStep => {
+                            if drag is .Some(held) {
+                                if !follow_sizing(hooked, held) { drag = .None }
+                            }
+                        }
                         .Clip { what, top, page } => {
+                            s.menu = 0u8
                             if clipboard(mut s, what, host) is .Some(act) {
                                 update(mut s, Msg.Edit { top: top, act: move act }, mut sink)
                             }

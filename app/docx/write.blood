@@ -209,6 +209,17 @@ priv fn only_space(data: [u8]) -> bool {
     true
 }
 
+/// `rewrite_body` for a body that has no paragraph, which is read as one empty one at
+/// `at`: once anything differs, every paragraph is to be written there, that one too.
+priv fn fill_body(data: [u8], at: u64, prefix: str, new: Rich) -> Vec<u8> fails { DocxError } {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    out.push_bytes(data[0..at])
+    let placed: Vec<Marker> = []
+    push_blocks(mut out, prefix, new, written(new, prefix), 0, new.paragraphs.len(), placed)
+    out.push_bytes(data[at..data.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Returns the document XML with its paragraphs changed to `new`.
 pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
     let scan = scan_body(data)?
@@ -220,6 +231,9 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
     let old_rich = scan.doc.rich()
     let was = written(old_rich, scan.prefix)
     let styled = written(new, scan.prefix)
+    if n == 1 && scan.paras[0].start == scan.paras[0].end && !(m == 1 && same_paragraph(old_rich, was, 0, new, styled, 0)) {
+        return fill_body(data, scan.paras[0].start, scan.prefix, new)?
+    }
 
     let same_places = n == m
     if same_places {
