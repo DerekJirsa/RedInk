@@ -188,6 +188,8 @@ pub struct PageView {
     pub inks: Vec<Vec<Ink>>,
     pub marks: Vec<Mark>,
     pub boxes: Vec<CellBox>,
+    /// Shading and border lines of the paragraphs.
+    pub fills: Vec<Patch>,
     pub widths: Widths,
     pub page: Geometry,
     pub words: u64,
@@ -202,7 +204,8 @@ pub fn empty_view() -> PageView {
     let marks: Vec<Mark> = []
     let boxes: Vec<CellBox> = []
     let stories: Vec<Laid> = []
-    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, widths: helvetica_widths(), page: geometry(PageSetup {}), words: 0, modified: false, stories: move stories }
+    let fills: Vec<Patch> = []
+    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: helvetica_widths(), page: geometry(PageSetup {}), words: 0, modified: false, stories: move stories }
 }
 
 /// How many words the text has: runs of characters between white space.
@@ -229,7 +232,8 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     paginate(mut lines, looks, page.text_h)
     let boxes = cell_boxes(text, looks, lines, page.text_h)
     let stories: Vec<Laid> = []
-    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, widths: move widths, page: page, words: word_count(text.paragraphs), modified: false, stories: move stories }
+    let fills = patches(looks, lines, page.text_w)
+    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(text.paragraphs), modified: false, stories: move stories }
 }
 
 /// How far down its page a header or footer starts.
@@ -271,9 +275,13 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
             shown.boxes[i].page = s.part_page
             shown.boxes[i].y += down
         }
-        let Laid { lines, inks, marks, boxes, height: _ } = move shown
+        for i in 0..shown.fills.len() {
+            shown.fills[i].page = s.part_page
+            shown.fills[i].y += down
+        }
+        let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
         let widths = measure_widths(mut v, s.ed.paragraphs, inks)
-        s.view = PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, widths: move widths, page: page, words: words, modified: modified, stories: move stories }
+        s.view = PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: words, modified: modified, stories: move stories }
         s.behind = move body
     }
     s.stale = false
@@ -331,7 +339,7 @@ priv fn color_of(rgb: u32) -> ui.Color {
 /// Text without a colour of its own is black, and light on a dark page.
 priv fn ink_color(rgb: u32, dark: bool) -> ui.Color { color_of(if dark && rgb == 0u32 { 0xF2F2F2u32 } else { rgb }) }
 
-priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.mark == b.mark }
+priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.mark == b.mark && a.lift == b.lift && a.space == b.space && a.upper == b.upper && a.strikes == b.strikes && a.under == b.under && a.backed == b.backed }
 
 priv fn is_field(piece: str) -> bool { piece == PAGE_FIELD || piece == PAGES_FIELD }
 
@@ -344,6 +352,9 @@ priv fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64
     let to = next_off(text, from)
     if is_gap(text[from..to]) || text[from..to] == PICTURE || (justified && text[from..to] == " ") { return to }
     let look = ink_at(inks, p, from)
+    // Spaced letters are placed one by one, and an underline of words stops at spaces.
+    if look.space != 0.0 || (look.under == LINE_WORDS && text[from..to] == " ") { return to }
+    let justified = justified || look.under == LINE_WORDS
     while to < hi && same_ink(ink_at(inks, p, to), look) && text[to..next_off(text, to)] != PICTURE && !is_gap(text[to..next_off(text, to)]) && !(justified && text[to..next_off(text, to)] == " ") {
         to = next_off(text, to)
     }
@@ -358,7 +369,11 @@ priv fn stretch_right(mut v: ui.View<Msg>, x: f32, after_tab: f32, piece: str, i
     if piece == PAGE_BREAK { return x }
     if is_field(piece) { return x + ink.fixed }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
-    x + exact_width(mut v, piece, ink)
+    let spaced: f32 = 0.0
+    if ink.space != 0.0 {
+        for _ in piece.chars() { spaced += ink.space }
+    }
+    x + exact_width(mut v, shown_text(piece, ink), ink) + spaced
 }
 
 /// Where the pen is, as drawn, at offset `hi` of the line.
@@ -774,6 +789,103 @@ priv fn draw_waves(s: State, mut v: ui.View<Msg>, line: Line, z: f32) {
     }
 }
 
+/// The lines through and under a stretch `wide` from `x`, on a line `high` whose
+/// baseline is `baseline` down it.
+priv fn draw_rules(mut v: ui.View<Msg>, x: f32, wide: f32, baseline: f32, ink: Ink, color: ui.Color, high: f32, z: f32) {
+    let rules = rules_of(ink)
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        // A strike goes with raised text; an underline of superscript stays put.
+        let base = if !rule.strike && ink.script != 0u8 { baseline } else { baseline - ink.lift }
+        let tall = ui.Sizing.Fixed { pt: high * z }
+        v.col_ix(i, ui.Box { h: tall }) { mut v =>
+            if rule.wavy {
+                let reach = rule.thick * 0.75
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (base + rule.top - reach) * z } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: (reach * 2.0 + rule.thick) * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                    v.canvas("wave", ui.Size { w: wide * z, h: (reach * 2.0 + rule.thick) * z }) { mut c, _t =>
+                        let at: f32 = 0.0
+                        let up = true
+                        while at < wide {
+                            let next = if at + rule.period / 2.0 < wide { at + rule.period / 2.0 } else { wide }
+                            let from: f32 = if up { 0.0 } else { reach * 2.0 }
+                            let to: f32 = if up { reach * 2.0 } else { 0.0 }
+                            c.line(ui.canvas.Pt.new(at * z, (from + rule.thick / 2.0) * z), ui.canvas.Pt.new(next * z, (to + rule.thick / 2.0) * z), ui.canvas.StrokeStyle { width: rule.thick * z, ink: color })
+                            at = next
+                            up = !up
+                        }
+                    }
+                }
+            } else {
+                let paint = v.style(ui.Style { bg: .Some(color) })
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (base + rule.top) * z } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: rule.thick * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: rule.thick * z } })
+                    // The dashes, each after the gap that follows the one before.
+                    let at: f32 = 0.0
+                    let n: u64 = 0
+                    while at < wide {
+                        let long = if rule.period > 0.0 && at + rule.dash < wide { rule.dash } else { wide - at }
+                        let step = if rule.period > 0.0 { rule.period } else { long }
+                        v.row_ix(n, ui.Box { w: ui.Sizing.Fixed { pt: step * z }, h: ui.Sizing.Fixed { pt: rule.thick * z } }) { mut v =>
+                            v.rect("dash", ui.Box { w: ui.Sizing.Fixed { pt: long * z }, h: ui.Sizing.Fixed { pt: rule.thick * z }, style: paint })
+                        }
+                        if rule.period <= 0.0 { break }
+                        at += rule.period
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One rectangle of shading or border, `down` below the top of the document.
+priv fn draw_fill(mut v: ui.View<Msg>, ix: u64, p: Patch, page: Geometry, down: f32, z: f32, dark: bool) {
+    let paint = v.style(ui.Style { bg: .Some(ink_color(p.color, dark)) })
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (down + p.y) * z } })
+        v.row("fill", ui.Box { h: ui.Sizing.Fixed { pt: p.h * z } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(page.left + p.x) * z }, h: ui.Sizing.Fixed { pt: p.h * z } })
+            v.rect("patch", ui.Box { w: ui.Sizing.Fixed { pt: p.w * z }, h: ui.Sizing.Fixed { pt: p.h * z }, style: paint })
+        }
+    }
+}
+
+/// The shading and borders on the pages in view: of what is edited, of the headers and
+/// footers, and of the body while one of those is edited.
+priv fn draw_fills(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, pages: u64) {
+    let page = s.view.page
+    let z = f.zoom
+    let n: u64 = 0
+    for p in 0..pages {
+        let sheet = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP)
+        if (sheet + page.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        for i in 0..s.view.fills.len() {
+            if s.view.fills[i].page != p { continue }
+            draw_fill(mut v, n, s.view.fills[i], page, sheet + page.top, z, s.dark_page)
+            n += 1
+        }
+        if s.part != 0 {
+            for i in 0..s.behind.fills.len() {
+                if s.behind.fills[i].page != p { continue }
+                draw_fill(mut v, n, s.behind.fills[i], page, sheet + page.top, z, s.dark_page)
+                n += 1
+            }
+        }
+        for part in 0..2u64 {
+            let at = heads.story_for(part * FOOTER, p)
+            if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
+            let top = story_top(heads, at, s.view.stories[at].height, page)
+            for i in 0..s.view.stories[at].fills.len() {
+                draw_fill(mut v, n, s.view.stories[at].fills[i], page, sheet + top, z, s.dark_page)
+                n += 1
+            }
+        }
+    }
+}
+
 /// A line's list marker, text, pictures and underlines. Returns where the pen ends.
 priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, textures: Vec<ui.ImageId>, line: Line, z: f32, dark: bool, faded: bool, page_label: str, pages_label: str) -> f32 {
     let text = paragraphs[line.para]
@@ -809,7 +921,7 @@ priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, te
         let x = onto(view.page.left + drawn_x(line, text, pen, start))
         // A stretched space is wider than the pen's step.
         let wide = onto(view.page.left + drawn_x(line, text, next, end)) - x
-        let above = baseline - (if look.face != 0 { look.up } else { size_px(look.size) * ASCENT_PART })
+        let above = baseline - look.lift - (if look.face != 0 { look.up } else { size_px(look.size) * ASCENT_PART })
         let box_h = if look.face != 0 { look.up + look.tail } else { size_px(look.size) * 1.15 }
         if look.pic_w > 0.0 {
             let top = baseline - look.pic_h
@@ -828,26 +940,19 @@ priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, te
                 }
             }
         } else if piece != "\t" {
-            let ink = v.style(ui.Style { color: .Some(ink_color(shade_of(look.color, faded), dark && look.mark == 0u32)), font: text_font(look, z) })
+            let ink = v.style(ui.Style { color: .Some(ink_color(shade_of(look.color, faded), dark && look.mark == 0u32 && !look.backed)), font: text_font(look, z) })
             v.col_ix(n * 2, ui.Box { h: tall }) { mut v =>
                 v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above * z } })
                 v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h * z } }) { mut v =>
                     v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: box_h * z } })
-                    let shown = if piece == PAGE_FIELD { page_label.clone() } else if piece == PAGES_FIELD { pages_label.clone() } else { piece.clone() }
+                    let shown = if piece == PAGE_FIELD { page_label.clone() } else if piece == PAGES_FIELD { pages_label.clone() } else { shown_text(piece, look) }
                     v.text_box("t", shown, ui.Sizing.Fixed { pt: (view.page.text_w + 80.0) * z }, ui.Sizing.Fixed { pt: box_h * z }, ink)
                 }
             }
         }
-        if (look.flags & UNDERLINE) != 0u8 && look.pic_w == 0.0 {
-            let rule = v.style(ui.Style { bg: .Some(ink_color(shade_of(look.color, faded), dark && look.mark == 0u32)) })
-            let thick = size_px(look.size) / 15.0 * z
-            v.col_ix(n * 2 + 1, ui.Box { h: tall }) { mut v =>
-                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (baseline + 1.5) * z } })
-                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: thick } }) { mut v =>
-                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: thick } })
-                    v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: wide * z }, h: ui.Sizing.Fixed { pt: thick }, style: rule })
-                }
-            }
+        if look.pic_w == 0.0 && !(look.under == LINE_WORDS && piece == " ") {
+            let color = ink_color(shade_of(look.color, faded), dark && look.mark == 0u32 && !look.backed)
+            v.stack_ix(n * 2 + 1, ui.Box { h: tall }) { mut v => draw_rules(mut v, x, wide, baseline, look, color, line.h, z) }
         }
         pen = next
         start = end
@@ -931,7 +1036,7 @@ priv fn draw_stories(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, page
             let at = heads.story_for(part * FOOTER, p)
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
             let top = story_top(heads, at, s.view.stories[at].height, page)
-            let story = PageView { lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
+            let story = PageView { lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
             for i in 0..story.lines.len() {
                 let line = story.lines[i]
                 v.col_ix(p * 4096 + at * 256 + i, ui.Box {}) { mut v =>
@@ -1094,6 +1199,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
                 sheet += (page.height + VIEW_GAP) * z
             }
         }
+        v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, heads, frame, pages) }
         // The borders of the table cells, under the text.
         let ruled = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
         v.stack("borders", ui.Box { w: wide, h: inside }) { mut v =>

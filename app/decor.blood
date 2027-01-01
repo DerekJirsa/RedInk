@@ -1,0 +1,306 @@
+namespace redink
+
+// Character and paragraph formatting that is shown but not edited here: strikethrough,
+// superscript, subscript, capitals, spacing, raised text, shading, the kinds of
+// underline, and paragraph borders. The measures are what Word's own PDF has
+// (docs/word-analysis.md, section 29), as parts of the text's size.
+
+pub const LINE_NONE: u8 = 0
+pub const LINE_SINGLE: u8 = 1
+pub const LINE_DOUBLE: u8 = 2
+pub const LINE_THICK: u8 = 3
+pub const LINE_DOTTED: u8 = 4
+pub const LINE_DASHED: u8 = 5
+pub const LINE_WAVY: u8 = 6
+pub const LINE_WORDS: u8 = 7
+
+pub const SUPER: u8 = 1
+pub const SUB: u8 = 2
+
+/// Superscript and subscript are this much of the size, and move by these parts of it.
+pub const SCRIPT_PART: f32 = 0.65
+pub const SUPER_LIFT: f32 = 0.35
+pub const SUB_DROP: f32 = 0.08
+/// Small capitals are this much of the size.
+pub const SMALL_PART: f32 = 0.8
+
+/// What a run says about itself beyond bold, italic, size and colour.
+@derive(Copy)
+pub struct Deco {
+    pub strikes: u8 = 0,
+    pub under: u8 = 0,
+    pub script: u8 = 0,
+    pub caps: bool = false,
+    pub small: bool = false,
+    /// Extra room after each character, in pixels.
+    pub spacing: f32 = 0.0,
+    /// How far the text is raised, or lowered when negative, in half-points.
+    pub raised: f32 = 0.0,
+    /// The shading behind it: 0 for none, else `MARKED` and its colour.
+    pub shade: u32 = 0,
+}
+
+priv fn turned_on(value: str) -> bool { !(value == "0" || value == "false" || value == "off" || value == "none") }
+
+/// A number that may be negative.
+priv fn signed_number(value: str) -> f32 {
+    let below = value.starts_with("-")
+    let digits = if below { value[1..value.len()].clone() } else { value.clone() }
+    let n = std.num.parse_u64(digits) catch { _ => 0 }
+    if n > 31680 { return 0.0 }
+    let v = n.to_f64().to_f32()
+    if below { 0.0 - v } else { v }
+}
+
+priv fn underline_kind(value: str) -> u8 {
+    if value.is_empty() || value == "none" { return LINE_NONE }
+    if value == "double" { return LINE_DOUBLE }
+    if value == "thick" { return LINE_THICK }
+    if value == "words" { return LINE_WORDS }
+    if value.starts_with("dotted") { return LINE_DOTTED }
+    if value.starts_with("dash") || value.starts_with("dot") { return LINE_DASHED }
+    if value.starts_with("wav") { return LINE_WAVY }
+    LINE_SINGLE
+}
+
+/// The colour of a `w:shd` element: its fill. Patterns are not shown.
+pub fn shade_fill(element: str) -> u32 {
+    let fill = attr_of(element, "fill") ?? ""
+    let colour = run_of("<w:rPr><w:color w:val=\"${fill}\"/></w:rPr>").color
+    if fill == "auto" { return 0 }
+    if colour is .Some(c) { MARKED | c } else { 0u32 }
+}
+
+/// Applies what the `w:rPr` element `rpr` states.
+pub fn apply_deco(mut deco: Deco, rpr: str) {
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        let element = rpr[kids[i].start..kids[i].end].clone()
+        let name = kids[i].name
+        let value = attr_of(element, "val") ?? ""
+        if name == "strike" {
+            if turned_on(value) { deco.strikes = 1 } else if deco.strikes == 1 { deco.strikes = 0 }
+        }
+        if name == "dstrike" {
+            if turned_on(value) { deco.strikes = 2 } else if deco.strikes == 2 { deco.strikes = 0 }
+        }
+        if name == "u" { deco.under = underline_kind(value) }
+        if name == "vertAlign" { deco.script = if value == "superscript" { SUPER } else if value == "subscript" { SUB } else { 0u8 } }
+        if name == "caps" { deco.caps = turned_on(value) }
+        if name == "smallCaps" { deco.small = turned_on(value) }
+        // Twentieths of a point.
+        if name == "spacing" { deco.spacing = signed_number(value) / 15.0 }
+        if name == "position" { deco.raised = signed_number(value) }
+        if name == "shd" { deco.shade = shade_fill(element) }
+    }
+}
+
+/// The capital of a Latin letter; anything else as it is.
+pub fn capital(code: u32) -> u32 {
+    if (code >= 97 && code <= 122) || (code >= 224 && code <= 254 && code != 247) { code - 32 } else { code }
+}
+
+pub fn in_capitals(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        out.push(std.text.from_scalar(capital(code)))
+    }
+    out
+}
+
+/// A piece of text as it is drawn.
+pub fn shown_text(piece: str, ink: Ink) -> str { if ink.upper { in_capitals(piece) } else { piece.clone() } }
+
+/// Gives `ink`, for the character `code`, the look that `deco` adds.
+pub fn decorated(ink: Ink, deco: Deco, code: u32) -> Ink {
+    let out = ink
+    out.full = ink.size
+    out.strikes = deco.strikes
+    // The underline switch decides whether there is one; the run says of what kind.
+    out.under = if (ink.flags & UNDERLINE) == 0u8 { LINE_NONE } else if deco.under == LINE_NONE { LINE_SINGLE } else { deco.under }
+    out.space = deco.spacing
+    out.lift = deco.raised * 2.0 / 3.0
+    let part: f32 = 1.0
+    if deco.script != 0u8 {
+        part = SCRIPT_PART
+        out.script = deco.script
+        out.lift += if deco.script == SUPER { size_px(ink.size) * SUPER_LIFT } else { 0.0 - size_px(ink.size) * SUB_DROP }
+    }
+    if deco.caps {
+        out.upper = true
+    } else if deco.small && capital(code) != code {
+        out.upper = true
+        part = part * SMALL_PART
+    }
+    if part != 1.0 {
+        let half = (ink.size.to_u64().to_f64().to_f32() * part + 0.5).to_f64().to_u64()
+        out.size = (half % 65536).to_u32().to_u16()
+    }
+    if out.mark == 0u32 { out.mark = deco.shade }
+    out
+}
+
+/// A straight or patterned line along a stretch of text, from `top` below its baseline.
+@derive(Copy)
+pub struct Rule {
+    pub top: f32,
+    pub thick: f32,
+    /// The length of a dash and from one dash to the next; 0 for an unbroken line.
+    pub dash: f32 = 0.0,
+    pub period: f32 = 0.0,
+    pub wavy: bool = false,
+    /// A strike goes with raised text; an underline stays where the line has it.
+    pub strike: bool = false,
+}
+
+/// The lines through and under text that looks like `ink`.
+pub fn rules_of(ink: Ink) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    let s = size_px(ink.size)
+    if ink.strikes == 1u8 { out.push(Rule { top: 0.0 - s * 0.258, thick: s * 0.05, strike: true }) }
+    if ink.strikes == 2u8 {
+        out.push(Rule { top: 0.0 - s * 0.306, thick: s * 0.048, strike: true })
+        out.push(Rule { top: 0.0 - s * 0.21, thick: s * 0.048, strike: true })
+    }
+    let kind = ink.under
+    if kind == LINE_SINGLE || kind == LINE_WORDS { out.push(Rule { top: s * 0.108, thick: s * 0.072 }) }
+    if kind == LINE_DOUBLE {
+        out.push(Rule { top: s * 0.054, thick: s * 0.036 })
+        out.push(Rule { top: s * 0.144, thick: s * 0.036 })
+    }
+    if kind == LINE_THICK { out.push(Rule { top: s * 0.054, thick: s * 0.09 }) }
+    if kind == LINE_DOTTED { out.push(Rule { top: s * 0.108, thick: s * 0.072, dash: s * 0.072, period: s * 0.144 }) }
+    if kind == LINE_DASHED { out.push(Rule { top: s * 0.108, thick: s * 0.072, dash: s * 0.198, period: s * 0.294 }) }
+    // The wave's middle is at `top`; it goes `thick * 0.75` either way, and a wave is `period` long.
+    if kind == LINE_WAVY { out.push(Rule { top: s * 0.08, thick: s * 0.036, period: s * 0.12, wavy: true }) }
+    out
+}
+
+/// One side of a paragraph's border.
+@derive(Copy)
+pub struct Edge {
+    /// 0 for no line.
+    pub width: f32 = 0.0,
+    /// From the text to the line.
+    pub space: f32 = 0.0,
+    pub color: u32 = 0,
+}
+
+priv fn edge_of(element: str) -> Edge {
+    let value = attr_of(element, "val") ?? ""
+    if !turned_on(value) || value == "nil" { return Edge {} }
+    // The width is in eighths of a point, the space in points.
+    let eighths = signed_number(attr_of(element, "sz") ?? "4")
+    let points_ = signed_number(attr_of(element, "space") ?? "0")
+    let fill = shade_fill("<w:shd w:fill=\"${attr_of(element, "color") ?? "auto"}\"/>")
+    Edge { width: eighths / 6.0, space: points_ * 4.0 / 3.0, color: if fill == 0u32 { 0u32 } else { fill - MARKED } }
+}
+
+/// The border and shading of a paragraph.
+@derive(Copy)
+pub struct Frame4 {
+    pub top: Edge = Edge {},
+    pub bottom: Edge = Edge {},
+    pub left: Edge = Edge {},
+    pub right: Edge = Edge {},
+    pub between: Edge = Edge {},
+    pub fill: u32 = 0,
+}
+
+/// Applies the `w:pBdr` element `element`: each side it names replaces the one there.
+pub fn apply_borders(mut frame: Frame4, element: str) {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        let side = element[kids[i].start..kids[i].end].clone()
+        let name = kids[i].name
+        if name == "top" { frame.top = edge_of(side) }
+        if name == "bottom" { frame.bottom = edge_of(side) }
+        if name == "left" || name == "start" { frame.left = edge_of(side) }
+        if name == "right" || name == "end" { frame.right = edge_of(side) }
+        if name == "between" { frame.between = edge_of(side) }
+    }
+}
+
+priv fn same_edge(a: Edge, b: Edge) -> bool { a.width == b.width && a.space == b.space && a.color == b.color }
+
+priv fn framed(f: Frame4) -> bool { f.fill != 0u32 || f.top.width > 0.0 || f.bottom.width > 0.0 || f.left.width > 0.0 || f.right.width > 0.0 || f.between.width > 0.0 }
+
+/// True when two neighbouring paragraphs share one border and shading.
+pub fn one_frame(a: ParaLook, b: ParaLook) -> bool {
+    let x = a.frame
+    let y = b.frame
+    framed(x) && x.fill == y.fill && same_edge(x.top, y.top) && same_edge(x.bottom, y.bottom) && same_edge(x.left, y.left) && same_edge(x.right, y.right) && same_edge(x.between, y.between) && a.left == b.left && a.right == b.right && a.row == b.row && a.cell_x == b.cell_x
+}
+
+/// The room a border takes above the first line of paragraph `p`.
+pub fn room_over(looks: Vec<ParaLook>, p: u64) -> f32 {
+    if p >= looks.len() { return 0.0 }
+    let joins = p > 0 && one_frame(looks[p - 1], looks[p])
+    let edge = if joins { looks[p].frame.between } else { looks[p].frame.top }
+    if edge.width > 0.0 { edge.width + edge.space } else { 0.0 }
+}
+
+/// The room a border takes below the last line of paragraph `p`.
+pub fn room_under(looks: Vec<ParaLook>, p: u64) -> f32 {
+    if p >= looks.len() || (p + 1 < looks.len() && one_frame(looks[p], looks[p + 1])) { return 0.0 }
+    let edge = looks[p].frame.bottom
+    if edge.width > 0.0 { edge.width + edge.space } else { 0.0 }
+}
+
+/// A filled rectangle of a border or shading, from the corner of its page's text area.
+@derive(Copy)
+pub struct Patch {
+    pub page: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: u32,
+}
+
+/// What Word leaves between the text area and a border or shading.
+priv const BESIDE: f32 = 1.89
+
+/// The shading and border lines of the placed lines, on a text area `text_w` wide.
+pub fn patches(looks: Vec<ParaLook>, lines: Vec<Line>, text_w: f32) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let p = lines[i].para
+        if p >= looks.len() || !framed(looks[p].frame) {
+            i += 1
+            continue
+        }
+        // The lines of one frame on one page.
+        let page = lines[i].page
+        let j = i + 1
+        while j < lines.len() && lines[j].page == page && (lines[j].para == lines[j - 1].para || one_frame(looks[lines[j - 1].para], looks[lines[j].para])) { j += 1 }
+        let look = looks[p]
+        let f = look.frame
+        let first = if look.first < 0.0 { look.first } else { 0.0 }
+        let left = look.cell_x + look.left + first - BESIDE - f.left.space
+        let right = look.cell_x + (if look.cell_w > 0.0 { look.cell_w } else { text_w }) - look.right + BESIDE + f.right.space
+        // Where the frame begins and ends on this page.
+        let starts = lines[i].start == 0 && (p == 0 || !one_frame(looks[p - 1], look))
+        let end = lines[j - 1].para
+        let ends = (j == lines.len() || lines[j].para != end) && (end + 1 >= looks.len() || !one_frame(looks[end], looks[end + 1]))
+        let top = lines[i].y - (if starts { f.top.space } else { 0.0 })
+        let bottom = lines[j - 1].y + lines[j - 1].h + (if ends { f.bottom.space } else { 0.0 })
+        if f.fill != 0u32 { out.push(Patch { page: page, x: left, y: top, w: right - left, h: bottom - top, color: f.fill - MARKED }) }
+        let outer = left - f.left.width
+        let across = right + f.right.width - outer
+        if starts && f.top.width > 0.0 { out.push(Patch { page: page, x: outer, y: top - f.top.width, w: across, h: f.top.width, color: f.top.color }) }
+        if ends && f.bottom.width > 0.0 { out.push(Patch { page: page, x: outer, y: bottom, w: across, h: f.bottom.width, color: f.bottom.color }) }
+        if f.left.width > 0.0 { out.push(Patch { page: page, x: outer, y: top, w: f.left.width, h: bottom - top, color: f.left.color }) }
+        if f.right.width > 0.0 { out.push(Patch { page: page, x: right, y: top, w: f.right.width, h: bottom - top, color: f.right.color }) }
+        if f.between.width > 0.0 {
+            for k in i + 1..j {
+                if lines[k].para == lines[k - 1].para { continue }
+                out.push(Patch { page: page, x: left, y: lines[k].y - f.between.space - f.between.width, w: right - left, h: f.between.width, color: f.between.color })
+            }
+        }
+        i = j
+    }
+    out
+}

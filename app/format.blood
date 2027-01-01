@@ -282,8 +282,10 @@ pub fn kept_font(rpr: str) -> str {
     let out = if font.is_empty() { "" } else { with_font("", font) }
     let color = element_of(rpr, "color")
     if !color.is_empty() { out = with_element(out, "color", color) }
-    let highlight = element_of(rpr, "highlight")
-    if !highlight.is_empty() { out = with_element(out, "highlight", highlight) }
+    for name in ["caps", "smallCaps", "strike", "dstrike", "spacing", "position", "highlight", "shd", "vertAlign"] {
+        let element = element_of(rpr, name)
+        if !element.is_empty() { out = with_element(out, name, element) }
+    }
     if run_of(rpr).style == LINK_STYLE_ID { out = with_link_style(out, true) }
     out
 }

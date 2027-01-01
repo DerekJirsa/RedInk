@@ -68,8 +68,22 @@ pub struct Ink {
     pub down: f32 = 0.0,
     /// A width decided beforehand: a header's tab to its stop, or a page number.
     pub fixed: f32 = 0.0,
-    /// The highlight behind it, as `RunLook.highlight`.
+    /// The highlight or shading behind it, as `RunLook.highlight`.
     pub mark: u32 = 0,
+    /// The size the line is as tall as, when `size` is smaller than it; else 0.
+    pub full: u16 = 0,
+    /// How far above the baseline it is drawn, and of that, `script` says why.
+    pub lift: f32 = 0.0,
+    pub script: u8 = 0,
+    /// Extra room after each character.
+    pub space: f32 = 0.0,
+    /// Drawn in capitals.
+    pub upper: bool = false,
+    pub strikes: u8 = 0,
+    /// The kind of underline, `LINE_NONE` for none.
+    pub under: u8 = 0,
+    /// On a shaded paragraph.
+    pub backed: bool = false,
 }
 
 /// Word's single line spacing for 11 pt Arial (1.15 times the size).
@@ -97,7 +111,8 @@ pub fn width_of(w: Widths, text: str, ink: Ink) -> f32 {
     let total: f32 = 0.0
     for c in text.chars() {
         let code: u32 = c
-        total += w.advance.lookup(width_key(code, ink.flags)) ?? w.other
+        let drawn = if ink.upper { capital(code) } else { code }
+        total += w.advance.lookup(width_key(drawn, ink.flags)) ?? w.other
     }
     total * size_px(ink.size) / size_px(22u16)
 }
@@ -118,8 +133,12 @@ pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
     }
     if piece == PAGE_BREAK || piece == "\n" { return x }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
-    if ink.face != 0 { return x + ink.wide }
-    x + width_of(w, piece, ink)
+    let spaced: f32 = 0.0
+    if ink.space != 0.0 {
+        for _ in piece.chars() { spaced += ink.space }
+    }
+    if ink.face != 0 { return x + ink.wide + spaced }
+    x + width_of(w, piece, ink) + spaced
 }
 
 /// `advance`, with a hanging indent: a tab before it goes there, past any other stop.
@@ -194,17 +213,23 @@ priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u
     let size: u16 = 0
     let last = if end == paragraphs[p].len() { end + 1 } else { end }
     for k in start..last {
-        let here = ink_at(inks, p, k).size
+        let here = line_size(ink_at(inks, p, k))
         if here > size { size = here }
     }
-    if size == 0u16 { size = ink_at(inks, p, start).size }
+    if size == 0u16 { size = line_size(ink_at(inks, p, start)) }
+    let over: f32 = 0.0
+    let below_by: f32 = 0.0
     let up: f32 = 0.0
     let tail: f32 = 0.0
     let down: f32 = 0.0
     let fonts = false
     for k in start..(if last > start { last } else { start + 1 }) {
         let ink = ink_at(inks, p, k)
-        let px = size_px(ink.size)
+        let px = size_px(line_size(ink))
+        if ink.script == 0u8 {
+            over = larger(over, ink.lift)
+            below_by = larger(below_by, 0.0 - ink.lift)
+        }
         let above = if ink.face != 0 { ink.up } else { px * ASCENT_PART }
         let below = if ink.face != 0 { ink.tail } else { px * LINE_H / 22.0 * 1.5 - above }
         up = larger(up, above)
@@ -218,8 +243,10 @@ priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u
         up = size_px(size) * ASCENT_PART
         down = size_px(size) * DESCENT_PART
     }
-    Line { para: p, start: start, end: end, breaks: breaks, size: size, tall: tall, up: up, down: down }
+    Line { para: p, start: start, end: end, breaks: breaks, size: size, tall: tall + over + below_by, up: up + over, down: down + below_by }
 }
+
+priv fn line_size(ink: Ink) -> u16 { if ink.full != 0u16 { ink.full } else { ink.size } }
 
 /// Breaks the paragraphs into lines that fit between the indents on a text area `max`
 /// wide, at spaces where possible, and aligns them. '\n' inside a paragraph always
@@ -396,6 +423,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         } else {
             down += larger(after, look.before)
         }
+        down += room_over(looks, p)
         let j = paragraph_end(lines, i, to)
         let next = i
         while next < j {
@@ -425,6 +453,9 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             }
         }
         after = look.after
+        let under = room_under(looks, p)
+        down += under
+        if under > 0.0 && on == end_page && down > end_y { end_y = down }
         i = j
     }
     page = end_page
@@ -480,9 +511,11 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
             }
         }
 
+        if starts { gap += room_over(looks, p) }
+        let under = if j == lines.len() || lines[j].para != p { room_under(looks, p) } else { 0.0 }
         let next = i
         while next < j {
-            let room = text_h - y - gap + 0.05
+            let room = text_h - y - gap - under + 0.05
             let remaining = j - next
             let take: u64 = 0
             let used: f32 = 0.0
@@ -510,6 +543,7 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
                 y = 0.0
             }
         }
+        y += under
         after = look.after
         if lines[j - 1].breaks {
             page += 1
@@ -645,7 +679,8 @@ priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, librar
         let glyph: u64 = 0
         for c in line[k..end].chars() {
             let code: u32 = c
-            glyph = library[found - 1].faces[style].glyph(code.to_u64())
+            let drawn = if row[k].upper { capital(code) } else { code }
+            glyph = library[found - 1].faces[style].glyph(drawn.to_u64())
         }
         let units = library[found - 1].faces[style].advance(glyph).to_f64().to_f32()
         row[k].wide = units * px / upm
@@ -695,6 +730,15 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
         by_para.push(look)
     }
 
+    // What each paragraph style says of the runs in it.
+    let styled: Vec<Deco> = []
+    for i in 0..text.paras.len() {
+        let chain = style_runs(text.sheet, text.paras[i].style)
+        let deco = Deco {}
+        for k in 0..chain.len() { apply_deco(mut deco, chain[k]) }
+        styled.push(deco)
+    }
+
     let looks: Vec<ParaLook> = []
     let inks: Vec<Vec<Ink>> = []
     for p in 0..text.paragraphs.len() {
@@ -704,6 +748,9 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
         // Runs of one format share their look.
         let last: u64 = text.formats.len()
         let ink = Ink {}
+        let deco = Deco {}
+        let chars = text.paragraphs[p]
+        let code: u32 = 0
         for k in 0..text.styles[p].len() {
             let n = text.styles[p][k].to_u64()
             if n != last {
@@ -722,9 +769,21 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                 flags = (flags & (255u8 ^ text.formats[n].set)) | (text.formats[n].flags & text.formats[n].set)
                 if text.formats[n].size != 0u16 { size = text.formats[n].size }
                 if runs[n].color is .Some(c) { color = c }
-                ink = Ink { flags: flags, size: size, color: color, mark: runs[n].highlight }
+                ink = Ink { flags: flags, size: size, color: color, mark: runs[n].highlight, backed: look.frame.fill != 0u32 }
+                deco = styled[text.props[p].to_u64()]
+                if !runs[n].style.is_empty() {
+                    if text.sheet.find(runs[n].style) is .Some(at) { apply_deco(mut deco, text.sheet.list[at].rpr) }
+                }
+                apply_deco(mut deco, text.formats[n].rpr)
             }
-            row.push(ink)
+            // All bytes of a character look as its first says.
+            if k < chars.len() && chars.is_char_boundary(k) {
+                for c in chars[k..next_off(chars, k)].chars() {
+                    let scalar: u32 = c
+                    code = scalar
+                }
+            }
+            row.push(decorated(ink, deco, code))
         }
         if !library.is_empty() {
             let chain = style_runs(text.sheet, text.paras[text.props[p].to_u64()].style)

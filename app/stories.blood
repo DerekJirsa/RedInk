@@ -9,6 +9,8 @@ pub struct Laid {
     pub inks: Vec<Vec<Ink>>,
     pub marks: Vec<Mark>,
     pub boxes: Vec<CellBox>,
+    /// Its shading and border lines.
+    pub fills: Vec<Patch>,
     pub height: f32,
 }
 
@@ -80,7 +82,9 @@ pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, 
     }
     let boxes = cell_boxes(text, looks, lines, 1000000.0)
     let last = lines[lines.len() - 1]
-    Laid { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, height: last.y + last.h }
+    let fills = patches(looks, lines, page.text_w)
+    let height = last.y + last.h + room_under(looks, last.para)
+    Laid { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, height: height }
 }
 
 /// The paper and margins the body gets: a tall header or footer pushes it away.

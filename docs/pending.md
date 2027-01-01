@@ -21,8 +21,10 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 ## Real Word documents (28), worst first
 
 - [x] Typing in paragraphs with bookmarks, comments or note references
-- [ ] Show strikethrough, superscript, subscript, small caps, character spacing and shading
-- [ ] Show paragraph borders and shading
+- [x] Show strikethrough, superscript, subscript, small caps, spacing, shading and underline styles (29)
+- [x] Show paragraph borders and shading (29)
+- [ ] Buttons for strikethrough, superscript and subscript, borders and shading
+- [ ] Border styles other than a single line; hidden text
 - [ ] Edit around fields (a table of contents, a date)
 - [ ] Next-page section breaks: show them and edit the paragraph that holds one
 - [ ] Edit the paragraph a floating picture or text box hangs from; show them
@@ -96,7 +98,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 ### Text and paragraphs (15 to 17)
 
 - [ ] Tab stops set in the file, character-based indents, right-to-left text, distributed alignment
-- [ ] Character spacing, columns, page settings of earlier sections
+- [ ] Columns, page settings of earlier sections
 - [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
 
 ### Fonts and PDF (20)

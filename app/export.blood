@@ -66,18 +66,58 @@ priv fn push_length(mut out: std.bytes.Bytes, v: u64) {
     out.push_byte('0' + (part % 10).to_u8())
 }
 
-/// A line under `wide` thousandths of the baseline `y`, for text of `size` half-points.
-priv fn underline(mut page: std.bytes.Bytes, at: u64, y: u64, wide: u64, size: u16) {
-    let points_: u64 = size.to_u64() * 500
-    push_length(mut page, at)
+priv fn rectangle(mut page: std.bytes.Bytes, x: u64, y: u64, wide: u64, tall: u64) {
+    push_length(mut page, x)
     page.push_byte(' ')
-    push_length(mut page, y - points_ * 145 / 1000)
+    push_length(mut page, y)
     page.push_byte(' ')
     push_length(mut page, wide)
     page.push_byte(' ')
-    push_length(mut page, points_ * 55 / 1000)
+    push_length(mut page, tall)
     page.push_str(" re f\n")
 }
+
+/// The lines through and under a stretch `wide` pixels long from `x`, on the baseline `y`.
+priv fn print_rules(mut page: std.bytes.Bytes, x: f32, wide: f32, y: u64, ink: Ink) {
+    let rules = rules_of(ink)
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        // A strike goes with raised text, an underline does not.
+        let base = if rule.strike { lifted(y, ink.lift) } else if ink.script != 0u8 { y } else { lifted(y, ink.lift) }
+        let top = lifted(base, 0.0 - rule.top)
+        if rule.wavy {
+            push_length(mut page, points(rule.thick))
+            page.push_str(" w ")
+            let at: f32 = 0.0
+            let up = true
+            push_length(mut page, points(x))
+            page.push_byte(' ')
+            push_length(mut page, lifted(top, 0.0 - rule.thick * 0.75))
+            page.push_str(" m\n")
+            while at < wide {
+                at += rule.period / 2.0
+                let end = if at < wide { at } else { wide }
+                push_length(mut page, points(x + end))
+                page.push_byte(' ')
+                push_length(mut page, lifted(top, if up { rule.thick * 0.75 } else { 0.0 - rule.thick * 0.75 }))
+                page.push_str(" l\n")
+                up = !up
+            }
+            page.push_str("S\n")
+            continue
+        }
+        let at: f32 = 0.0
+        while at < wide {
+            let long = if rule.period > 0.0 && at + rule.dash < wide { rule.dash } else { wide - at }
+            rectangle(mut page, points(x + at), top - points(rule.thick), points(long), points(rule.thick))
+            if rule.period <= 0.0 { break }
+            at += rule.period
+        }
+    }
+}
+
+/// `y`, thousandths of a point from the page's foot, moved up by `px` pixels.
+priv fn lifted(y: u64, px: f32) -> u64 { if px >= 0.0 { y + points(px) } else { y - points(0.0 - px) } }
 
 /// Sets the fill colour from 0xRRGGBB.
 priv fn color(mut page: std.bytes.Bytes, rgb: u32) {
@@ -104,6 +144,10 @@ priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) 
     page.push_u64(ink.size.to_u64() / 2)
     if ink.size % 2u16 == 1u16 { page.push_str(".5") }
     page.push_str(" Tf ")
+    // Room after each character. It stays set from one text to the next.
+    if ink.space < 0.0 { page.push_byte('-') }
+    push_length(mut page, points(if ink.space < 0.0 { 0.0 - ink.space } else { ink.space }))
+    page.push_str(" Tc ")
     push_length(mut page, at)
     page.push_byte(' ')
     push_length(mut page, y)
@@ -124,7 +168,7 @@ priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) 
 /// Pixels at 96 per inch as thousandths of a point.
 priv fn points(px: f32) -> u64 { (px * 750.0 + 0.5).to_f64().to_u64() }
 
-priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face }
+priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.lift == b.lift && a.space == b.space && a.strikes == b.strikes && a.under == b.under }
 
 /// The highlighting behind a line's text, on the baseline `y`.
 priv fn draw_marking(mut page: std.bytes.Bytes, whole: str, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64) {
@@ -161,6 +205,7 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
     draw_marking(mut page, whole, inks, line, w, left, y)
     let replaced: u64 = 0
     let word = std.bytes.Bytes.new()
+    let only_space = false
     // The stretch being collected: where it starts and ends, and how it looks.
     let start_x: f32 = 0.0
     let end_x: f32 = 0.0
@@ -168,6 +213,7 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
     let pen = line.indent
     let off = line.start
     let kerned = false
+    let spaced_out = false
     loop {
         let done = off >= line.end
         let end = if done { off } else { next_off(whole, off) }
@@ -176,11 +222,14 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
         // A stretched space ends a word: the next one starts further on.
         let spread = line.gap > 0.0 && piece == " "
         // A kerned pair is not where the font alone would put it.
-        let gap = done || piece == "\t" || spread || kerned
+        // An underline of words only stops at each space.
+        let apart = now.under == LINE_WORDS && (piece == " " || spaced_out)
+        spaced_out = piece == " "
+        let gap = done || piece == "\t" || spread || kerned || apart
         if !word.is_empty() && (gap || !same_look(now, look)) {
             if look.color != 0u32 { color(mut page, look.color) }
-            place(mut page, points(left + start_x), y, word.view_of(), look)
-            if (look.flags & UNDERLINE) != 0u8 { underline(mut page, points(left + start_x), y, points(end_x - start_x), look.size) }
+            place(mut page, points(left + start_x), lifted(y, look.lift), word.view_of(), look)
+            if !(look.under == LINE_WORDS && only_space) { print_rules(mut page, left + start_x, end_x - start_x, y, look) }
             if look.color != 0u32 { color(mut page, 0u32) }
             word.clear()
         }
@@ -209,7 +258,7 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
         let x = drawn_x(line, whole, pen, off)
         if piece == "\t" || spread {
             let wide = drawn_x(line, whole, next, end) - x
-            if (now.flags & UNDERLINE) != 0u8 { underline(mut page, points(left + x), y, points(wide), now.size) }
+            if !(now.under == LINE_WORDS) { print_rules(mut page, left + x, wide, y, now) }
         } else {
             for c in piece.chars() {
                 let u: u32 = c
@@ -217,17 +266,21 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
                 if word.is_empty() {
                     start_x = x
                     look = now
+                    only_space = u == 32
+                } else if u != 32 {
+                    only_space = false
                 }
+                let drawn = if now.upper { capital(u) } else { u }
                 if now.face == 0 {
-                    let code = win_ansi(u)
+                    let code = win_ansi(drawn)
                     if code == '?' && u != '?' { replaced += 1 }
                     word.push_byte(code)
                 } else {
                     let family = (now.face - 1) / 4
                     let style = (now.face - 1) % 4
-                    let glyph = library[family].faces[style].glyph(u.to_u64())
+                    let glyph = library[family].faces[style].glyph(drawn.to_u64())
                     if glyph == 0 { replaced += 1 }
-                    use_glyph(mut used, now.face, glyph, u.to_u64())
+                    use_glyph(mut used, now.face, glyph, drawn.to_u64())
                     push_hex(mut word, glyph)
                 }
                 end_x = drawn_x(line, whole, next, end)
@@ -257,6 +310,14 @@ priv fn draw_box(mut page: std.bytes.Bytes, cell: CellBox, sheet: Geometry, heig
         push_length(mut page, if side < 2 { top - bottom } else { 500 })
         page.push_str(" re f\n")
     }
+}
+
+/// One rectangle of shading or border, on a text area whose corner is at `left`, `top`.
+priv fn draw_patch(mut page: std.bytes.Bytes, p: Patch, left: f32, top: f32, height: u64) {
+    if p.color != 0u32 { color(mut page, p.color) }
+    let x = left + p.x
+    rectangle(mut page, points(if x > 0.0 { x } else { 0.0 }), height - points(top + p.y + p.h), points(p.w), points(p.h))
+    if p.color != 0u32 { color(mut page, 0u32) }
 }
 
 /// A list marker on the baseline `y`.
@@ -453,6 +514,7 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     make_room(mut lines, marks)
     paginate(mut lines, looks, page.text_h)
     let boxes = cell_boxes(text, looks, lines, page.text_h)
+    let behind = patches(looks, lines, page.text_w)
 
     let pages: Vec<Vec<u8>> = []
     let current = std.bytes.Bytes.new()
@@ -464,6 +526,9 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     }
     for on in 0..last + 1 {
         current.clear()
+        for b in 0..behind.len() {
+            if behind[b].page == on { draw_patch(mut current, behind[b], page.left, page.top, height) }
+        }
         for b in 0..boxes.len() {
             if boxes[b].page == on { draw_box(mut current, boxes[b], page, height) }
         }
@@ -489,6 +554,7 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
             } else {
                 page.height - page.footer - laid.height
             }
+            for b in 0..laid.fills.len() { draw_patch(mut current, laid.fills[b], page.left, top, height) }
             for i in 0..laid.lines.len() {
                 let line = laid.lines[i]
                 let y = height - points(top + line.y + line.raise + line.up)

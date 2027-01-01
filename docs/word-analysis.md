@@ -973,10 +973,7 @@ replaced around a marker in the middle, or a note reference shares its run with 
 
 ### Still not shown
 
-- Character formatting: strikethrough (single and double), superscript, subscript, small caps, character
-  spacing, character shading, and underline styles such as wavy (drawn as a plain line). None of these raises
-  the "content RedInk cannot show" notice. They are kept on save.
-- Paragraph borders and shading, also without a notice.
+- (Character formatting and paragraph borders and shading are shown since section 29.)
 - Floating pictures and text box contents; footnote and endnote numbers and their text; comments.
 - A next-page section break: Word shows 2 pages, RedInk 1.
 - A checkbox content control exports as `?`.
@@ -984,3 +981,51 @@ replaced around a marker in the middle, or a note reference shares its run with 
 
 Only these small generated documents were tried, not long documents written by people. The edits were made
 through the editor's actions, not by hand in a window.
+
+## 29. Character and paragraph formatting that is shown (2027-01-01)
+
+Method: a string scan of WWLIB.DLL ([scan_formats.js](evidence/scan_formats.js)), and
+[measure_formats.ps1](evidence/measure_formats.ps1), which has Word lay out each format and export a PDF.
+[pdf_ops.py](evidence/pdf_ops.py) prints where that PDF puts the text and rectangles.
+
+Static: WWLIB holds the element names and names of binary properties for each (`sprmCFStrike`,
+`sprmCFDStrike`, `sprmCIss`, `sprmCFSmallCaps`, `sprmCFCaps`, `sprmCDxaSpace`, `sprmCHpsPos`, `sprmCShd`,
+`sprmPBrcBetween`, `sprmPShd`). This shows that the formats exist there, not how they are drawn.
+
+Measured with Arial at 20 pt (superscript and subscript also at 11 pt), as parts of the size, from the
+baseline:
+
+| Format | What Word does |
+|---|---|
+| Superscript, subscript | 0.65 of the size; up 0.35, down 0.08; the line keeps its height |
+| Small capitals | small letters become capitals at 0.8 of the size |
+| Spacing | added after every character |
+| Raised or lowered text | moves by that much, and the line grows |
+| Strikethrough | top 0.258 above, 0.05 thick |
+| Double strikethrough | tops 0.306 and 0.21 above, 0.048 thick |
+| Underline | top 0.108 below, 0.072 thick |
+| Double, thick | tops 0.054 and 0.144, 0.036 thick; top 0.054, 0.09 thick |
+| Dotted, dashed | period 0.144 (dot 0.072); period 0.294 (dash 0.198) |
+| Wavy | middle 0.08 below, 0.054 from crest to trough, one wave every 0.12 |
+| Character shading | the height of the line |
+
+Paragraphs:
+
+- A border or shading reaches 1.42 pt beyond the text area on each side, plus the border's stated space.
+- A border adds its space and width above the first and below the last line.
+- Neighbours with the same borders, shading and indents share one box; shading fills the space between them.
+- A `between` line sits just above the next paragraph and takes its own width.
+
+RedInk now shows all of these on screen, in headers and footers, and in the PDF. Its PDF export of the
+measured documents has the same positions as Word's to within about a point, and the screen was checked by eye
+in a real window.
+Borders and shading in headers and footers, and clicking and typing in formatted text, were not tried by hand.
+
+Limits:
+
+- Shown only: there are no buttons to apply them. They are kept on save, as before.
+- Every border style is drawn as a single line. Shading patterns and table style shading are not shown.
+- Capitals are made for Latin letters only. Hidden text is still shown.
+- Only Arial was measured; other fonts use the same parts of their size.
+- Where superscript text is underlined, the line stays on the normal baseline; this was not measured.
+

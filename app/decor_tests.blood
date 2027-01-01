@@ -1,0 +1,75 @@
+namespace redink
+
+priv fn one_run(rpr: str, text: str) -> Vec<Ink> {
+    let rich = Rich.plain([text.clone()])
+    let formats: Vec<Format> = []
+    formats.push(Format {})
+    formats.push(format_of("<w:rPr>${rpr}</w:rPr>"))
+    rich.formats = move formats
+    for k in 0..rich.styles[0].len() { rich.styles[0][k] = 1u32 }
+    let (_, inks) = rich_looks(rich)
+    inks[0].clone()
+}
+
+
+test "superscript is smaller and raised, and keeps the line's height" {
+    let ink = one_run("<w:vertAlign w:val=\"superscript\"/><w:sz w:val=\"40\"/>", "x")[0]
+    assert ink.size == 26u16 && ink.full == 40u16 && ink.lift > 0.0
+    let low = one_run("<w:vertAlign w:val=\"subscript\"/><w:sz w:val=\"40\"/>", "x")[0]
+    assert low.size == 26u16 && low.lift < 0.0
+}
+
+test "small capitals are capitals, smaller only where the letter was small" {
+    let inks = one_run("<w:smallCaps/><w:sz w:val=\"40\"/>", "Ab")
+    assert !inks[0].upper && inks[0].size == 40u16
+    assert inks[1].upper && inks[1].size == 32u16
+    assert shown_text("b\u{e9}", one_run("<w:caps/>", "x")[0]) == "B\u{c9}"
+}
+
+test "spacing widens each character" {
+    let w = helvetica_widths()
+    let plain = one_run("", "ab")[0]
+    // 60 twentieths of a point are 4 pixels.
+    let spaced = one_run("<w:spacing w:val=\"60\"/>", "ab")[0]
+    assert near(advance(0.0, "a", spaced, w) - advance(0.0, "a", plain, w), 4.0)
+}
+
+test "strikes, underline kinds and shading are read" {
+    let struck = one_run("<w:dstrike/><w:u w:val=\"wave\"/><w:shd w:val=\"clear\" w:fill=\"FFFF00\"/>", "x")[0]
+    assert struck.strikes == 2u8 && struck.under == LINE_WAVY && struck.mark == (MARKED | 0xFFFF00u32)
+    assert rules_of(struck).len() == 3
+    let off = one_run("<w:strike w:val=\"0\"/>", "x")[0]
+    assert off.strikes == 0u8 && rules_of(off).is_empty()
+}
+
+priv const BOXED: str = "<w:pBdr><w:top w:val=\"single\" w:sz=\"6\" w:space=\"1\"/><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\"/></w:pBdr>"
+
+priv fn placed(rest: str, count: u64) -> (Vec<ParaLook>, Vec<Line>) {
+    let paragraphs: Vec<str> = []
+    for _ in 0..count { paragraphs.push("x") }
+    let rich = Rich.plain(paragraphs)
+    let paras: Vec<ParaFormat> = []
+    paras.push(ParaFormat {})
+    paras.push(ParaFormat { rest: rest.clone() })
+    rich.paras = move paras
+    for i in 0..count { rich.props[i] = 1u32 }
+    let (looks, inks) = rich_looks(rich)
+    let lines = wrap(rich.paragraphs, inks, looks, 600.0, helvetica_widths())
+    paginate(mut lines, looks, 900.0)
+    (move looks, move lines)
+}
+
+test "neighbours with the same border share one box, which takes room" {
+    let (looks, lines) = placed(BOXED, 2)
+    // A point of space and three quarters of a point of line, above the first only.
+    assert near(lines[0].y, 2.333)
+    assert near(lines[1].y, lines[0].y + lines[0].h)
+    assert patches(looks, lines, 600.0).len() == 2
+}
+
+test "shading covers the lines and what is between them" {
+    let (looks, lines) = placed("<w:spacing w:after=\"150\"/><w:shd w:val=\"clear\" w:fill=\"D9D9D9\"/>", 2)
+    let fills = patches(looks, lines, 600.0)
+    assert fills.len() == 1 && fills[0].color == 0xD9D9D9u32
+    assert near(fills[0].h, lines[1].y + lines[1].h - lines[0].y)
+}

@@ -244,6 +244,8 @@ pub struct ParaLook {
     pub flags: u8 = 0,
     pub size: u16 = 20,
     pub color: u32 = 0,
+    /// Border and shading.
+    pub frame: Frame4 = Frame4 {},
 }
 
 priv fn on_off(element: str) -> bool {
@@ -298,6 +300,16 @@ pub fn apply_ppr(mut look: ParaLook, ppr: str) {
             }
         }
         if kids[i].name == "ind" { apply_ind(mut look, element) }
+        if kids[i].name == "pBdr" {
+            let frame = look.frame
+            apply_borders(mut frame, element)
+            look.frame = frame
+        }
+        if kids[i].name == "shd" {
+            let frame = look.frame
+            frame.fill = shade_fill(element)
+            look.frame = frame
+        }
         if kids[i].name == "jc" {
             let val = attr_of(element, "val") ?? ""
             look.align = if val == "center" { 1u8 } else if val == "right" || val == "end" { 2u8 } else if val == "both" || val == "distribute" { 3u8 } else { 0u8 }
