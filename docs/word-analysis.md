@@ -1922,3 +1922,111 @@ Tested: 310 automated tests. In the window: the menu on text, a selection, a lin
 a table, a list and a table of contents, Shift+F10, Cut, Insert Row Below, New Comment; the caret
 blinking; widening through the new edge handling, with the held button stood in for. Not tried: a real
 drag of each edge and corner.
+
+## 55. Line and paragraph spacing (2027-01-01)
+
+Static: [scan_spacing.js](evidence/scan_spacing.js), then REA's `inspect_file_strings` on Word's command
+table (evidence `ev_c8e1a8b3dc892274be5a52631dab11e57b3221f4bb2cf753a557436ab3a51ead`), which names
+`SpacePara1`, `SpacePara15`, `SpacePara2`, `OpenUpPara`, `CloseUpPara` and `OpenOrCloseUpPara`.
+
+Experiment: [experiment_spacing.ps1](evidence/experiment_spacing.ps1), a hidden Word.
+
+| Done in Word | What it writes on the paragraph |
+|---|---|
+| 1.0, 1.15, 1.5, 2.0, 2.5, 3.0 lines | `w:line` 240, 276, 360, 480, 600, 720 with `w:lineRule="auto"` |
+| `OpenUpPara` | `w:before="240"` (12 pt), on a heading too, whatever its style says |
+| `CloseUpPara` | nothing when the style has no space before, else `w:before="0"` |
+
+Not measured: what "Add Space After Paragraph" adds (RedInk uses 8 pt, Word's default space after), and
+how the menu treats a selection of unlike paragraphs (RedInk goes by the caret's). The script's last
+part, line heights, hung in the hidden Word and gave nothing.
+
+RedInk: the Home tab has Line and Paragraph Spacing, with the six values, Line Spacing Options (the
+Paragraph dialog, 56), and add or remove space before and after. Ctrl+1, Ctrl+2 and
+Ctrl+5 set single, double and one and a half; Ctrl+0 adds or removes the space before.
+
+Tested: 313 automated tests. In the window: the menu, 2.0, space before, a typed 2.7, Ctrl+1, and the
+XML of the saved files.
+
+## 56. Font and Paragraph dialogs, and a ribbon that shrinks (2027-01-01)
+
+Experiment: [experiment_dialogs.ps1](evidence/experiment_dialogs.ps1), a hidden Word.
+
+| Setting in Word | What it writes |
+|---|---|
+| At least, Exactly 18 pt | `w:line="360"` with `w:lineRule="atLeast"` or `"exact"` |
+| Indents | `w:ind` with `w:left`, `w:right` and `w:firstLine` or `w:hanging` |
+| Keep with next, keep lines, page break before | `w:keepNext`, `w:keepLines`, `w:pageBreakBefore` |
+| Widow control off | `w:widowControl w:val="0"` |
+| Strikethrough, double, small caps, all caps | `w:strike`, `w:dstrike`, `w:smallCaps`, `w:caps` |
+| Underline kinds | `w:u` single, words, double, dotted, thick, dash, wave |
+
+Seen in Word's window at narrower widths: the Styles gallery shows fewer tiles first, then groups fold
+into one button each (Editing, Styles, Paragraph), and Clipboard and Font stay longest.
+
+RedInk: the dialogs open from the arrow in the corner of the Font and Paragraph groups, from the
+right-click menu, with Ctrl+D (Font), and from Line Spacing Options. OK changes only what was changed,
+as one undo step. Keep lines together is now honoured in layout. In a narrow window the ribbon folds
+groups into buttons that open them in a panel.
+
+Tested: 316 automated tests. In the window: both dialogs, their OK and the saved XML; the Home ribbon
+at 1000, 820 and 660 pixels and widened again; folded groups, a menu and a dialog opened from them; the
+Insert, Layout, Review and View tabs at 660. Not tried: resizing by dragging with the mouse.
+
+## 57. Tables: size, selecting, deleting and moving (2027-01-01)
+
+Static: [scan_table_select.js](evidence/scan_table_select.js) over `WWLIB.DLL` names the commands
+`InsertTableGallery`, `TableInsertTable`, `TableSelectTable`, `TableSelectRow`, `TableSelectColumn`,
+`TableSelectCell`, `TableDeleteTable` and `Word_TableMove`.
+
+Experiment: [experiment_table_select.ps1](evidence/experiment_table_select.ps1), a hidden Word.
+
+| Case | Result |
+|---|---|
+| Insert Table dialog | offers 5 columns and 2 rows |
+| A selection from inside one cell to inside another | the rectangle of whole cells between them |
+| Whole table selected, Delete | the cells are emptied, the table stays |
+| Whole table selected, Backspace, or Delete Table | the table goes |
+| One row selected, Backspace | the row goes |
+| A block of cells, typing | only the first cell is replaced |
+| A block of cells, Backspace | hangs a hidden Word, presumably on the Delete Cells dialog |
+| Relocate a table up or down | it passes one paragraph |
+| Wrap around on | `w:tblpPr` with 180 twips each side: a floating table |
+
+Not observed: Word's handle, grid and shading on screen. RedInk's follow Word's as generally known.
+
+RedInk:
+
+- Insert > Table opens a 10 by 8 grid, and Insert Table... asks for columns, rows and column width.
+- A selection across cells is a block, shaded whole. A click just inside a cell's left edge selects the
+  cell, above a column the column, left of a row the row.
+- A handle at the table's corner selects the table; dragging it puts the table between other
+  paragraphs, shown by a blue line. Alt+Shift+Up and Down move a selected table.
+- Delete empties, Backspace removes whole rows, columns or the table, typing replaces the first cell.
+- Table Layout has Select Table and Delete Table, also in the right-click menu.
+
+Differences from Word: a moved table stays in line with the text (no floating); Backspace on a block
+that is no whole row or column empties it instead of asking; Backspace on whole columns removing them
+was not measured.
+
+Tested: 324 automated tests. In the window: the grid, the dialog, typing and Tab, block, column, row
+and table selection, dragging the table and the saved order, Backspace on a table, Table Layout. Hover
+(the grid's preview, the handle appearing under the pointer) cannot be driven by posted messages.
+
+## 58. The top of the window: quick buttons, tabs and alignment (2027-01-01)
+
+Word, looked at in a screenshot of the window at 1400 pixels: Save, Undo and Redo sit at the left of
+the title bar, and the tabs start at the left edge of the row below it with File.
+
+RedInk before: the three buttons shared the tab row and pushed File to the right, many buttons sat off
+centre over their group names, the Zoom columns on View did not line up, and stacked pairs of buttons
+sat slightly off level.
+
+RedInk now: a row of its own for Save, Undo and Redo with the document name centred, then the tabs,
+starting at the left with File. The contents of every group are centred over its name. The system title
+bar is still drawn by Windows, so the quick buttons cannot sit in it. The extra row takes 30 pixels from
+the page.
+
+Tested: in the window, the File, Home, Insert, Layout, References, Review, View and Table Layout tabs;
+the drop-downs on Home, Layout and Insert Table; widths of 860, 660 and 480 pixels and the panels of
+folded groups. Not tried: hover.

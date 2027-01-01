@@ -23,6 +23,9 @@ pub struct Editor {
     pending: Option<u32> = .None,
     /// True after a triple click, whose selection takes the paragraph's end with it.
     swept: bool = false,
+    /// True when a cell, a row, a column or a table was selected as such, which even one
+    /// empty cell can be.
+    pub whole_cells: bool = false,
     pub caret: Pos = Pos { para: 0, off: 0 },
     /// The other end of the selection; equal to `caret` when nothing is selected.
     pub anchor: Pos = Pos { para: 0, off: 0 },
@@ -123,7 +126,7 @@ priv fn Editor.base_look(e: Editor, p: u64, format: u32) -> (u8, u16) {
 }
 
 /// Bold, italic, underline and size as `format` shows in paragraph `p`.
-priv fn Editor.effective(e: Editor, p: u64, format: u32) -> (u8, u16) {
+pub fn Editor.effective(e: Editor, p: u64, format: u32) -> (u8, u16) {
     let (flags, size) = e.base_look(p, format)
     let f = format.to_u64()
     let own = e.formats[f].set
@@ -142,7 +145,7 @@ pub fn Editor.shown_size(e: Editor) -> u16 {
     size
 }
 
-priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) -> u32 {
+pub fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) -> u32 {
     let (base, _) = e.base_look(p, format)
     let old = format.to_u64()
     let flags = e.formats[old].flags & (255u8 ^ bit)
@@ -159,7 +162,7 @@ priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) 
     intern(mut e.formats, move next)
 }
 
-priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
+pub fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
     let (_, base) = e.base_look(p, format)
     let old = format.to_u64()
     let stated = run_of(e.formats[old].rpr).size != 0u16
@@ -210,6 +213,7 @@ pub fn Editor.forget_other_formatting(mut e: Editor) {
 /// The part of paragraph `p` that is selected; the end mark counts when the selection
 /// goes on into the next paragraph.
 pub fn Editor.selected_range(e: Editor, p: u64) -> (u64, u64) {
+    if !e.picks(p) { return (0, 0) }
     let (from, to) = e.ordered()
     let lo = if p == from.para { from.off } else { 0 }
     let hi = if p == to.para { to.off } else { e.paragraphs[p].len() + 1 }
@@ -291,6 +295,7 @@ pub fn Editor.resize(mut e: Editor, grow: bool, one: bool) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let (lo, hi) = e.selected_range(p)
         let row = e.styles[p].clone()
         for k in lo..hi {
@@ -306,7 +311,7 @@ pub fn Editor.shown_font(e: Editor) -> str {
     font_name(e.sheet, e.style_of(e.caret.para), e.formats[e.typing_format().to_u64()])
 }
 
-priv fn Editor.with_face(mut e: Editor, format: u32, name: str) -> u32 {
+pub fn Editor.with_face(mut e: Editor, format: u32, name: str) -> u32 {
     let old = format.to_u64()
     let next = e.formats[old].clone()
     next.rpr = with_font(e.formats[old].rpr, name)
@@ -326,6 +331,7 @@ pub fn Editor.set_font(mut e: Editor, name: str) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let (lo, hi) = e.selected_range(p)
         let row = e.styles[p].clone()
         for k in lo..hi { row[k] = e.with_face(row[k], name) }
@@ -333,7 +339,7 @@ pub fn Editor.set_font(mut e: Editor, name: str) {
     }
 }
 
-priv fn Editor.painted(mut e: Editor, format: u32, color: bool, value: str) -> u32 {
+pub fn Editor.painted(mut e: Editor, format: u32, color: bool, value: str) -> u32 {
     let old = format.to_u64()
     let rpr = if color { with_color(e.formats[old].rpr, value) } else { with_highlight(e.formats[old].rpr, value) }
     let next = e.formats[old].clone()
@@ -353,6 +359,7 @@ priv fn Editor.paint_text(mut e: Editor, color: bool, value: str) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let (lo, hi) = e.selected_range(p)
         let row = e.styles[p].clone()
         for k in lo..hi { row[k] = e.painted(row[k], color, value) }
@@ -379,6 +386,7 @@ pub fn Editor.set_size(mut e: Editor, size: u16) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let (lo, hi) = e.selected_range(p)
         let row = e.styles[p].clone()
         for k in lo..hi { row[k] = e.with_size(p, row[k], size) }
@@ -393,16 +401,28 @@ pub fn Editor.set_style(mut e: Editor, name: str) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone(), cell: e.cell(p), control: e.control(p) }
         e.props[p] = intern_para(mut e.paras, move next)
     }
     e.pending = .None
 }
 
-pub fn Editor.has_selection(e: Editor) -> bool { !same(e.caret, e.anchor) }
+pub fn Editor.has_selection(e: Editor) -> bool { e.whole_cells || !same(e.caret, e.anchor) }
 
 /// The selection ends, first one first.
 pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
+    // A block runs from its first cell to its last; `picks` tells what is between.
+    if e.block() is .Some(b) {
+        let first: Option<u64> = .None
+        let last = b.from
+        for p in b.from..b.to {
+            if !b.holds(e, e.cell(p)) { continue }
+            if first.is_none() { first = .Some(p) }
+            last = p
+        }
+        return (Pos { para: first ?? b.from, off: 0 }, Pos { para: last, off: e.paragraphs[last].len() })
+    }
     if before(e.anchor, e.caret) { (e.anchor, e.caret) } else { (e.caret, e.anchor) }
 }
 
@@ -417,6 +437,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.pending = .None
     e.caret = s.caret
     e.anchor = s.anchor
+    e.whole_cells = false
     e.page = s.page
     e.sheet.last_start = s.last_start.clone()
     e.sheet.last_section = s.last_section.clone()
@@ -587,6 +608,11 @@ priv fn Editor.cut_across(mut e: Editor, from: Pos, to: Pos) {
 
 fn Editor.drop_selection(mut e: Editor) {
     if !e.has_selection() { return }
+    // Typing over a block replaces its first cell.
+    if e.block() is .Some(_) {
+        e.empty_block(true)
+        return
+    }
     let (from, to) = e.ordered()
     if e.sheet.tracking {
         if e.holds_field(from, to) {
@@ -717,6 +743,7 @@ pub fn Editor.selected_text(e: Editor) -> str {
     let (from, to) = e.ordered()
     let parts: Vec<str> = []
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let lo = if p == from.para { from.off } else { 0 }
         let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
         let piece = e.kept_text(p, lo, hi)
@@ -815,6 +842,7 @@ pub fn Editor.copied(e: Editor) -> Fragment {
     if !e.has_selection() { return f }
     let (from, to) = e.ordered()
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let length = e.paragraphs[p].len()
         let lo = if p == from.para { from.off } else { 0 }
         let hi = if p == to.para { to.off } else { length }
@@ -1030,6 +1058,16 @@ priv fn Editor.adopt_tables(mut e: Editor, tables: Tables) -> Vec<u64> {
 /// Removes the selection, as Cut does after copying it.
 pub fn Editor.delete_selection(mut e: Editor) {
     if !e.has_selection() { return }
+    // Cut takes a whole table with it, and empties a block.
+    if e.block() is .Some(b) {
+        if b.all_rows && b.all_columns {
+            e.delete_table(b.from)
+        } else {
+            e.checkpoint(false)
+            e.empty_block(false)
+        }
+        return
+    }
     e.checkpoint(false)
     e.drop_selection()
 }
@@ -1169,6 +1207,10 @@ pub fn Editor.step(e: Editor, from: Pos, forward: bool, word: bool) -> Pos {
 /// Backspace (`forward` false) and Delete (`forward` true).
 pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
     e.pending = .None
+    if e.block() is .Some(_) {
+        e.erase_block(forward)
+        return
+    }
     if e.has_selection() {
         let (from, _) = e.ordered()
         e.checkpoint(false)
@@ -1234,6 +1276,7 @@ pub fn Editor.place(mut e: Editor, to: Pos, extend: bool) {
     } else {
         e.paragraphs[para].len()
     }
+    e.whole_cells = false
     e.caret = e.clicked_beside(Pos { para: para, off: off }, extend)
     e.pending = .None
     if !extend { e.anchor = e.caret }
@@ -1254,6 +1297,7 @@ pub fn Editor.arrow(mut e: Editor, forward: bool, word: bool, extend: bool) {
 
 pub fn Editor.select_all(mut e: Editor) {
     let last = e.paragraphs.len() - 1
+    e.whole_cells = false
     e.anchor = Pos { para: 0, off: 0 }
     e.caret = Pos { para: last, off: e.paragraphs[last].len() }
     e.typing = false

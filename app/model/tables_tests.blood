@@ -110,7 +110,7 @@ test "deleting over cells empties them, and over a whole table removes it" {
     e.place(Pos { para: 1, off: 0 }, false)
     e.place(Pos { para: 3, off: 1 }, true)
     e.delete_selection()
-    assert picture(e) == "top,[|/|d],"
+    assert picture(e) == "top,[|b/|d],"
     e.undo()
     assert picture(e) == "top,[a|b/c|d],"
     e.select_all()

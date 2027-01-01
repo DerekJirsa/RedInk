@@ -1,0 +1,123 @@
+namespace redink
+
+// What Word's Font dialog reads and changes, as one step to undo. The elements are what
+// Word writes (docs/evidence/experiment_dialogs.ps1).
+
+/// What the Font dialog changes; `.None` leaves a setting as it is.
+pub struct FontChange {
+    pub name: Option<str> = .None,
+    /// In half-points.
+    pub size: Option<u16> = .None,
+    pub bold: Option<bool> = .None,
+    pub italic: Option<bool> = .None,
+    /// A value of `w:u`, or "none".
+    pub under: Option<str> = .None,
+    /// Six hex digits, or "auto".
+    pub color: Option<str> = .None,
+    pub strike: Option<bool> = .None,
+    pub double_strike: Option<bool> = .None,
+    pub superscript: Option<bool> = .None,
+    pub subscript: Option<bool> = .None,
+    pub small_caps: Option<bool> = .None,
+    pub all_caps: Option<bool> = .None,
+}
+
+/// What one stretch of text shows of what the dialog offers.
+pub struct FontValues {
+    pub name: str,
+    pub size: u16,
+    pub flags: u8,
+    pub deco: Deco,
+    /// Six hex digits, or "auto" when the text states none.
+    pub color: str,
+}
+
+priv fn Editor.font_of(e: Editor, p: u64, format: u32) -> FontValues {
+    let f = e.formats[format.to_u64()]
+    let (flags, size) = e.effective(p, format)
+    let color = attr_of(child(f.rpr, "color"), "val") ?? "auto"
+    FontValues { name: font_name(e.sheet, e.style_of(p), f), size: size, flags: flags, deco: e.deco_of(p, format), color: color.clone() }
+}
+
+/// What each format of the selection, or of the word at the caret, shows. With neither,
+/// what the next character typed will.
+pub fn Editor.font_values(e: Editor) -> Vec<FontValues> {
+    let out: Vec<FontValues> = []
+    let spans = e.spans()
+    let seen: Vec<(u64, u32)> = []
+    for i in 0..spans.len() {
+        let p = spans[i].para
+        for k in spans[i].lo..spans[i].hi {
+            if k == e.paragraphs[p].len() { continue }
+            let format = e.styles[p][k]
+            if seen.len() > 0 && seen[seen.len() - 1].0 == p && seen[seen.len() - 1].1 == format { continue }
+            seen.push((p, format))
+            out.push(e.font_of(p, format))
+        }
+    }
+    if out.is_empty() { out.push(e.font_of(e.caret.para, e.typing_format())) }
+    out
+}
+
+/// `rpr` with the switch `name` said to be on or off. Off is only said outright when
+/// `style_has` it, so that the style does not switch it back on.
+priv fn toggled_element(rpr: str, name: str, on: bool, style_has: bool) -> str {
+    let element = if on { "<w:${name}/>" } else if style_has { "<w:${name} w:val=\"0\"/>" } else { "" }
+    with_element(rpr, name, element)
+}
+
+priv fn Editor.dressed(mut e: Editor, p: u64, format: u32, change: FontChange) -> u32 {
+    let next = format
+    if change.name is .Some(name) { next = e.with_face(next, name) }
+    if change.size is .Some(size) { next = e.with_size(p, next, size) }
+    if change.bold is .Some(on) { next = e.with_flag(p, next, BOLD, on) }
+    if change.italic is .Some(on) { next = e.with_flag(p, next, ITALIC, on) }
+    if change.color is .Some(color) { next = e.painted(next, true, color) }
+    let dressed = e.formats[next.to_u64()].clone()
+    let rpr = dressed.rpr.clone()
+    if change.under is .Some(kind) {
+        rpr = with_element(rpr, "u", "<w:u w:val=\"${kind}\"/>")
+        dressed.set = dressed.set | UNDERLINE
+        dressed.flags = if kind == "none" { dressed.flags & (255u8 ^ UNDERLINE) } else { dressed.flags | UNDERLINE }
+    }
+    // What the style alone would show, once the run says nothing.
+    let bare = e.with_rpr(next, "")
+    let style = e.deco_of(p, bare)
+    if change.strike is .Some(on) { rpr = toggled_element(rpr, "strike", on, style.strikes == 1u8) }
+    if change.double_strike is .Some(on) { rpr = toggled_element(rpr, "dstrike", on, style.strikes == 2u8) }
+    if change.small_caps is .Some(on) { rpr = toggled_element(rpr, "smallCaps", on, style.small) }
+    if change.all_caps is .Some(on) { rpr = toggled_element(rpr, "caps", on, style.caps) }
+    let raise: Option<str> = if change.superscript == .Some(true) {
+        .Some("superscript")
+    } else if change.subscript == .Some(true) {
+        .Some("subscript")
+    } else if change.superscript == .Some(false) || change.subscript == .Some(false) {
+        .Some("baseline")
+    } else {
+        .None
+    }
+    if raise is .Some(value) {
+        rpr = if value == "baseline" && style.script == 0u8 { with_element(rpr, "vertAlign", "") } else { with_script(rpr, value) }
+    }
+    dressed.rpr = move rpr
+    intern(mut e.formats, move dressed)
+}
+
+/// Makes the Font dialog's changes to the selection or the word at the caret, or to what
+/// is typed next.
+pub fn Editor.set_font_change(mut e: Editor, change: FontChange) {
+    let spans = e.spans()
+    if spans.is_empty() {
+        let at = e.caret.para
+        let next = e.dressed(at, e.typing_format(), change)
+        e.leave_pending(next)
+        return
+    }
+    e.checkpoint(false)
+    for i in 0..spans.len() {
+        let p = spans[i].para
+        let row = e.styles[p].clone()
+        for k in spans[i].lo..spans[i].hi { row[k] = e.dressed(p, row[k], change) }
+        e.styles[p] = move row
+    }
+}

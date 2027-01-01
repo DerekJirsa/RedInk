@@ -13,6 +13,8 @@ pub enum TableAct {
     ColumnLeft,
     Merge,
     Split,
+    Select,
+    Delete,
 }
 
 /// The dark space above each page.
@@ -76,6 +78,10 @@ pub enum Act {
     Font { name: str },
     /// Align the paragraphs.
     Align { to: u8 },
+    /// Set the spacing of the paragraphs; see `Editor.set_spacing`.
+    Spacing { line: Option<i64>, before: Option<i64>, after: Option<i64> },
+    /// Add or remove the space before them, or with `after` after them.
+    ToggleSpace { after: bool },
     /// Increase or decrease their indent.
     Indent { more: bool },
     /// Move the lines after the first.
@@ -88,6 +94,14 @@ pub enum Act {
     Tab { back: bool },
     /// The table buttons.
     Table { what: TableAct },
+    /// A new table; `column` is each column's width in twentieths of a point, 0 to share
+    /// the width of the text.
+    InsertTable { rows: u64, columns: u64, column: u64 },
+    PickCell { para: u64 },
+    PickRow { para: u64 },
+    PickColumn { para: u64 },
+    /// Alt+Shift+Up and Down on a selected table.
+    NudgeTable { up: bool },
     /// Show the pages at `to` percent.
     Zoom { to: u16 },
     /// Scroll sideways to `to` pixels, when the page is wider than the view.
@@ -143,6 +157,11 @@ pub enum Msg {
     Ribbon { tab: u8, page: ui.Id },
     /// Open or close a drop-down list.
     Menu { which: u8, page: ui.Id },
+    /// The handle at a table's corner: 1 taken hold of, 2 dragged, 3 let go. `to` is the
+    /// paragraph the table would go before.
+    TableGrab { para: u64, stage: u8, to: u64 },
+    /// The pointer is over the table this paragraph is in, less one; 0 for none.
+    OverTable { para: u64 },
     /// Switch between a white and a dark page, like Word's Switch Modes.
     SwitchModes { page: ui.Id },
     /// Zoom from the status bar or the ribbon.
@@ -220,6 +239,14 @@ pub enum Msg {
     ShowSpelling { page: ui.Id },
     /// The pointer went onto a link, or with "" off one.
     Over { url: str },
+    /// Open the Font or Paragraph dialog, the keyboard in its first box.
+    DialogOpen { kind: u8, field: ui.Id },
+    DialogText { which: u64, text: str },
+    DialogPick { which: u64, value: u8 },
+    DialogFlag { which: u64 },
+    DialogTab { tab: u8 },
+    DialogOk { page: ui.Id },
+    DialogCancel { page: ui.Id },
     /// Time to show or hide the caret.
     Blink,
     /// Time to move a dragged window edge.

@@ -15,6 +15,12 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] The "(not saved)" mark can linger for a few seconds after saving a long document
 - [ ] The screen once showed 5 of 20 typed characters three seconds later (window driven off-screen;
   all 20 were in the document and showed later): check by hand on a long file
+- [ ] **Typed characters sometimes go missing from the saved file** (test script posting keystrokes,
+  window mostly in the background). Side by side, 8 runs of 384 characters each: the version before
+  live resizing and the blinking caret lost text in 1, the current one in 4, one saving nothing. A
+  counter in the window procedure showed one character lost after it and two that never reached it.
+  Also seen with the blink, the spell checker or the recovery save turned off. Cause unknown; not
+  checked with real typing
 - [ ] Speed (49): keep the layout of unchanged paragraphs, so that longer files type as fast as Word
 
 ## Code audit (2027-01-01)
@@ -145,7 +151,7 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
   the nav pane while editing, saving with Save As, the exported PDF by eye
 - [ ] Rulers (22): hiding the rulers
 - [ ] Zoom (22): Ctrl+wheel, sideways scroll bar, View tab buttons
-- [ ] Ribbon (21): size list, File tab buttons, narrow windows
+- [ ] Ribbon (21): size list, File tab buttons
 - [ ] Mouse (21): touchpad scrolling
 - [ ] Editing (15 to 19): the other keyboard shortcuts, the Picture button
 - [ ] Files (13, 15 to 18): saving over a formatted Word file, opening a Word file with lists or tables
@@ -155,12 +161,32 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
 ## Gaps compared with Word
 
+### Top of the window (58)
+
+- [ ] Save, Undo and Redo have a row of their own. Word has them in its title bar, which would need
+  RedInk to draw its own title bar
+
+### Tables: selecting and moving (57)
+
+- [ ] Try by hand: the grid's preview, the handle appearing under the pointer, dragging with the mouse,
+  Alt+Shift+Up and Down, the click places beside cells, rows and columns
+- [ ] Floating tables (text wrapping around, `w:tblpPr`), dragging rows or cell text, resizing the whole
+  table from its lower right corner
+- [ ] Delete Cells dialog, Distribute Rows and Columns, AutoFit to contents
+- [ ] Copying a block of cells and pasting it as cells
+
+### Spacing (55)
+
+- [x] Font and Paragraph dialogs, also from the right-click menu, with "Exactly" and "At least" (56)
+- [ ] Dialogs (56): preview, Font's Advanced tab, hidden text, underline colour, outline level
+- [ ] Check in Word what "Add Space After Paragraph" adds (RedInk: 8 pt)
+
 ### Window and right-click menu (54)
 
 - [ ] Try by hand: drag each edge and corner, and drag on a second screen with other scaling
 - [ ] Dragging an edge to the top of the screen no longer stretches the window to full height
   (double-clicking the edge still does)
-- [ ] Right-click menu: Font and Paragraph dialogs, list numbering (restart, set value), table
+- [ ] Right-click menu: list numbering (restart, set value), table
   properties; arrow keys in the menu; no menu in a header's boxes or the search box
 
 ### Find and replace (23)
@@ -202,7 +228,10 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 - [ ] Toolbar (52): More Colors and gradient, theme colours saved as theme colours, Stop Highlighting,
   the rest of the border list, one Breaks list with its own icons
 - [ ] Views other than Print Layout; pages side by side at small zooms
-- [ ] Ribbon that shrinks in a narrow window; tooltips beside the pointer
+- [x] Ribbon that shrinks in a narrow window (56)
+- [ ] Ribbon (56): with one folded group open, another takes two clicks; "Header & Footer" is cut
+  short; try it while dragging the window's edge
+- [ ] Tooltips beside the pointer
 - [ ] Ruler: tab stops, dragging margins, a side ruler that can be used
 - [ ] Navigation pane: collapsing headings, dragging headings, thumbnails with pictures and tables
 - [ ] Faster editing of very long documents (all of it is laid out again on each keystroke)

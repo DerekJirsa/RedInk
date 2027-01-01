@@ -343,12 +343,16 @@ pub fn Editor.toggle_list(mut e: Editor, kind: u8) {
     let (from, to) = e.ordered()
     let everywhere = true
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         if e.list_kind(p) != kind { everywhere = false }
     }
     e.checkpoint(false)
     e.pending = .None
     if everywhere {
-        for p in from.para..to.para + 1 { e.unlist(p, false) }
+        for p in from.para..to.para + 1 {
+            if !e.picks(p) { continue }
+            e.unlist(p, false)
+        }
         return
     }
     let join: u64 = 0
@@ -358,6 +362,7 @@ pub fn Editor.toggle_list(mut e: Editor, kind: u8) {
     }
     if join == 0 { join = e.sheet.numbering.add(kind) }
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let (id, level) = e.list_of(p)
         let style = e.style_of(p)
         if style.is_empty() { style = e.sheet.local_id("ListParagraph") }
@@ -371,11 +376,13 @@ pub fn Editor.shift_level(mut e: Editor, down: bool) -> bool {
     let (from, to) = e.ordered()
     let any = false
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         if e.list_kind(p) != NO_LIST { any = true }
     }
     if !any { return false }
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         if e.list_kind(p) == NO_LIST { continue }
         let (_, level) = e.list_of(p)
         let next = if down { if level < 8u8 { level + 1u8 } else { level } } else { if level > 0u8 { level - 1u8 } else { level } }

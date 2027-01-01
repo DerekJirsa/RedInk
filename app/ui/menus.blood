@@ -3,13 +3,13 @@ namespace redink
 // The drop-down lists and galleries of the ribbon, and the menus at the pointer.
 
 // Where the lists of the Home tab open, under their arrows.
-priv const MARKER_X: f32 = 292.0
+priv const MARKER_X: f32 = 300.0
 
-priv const COLOR_X: f32 = 334.0
+priv const COLOR_X: f32 = 342.0
 
-priv const SHADE_X: f32 = 518.0
+priv const SHADE_X: f32 = 523.0
 
-priv const BORDER_X: f32 = 562.0
+priv const BORDER_X: f32 = 567.0
 
 /// Office's standard colours.
 priv const STANDARD_COLORS: [str; 10] = ["C00000", "EE0000", "FFC000", "FFFF00", "92D050", "00B050", "00B0F0", "0070C0", "002060", "7030A0"]
@@ -44,8 +44,19 @@ pub const MENU_COLUMNS: u8 = 14
 
 pub const MENU_PASTE: u8 = 15
 
+pub const MENU_SPACING: u8 = 16
+
+pub const MENU_TABLE: u8 = 17
+
+priv const GRID_ACROSS: u64 = 10
+priv const GRID_DOWN: u64 = 8
+priv const GRID_SQUARE: f32 = 20.0
+
+/// Where the spacing button is, from the left of the window.
+priv const SPACING_X: f32 = 545.0
+
 /// The fonts the list offers.
-priv const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
+const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
 
 /// The sizes the list offers, in points: Word's.
 priv const SIZE_CHOICES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
@@ -109,13 +120,14 @@ const BORDER_NAMES: [str; 8] = ["Bottom Border", "Top Border", "Left Border", "R
 
 fn border_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let w: f32 = 200.0
+    let left_at = menu_left(s, 2, BORDER_X, 200.0, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + 66.0))
+        v.rect("above", sized_box(1.0, TOP_H + 66.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(BORDER_X, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 // Word's order and its groups.
@@ -137,18 +149,99 @@ fn paste_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let names: [str; 3] = ["Keep Source Formatting", "Merge Formatting", "Keep Text Only"]
     let icons: [Icon; 3] = [Icon.Paste, Icon.PasteMerge, Icon.PasteText]
     let kinds: [ClipKind; 3] = [ClipKind.Paste, ClipKind.PasteMerge, ClipKind.PasteText]
+    let left_at = menu_left(s, 0, 8.0, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + 68.0))
+        v.rect("above", sized_box(1.0, TOP_H + 68.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(8.0, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 for i in 0..3u64 {
                     menu_item(mut v, i, icons[i % 3], names[i].clone(), "", w - 8.0, false, Msg.Clip { what: kinds[i % 3], top: s.top, page: .Some(page) })
                 }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// Word's Line and Paragraph Spacing: the caret paragraph's line is marked.
+fn spacing_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, field: ui.Id) {
+    let w: f32 = 240.0
+    let names: [str; 6] = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"]
+    let lines: [i64; 6] = [240, 276, 360, 480, 600, 720]
+    let (line, before, after) = s.ed.spacing()
+    let left_at = menu_left(s, 2, SPACING_X, w, v.vp().w)
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        // An open menu keeps keys from the rest of the window.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + 36.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left_at, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..6u64 {
+                    menu_item(mut v, i, Icon.LineSpacing, names[i].clone(), "", w - 8.0, line == lines[i], Msg.Command { act: Act.Spacing { line: .Some(lines[i]), before: .None, after: .None }, page: page })
+                }
+                menu_line(mut v, 10, w - 8.0)
+                menu_item(mut v, 11, Icon.LineSpacing, "Line Spacing Options...", "", w - 8.0, false, Msg.DialogOpen { kind: DIALOG_PARAGRAPH, field: field })
+                menu_line(mut v, 12, w - 8.0)
+                menu_item(mut v, 13, Icon.SpaceBefore, if before > 0 { "Remove Space Before Paragraph" } else { "Add Space Before Paragraph" }, "", w - 8.0, false, Msg.Command { act: Act.ToggleSpace { after: false }, page: page })
+                menu_item(mut v, 14, Icon.SpaceAfter, if after > 0 { "Remove Space After Paragraph" } else { "Add Space After Paragraph" }, "", w - 8.0, false, Msg.Command { act: Act.ToggleSpace { after: true }, page: page })
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// Word's Table button: a grid to sweep out the size, and Insert Table.
+fn table_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, field: ui.Id) {
+    let w: f32 = GRID_ACROSS.to_f64().to_f32() * GRID_SQUARE + 12.0
+    let left_at = menu_left(s, 1, 95.0, w, v.vp().w)
+    let rows: [str; 8] = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    let keys: [str; 10] = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + 68.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left_at, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(6.0), style: panel }) { mut v =>
+                // The square under the pointer, as columns and rows from 1; 0 for none.
+                let across: u64 = 0
+                let down: u64 = 0
+                for r in 0..GRID_DOWN {
+                    for c in 0..GRID_ACROSS {
+                        let square = v.scope_id().child(rows[r]).child(keys[c])
+                        if v.is_hovered(square) || v.is_hovered(square.child("in")) {
+                            across = c + 1
+                            down = r + 1
+                        }
+                    }
+                }
+                let ink = v.style(ui.Style { color: .Some(grey(235u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+                v.text_box("title", if across == 0 { "Insert Table" } else { "${across}x${down} Table" }, ui.Sizing.Fixed { pt: w - 12.0 }, ui.Sizing.Fixed { pt: 20.0 }, ink)
+                for r in 0..GRID_DOWN {
+                    v.row(rows[r].clone(), ui.Box { h: ui.Sizing.Fixed { pt: GRID_SQUARE } }) { mut v =>
+                        for c in 0..GRID_ACROSS {
+                            let lit = c < across && r < down
+                            let cell = v.style(ui.Style { bg: .Some(grey(if lit { 90u8 } else { 45u8 })), border: .Some(if lit { accent() } else { grey(140u8) }), border_w: 1.0 })
+                            // The hover colour is none, but asks for a redraw when the pointer arrives.
+                            let touch = pressable(mut v, false)
+                            v.col(keys[c].clone(), ui.Box { w: ui.Sizing.Fixed { pt: GRID_SQUARE }, h: ui.Sizing.Fixed { pt: GRID_SQUARE }, align: ui.Align.Center, justify: ui.Justify.Center, style: touch }) { mut v =>
+                                v.rect("in", ui.Box { w: ui.Sizing.Fixed { pt: GRID_SQUARE - 4.0 }, h: ui.Sizing.Fixed { pt: GRID_SQUARE - 4.0 }, style: cell })
+                            }
+                            v.on_click(Msg.Command { act: Act.InsertTable { rows: r + 1, columns: c + 1, column: 0 }, page: page })
+                        }
+                    }
+                }
+                menu_line(mut v, 10, w - 12.0)
+                menu_item(mut v, 11, Icon.Table, "Insert Table...", "", w - 12.0, false, Msg.DialogOpen { kind: DIALOG_TABLE, field: field })
             }
         }
     }
@@ -206,13 +299,14 @@ fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let shading = s.menu == MENU_SHADE
     let cell: f32 = if marker { 28.0 } else { 22.0 }
     let w: f32 = if marker { 5.0 * cell + 8.0 } else { 10.0 * cell + 8.0 }
+    let left_at = menu_left(s, if shading { 2 } else { 1 }, if shading { SHADE_X } else if marker { MARKER_X } else { COLOR_X }, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + 66.0))
+        v.rect("above", sized_box(1.0, TOP_H + 66.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(if shading { SHADE_X } else if marker { MARKER_X } else { COLOR_X }, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), gap: 4.0, style: panel }) { mut v =>
                 if marker {
@@ -264,13 +358,14 @@ fn setup_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id) {
     let which = s.menu
     let count: u64 = if which == MENU_MARGINS { 4 } else if which == MENU_ORIENT { 2 } else { 10 }
     let w: f32 = if which == MENU_ORIENT { 160.0 } else { 260.0 }
+    let left_at = menu_left(s, 0, if which == MENU_MARGINS { 8.0 } else if which == MENU_ORIENT { 74.0 } else { 154.0 }, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + RIBBON_H - 6.0))
+        v.rect("above", sized_box(1.0, TOP_H + RIBBON_H - 6.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(if which == MENU_MARGINS { 8.0 } else if which == MENU_ORIENT { 74.0 } else { 154.0 }, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 for i in 0..count {
@@ -303,13 +398,14 @@ fn columns_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let now = s.caret_page()
     let w: f32 = 180.0
     let names: [str; 5] = ["One", "Two", "Three", "Line Between", "Column Break"]
+    let left_at = menu_left(s, 0, 214.0, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + RIBBON_H - 6.0))
+        v.rect("above", sized_box(1.0, TOP_H + RIBBON_H - 6.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(214.0, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 let icons: [Icon; 5] = [Icon.ColumnsOne, Icon.ColumnsTwo, Icon.ColumnsThree, Icon.LineBetween, Icon.PageBreak]
@@ -331,13 +427,14 @@ fn columns_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
 /// The date and time formats, each shown as it would read now.
 fn date_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let w: f32 = 260.0
+    let left_at = menu_left(s, 4, 368.0, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + RIBBON_H - 6.0))
+        v.rect("above", sized_box(1.0, TOP_H + RIBBON_H - 6.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(368.0, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 for i in 0..6u64 {
@@ -360,13 +457,14 @@ fn numbers_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let count: u64 = if editing { 7 } else { 5 }
     let names: [str; 7] = ["Top of page", "Bottom of page", "Top: Page X of Y", "Bottom: Page X of Y", "Remove page numbers", "Number at the caret", "Page count at the caret"]
     let w: f32 = 210.0
+    let left_at = menu_left(s, 5, 580.0, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
-        v.rect("above", sized_box(1.0, TAB_H + RIBBON_H - 6.0))
+        v.rect("above", sized_box(1.0, TOP_H + RIBBON_H - 6.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(580.0, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 for i in 0..count {
@@ -426,19 +524,20 @@ fn menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let fonts = s.menu == MENU_FONT
     let w: f32 = if fonts { 190.0 } else { 64.0 }
     // Under its box in the Font group of the Home tab.
-    let x: f32 = if fonts { 101.0 } else { 255.0 }
-    let y = TAB_H + 36.0
+    let x: f32 = if fonts { 109.0 } else { 263.0 }
+    let y = TOP_H + 36.0
     let count: u64 = if fonts { 10 } else { 16 }
     let chosen = s.ed.shown_font()
     let size = s.ed.shown_size()
 
+    let left_at = menu_left(s, 1, x, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
         v.rect("above", sized_box(1.0, y))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(x, 1.0))
+            v.rect("before", sized_box(left_at, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
                 for i in 0..count {

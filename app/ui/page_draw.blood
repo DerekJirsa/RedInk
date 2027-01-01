@@ -20,6 +20,49 @@ priv fn overlay_box(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, w: f32, h: f32
 }
 
 /// The frame and the eight squares of the picked picture, and where a drag would put it.
+/// The cells of a selected block.
+priv fn draw_block(s: State, mut v: ui.View<Msg>, f: Frame) {
+    let .Some(b) = s.ed.block() else { return }
+    let z = f.zoom
+    let blue = v.style(ui.Style { bg: .Some(if s.dark_page { ui.Color.srgb(38u8, 79u8, 130u8, 1.0) } else { ui.Color.srgb(180u8, 213u8, 254u8, 1.0) }) })
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        if !b.holds(s.ed, s.ed.cell(cell.para)) { continue }
+        let top = VIEW_GAP + cell.page.to_f64().to_f32() * (s.view.page.height + VIEW_GAP) + s.view.page.top + cell.y
+        overlay_box(mut v, i, (s.view.page.left + cell.x) * z, top * z, cell.w * z, cell.h * z, blue)
+    }
+}
+
+/// The handle of a table, and while it is dragged the line where the table would go.
+priv fn draw_table_handle(s: State, mut v: ui.View<Msg>, f: Frame) {
+    let z = f.zoom
+    if s.table_to is .Some(to) {
+        let at: Option<f32> = .None
+        for i in 0..s.view.lines.len() {
+            let line = s.view.lines[i]
+            if line.para == to && at.is_none() { at = .Some(line_y(line, s.view.page)) }
+            if to >= s.ed.paragraphs.len() && line.para + 1 == to { at = .Some(line_y(line, s.view.page) + line.h) }
+        }
+        if at is .Some(y) {
+            let mark = v.style(ui.Style { bg: .Some(ui.Color.srgb(40u8, 120u8, 220u8, 1.0)) })
+            overlay_box(mut v, 20, s.view.page.left * z, y * z - 1.0, s.view.page.text_w * z, 3.0, mark)
+        }
+    }
+    let .Some((_, left, top)) = table_handle(s, z) else { return }
+    let x = (s.view.page.left + left) * z
+    let y = top * z
+    let face = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), border: .Some(ui.Color.srgb(90u8, 90u8, 90u8, 1.0)), border_w: 1.0 })
+    let ink = v.style(ui.Style { bg: .Some(ui.Color.srgb(60u8, 60u8, 60u8, 1.0)) })
+    overlay_box(mut v, 21, x, y, HANDLE, HANDLE, face)
+    // A cross with ends, as Word's four arrows.
+    overlay_box(mut v, 22, x + 2.0, y + 6.0, 9.0, 1.0, ink)
+    overlay_box(mut v, 23, x + 6.0, y + 2.0, 1.0, 9.0, ink)
+    overlay_box(mut v, 24, x + 3.0, y + 5.0, 1.0, 3.0, ink)
+    overlay_box(mut v, 25, x + 9.0, y + 5.0, 1.0, 3.0, ink)
+    overlay_box(mut v, 26, x + 5.0, y + 3.0, 3.0, 1.0, ink)
+    overlay_box(mut v, 27, x + 5.0, y + 9.0, 3.0, 1.0, ink)
+}
+
 priv fn draw_handles(s: State, mut v: ui.View<Msg>, f: Frame) {
     // The line a dragged table border would move to.
     if s.shaping == GRAB_COLUMN || s.shaping == GRAB_ROW {
@@ -379,7 +422,8 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: s
                 }
             }
         }
-        if s.ed.has_selection() && line.para >= from.para && line.para <= to.para {
+        // A block of cells is shaded whole, under the text.
+        if s.ed.has_selection() && line.para >= from.para && line.para <= to.para && !(s.ed.cell(line.para) != 0 && s.ed.block() is .Some(_)) {
             let lo = if line.para == from.para && from.off > line.start { from.off } else { line.start }
             let hi = if line.para == to.para && to.off < line.end { to.off } else { line.end }
             // A selected paragraph break shows as a small block after the last line.
@@ -768,6 +812,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
             }
         }
         v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, frame, pages) }
+        v.stack("picked", ui.Box { w: wide, h: inside }) { mut v => draw_block(s, mut v, frame) }
         // The borders of the table cells, under the text.
         v.stack("borders", ui.Box { w: wide, h: inside }) { mut v =>
             for b in 0..s.view.boxes.len() {
@@ -821,6 +866,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
         }
         v.stack("floats", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, false, wide) }
         v.stack("handles", ui.Box { w: wide, h: inside }) { mut v => draw_handles(s, mut v, frame) }
+        v.stack("table_handle", ui.Box { w: wide, h: inside }) { mut v => draw_table_handle(s, mut v, frame) }
         // Where a ruler marker being dragged would put its indent.
         if s.mark != 0u8 {
             let edge = v.style(ui.Style { bg: .Some(ui.Color.srgb(110u8, 170u8, 240u8, 1.0)) })

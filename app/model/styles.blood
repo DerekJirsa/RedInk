@@ -193,6 +193,8 @@ pub struct ParaLook {
     pub line: f32 = 1.0,
     pub rule: u8 = 0,
     pub keep_next: bool = false,
+    /// All its lines go on one page.
+    pub keep_lines: bool = false,
     pub page_before: bool = false,
     /// For the end of a section: 0 none, 1 a new page, 2 the next even one, 3 the next odd one.
     pub turn: u8 = 0,
@@ -294,6 +296,7 @@ pub fn apply_ppr(mut look: ParaLook, ppr: str) {
     for i in 0..kids.len() {
         let element = ppr[kids[i].start..kids[i].end].clone()
         if kids[i].name == "keepNext" { look.keep_next = on_off(element) }
+        if kids[i].name == "keepLines" { look.keep_lines = on_off(element) }
         if kids[i].name == "pageBreakBefore" { look.page_before = on_off(element) }
         if kids[i].name == "widowControl" { look.widow = on_off(element) }
         if kids[i].name == "contextualSpacing" { look.contextual = on_off(element) }

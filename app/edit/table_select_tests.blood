@@ -1,0 +1,143 @@
+namespace redink
+
+// Blocks of cells, and deleting and moving whole tables. The rules are what Word 16.0 did
+// in docs/evidence/experiment_table_select.ps1.
+
+/// The paragraphs, each with "*" before it when it is in a cell.
+priv fn cells_of(e: Editor) -> str {
+    let out = ""
+    for p in 0..e.paragraphs.len() {
+        if p > 0 { out.push(",") }
+        if e.cell(p) != 0 { out.push("*") }
+        out.push(e.paragraphs[p])
+    }
+    out
+}
+
+/// A 3 by 3 table after "top", its cells a to i, and "end" after it.
+priv fn lettered_nine() -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("top")
+    e.insert_table(3, 3, 9000)
+    let letters: [str; 9] = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    for i in 0..9u64 {
+        if i > 0 { e.tab(false) }
+        e.insert(letters[i])
+    }
+    e.go(Pos { para: e.paragraphs.len() - 1, off: 0 })
+    e.insert("end")
+    e
+}
+
+priv fn across(mut e: Editor, from: u64, to: u64) {
+    e.place(Pos { para: from, off: 0 }, false)
+    e.place(Pos { para: to, off: e.paragraphs[to].len() }, true)
+}
+
+test "a selection from one cell into another is the rectangle between them" {
+    let e = lettered_nine()
+    assert cells_of(e) == "top,*a,*b,*c,*d,*e,*f,*g,*h,*i,end"
+    // From b to h: the middle column.
+    across(mut e, 2, 8)
+    assert e.picks(2) && e.picks(5) && e.picks(8)
+    assert !e.picks(3) && !e.picks(4) && !e.picks(6)
+    assert e.selected_text() == "b\r\ne\r\nh"
+    // From c to d: two rows, all three columns.
+    across(mut e, 3, 4)
+    let (from, to) = e.ordered()
+    assert from.para == 1 && to.para == 6
+}
+
+test "formatting a block leaves the cells beside it alone" {
+    let e = lettered_nine()
+    across(mut e, 2, 8)
+    e.toggle(BOLD)
+    let (b, _) = e.effective(2, e.styles[2][0])
+    let (d, _) = e.effective(4, e.styles[4][0])
+    assert (b & BOLD) != 0u8 && (d & BOLD) == 0u8
+}
+
+test "Delete empties the cells, and typing replaces only the first" {
+    let e = lettered_nine()
+    across(mut e, 1, 5)
+    e.erase(true, false)
+    assert cells_of(e) == "top,*,*,*c,*,*,*f,*g,*h,*i,end"
+    e.undo()
+    across(mut e, 1, 5)
+    e.insert("X")
+    assert cells_of(e) == "top,*X,*b,*c,*d,*e,*f,*g,*h,*i,end"
+}
+
+test "one cell, even an empty one, can be selected" {
+    let e = lettered_nine()
+    e.pick_cell(5)
+    assert e.has_selection() && e.picks(5) && !e.picks(4)
+    e.erase(false, false)
+    assert cells_of(e) == "top,*a,*b,*c,*d,*,*f,*g,*h,*i,end"
+    e.pick_cell(5)
+    assert e.has_selection()
+    e.place(Pos { para: 5, off: 0 }, false)
+    assert !e.has_selection()
+}
+
+test "Backspace removes selected rows, columns or the table" {
+    let e = lettered_nine()
+    e.pick_row(4)
+    e.erase(false, false)
+    assert cells_of(e) == "top,*a,*b,*c,*g,*h,*i,end"
+    e.undo()
+    e.pick_column(2)
+    e.erase(false, false)
+    assert cells_of(e) == "top,*a,*c,*d,*f,*g,*i,end"
+    e.undo()
+    // Two rows go in one step.
+    across(mut e, 1, 6)
+    e.erase(false, false)
+    assert cells_of(e) == "top,*g,*h,*i,end"
+    e.undo()
+    assert cells_of(e) == "top,*a,*b,*c,*d,*e,*f,*g,*h,*i,end"
+    e.pick_table(5)
+    e.erase(false, false)
+    assert cells_of(e) == "top,end"
+}
+
+test "Delete on a whole table only empties it; Delete Table and Cut remove it" {
+    let e = lettered_nine()
+    e.pick_table(1)
+    e.erase(true, false)
+    assert cells_of(e) == "top,*,*,*,*,*,*,*,*,*,end"
+    e.delete_table(3)
+    assert cells_of(e) == "top,end"
+    e.undo()
+    e.pick_table(1)
+    e.delete_selection()
+    assert cells_of(e) == "top,end"
+}
+
+test "a table moves between paragraphs and stays selected" {
+    let e = lettered_nine()
+    e.move_table(1, 0)
+    assert cells_of(e) == "*a,*b,*c,*d,*e,*f,*g,*h,*i,top,end"
+    assert e.block() is .Some(b) && b.all_rows && b.all_columns
+    // To the very end: a paragraph follows it.
+    e.move_table(0, e.paragraphs.len())
+    assert cells_of(e) == "top,end,*a,*b,*c,*d,*e,*f,*g,*h,*i,"
+    e.undo()
+    e.nudge_table(false)
+    assert cells_of(e) == "top,*a,*b,*c,*d,*e,*f,*g,*h,*i,end"
+    // A place inside itself is no move.
+    assert !e.can_move_table(1, 4) && !e.can_move_table(1, 10)
+}
+
+test "two tables never touch when one is moved beside the other" {
+    let e = lettered_nine()
+    let last = e.paragraphs.len() - 1
+    e.go(Pos { para: last, off: e.paragraphs[last].len() })
+    e.insert_table(1, 1, 9000)
+    e.insert("z")
+    assert cells_of(e) == "top,*a,*b,*c,*d,*e,*f,*g,*h,*i,end,*z,"
+    // The small table goes to just after the large one, before "end".
+    e.move_table(11, 10)
+    assert cells_of(e) == "top,*a,*b,*c,*d,*e,*f,*g,*h,*i,,*z,end,"
+}

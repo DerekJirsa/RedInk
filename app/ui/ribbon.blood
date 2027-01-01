@@ -1,0 +1,95 @@
+namespace redink
+
+// How the ribbon fits a narrow window, as Word's does: the Styles gallery shows fewer
+// styles, then whole groups fold into one button each, from the right, which opens the
+// group below it. Each group's width is stated here, so that the buttons, the folding and
+// the places of the drop-down lists agree.
+
+pub const GROUP_NONE: u8 = 255
+
+/// A folded group's panel is the menu numbered this much above its place in the tab.
+pub const MENU_GROUP: u8 = 40
+
+const FOLDED_W: f32 = 70.0
+const STYLES_NARROW_W: f32 = 240.0
+/// What a group takes besides its width: the line after it and the gaps.
+const BETWEEN_GROUPS: f32 = 13.0
+
+/// The widths of the open tab's groups as they are to be drawn.
+@derive(Copy)
+pub struct Fold {
+    pub count: u64 = 0,
+    pub width: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    pub shut: [bool; 8] = [false, false, false, false, false, false, false, false],
+    /// The Styles gallery shows three styles.
+    pub narrow: bool = false,
+}
+
+/// How a tab is being drawn.
+@derive(Copy)
+pub struct RibbonPlan {
+    pub tab: u8,
+    pub fold: Fold,
+    /// The one group to draw, for a folded group's panel; `GROUP_NONE` for the ribbon.
+    pub only: u8,
+    pub page: ui.Id,
+    /// The first box of the Font and Paragraph dialogs.
+    pub field: ui.Id,
+}
+
+/// The tab on show: a table's goes when the caret leaves the table.
+pub fn shown_tab(s: State) -> u8 { if s.tab == TAB_TABLE && !s.ed.in_table() { TAB_HOME } else { s.tab } }
+
+/// The tab's groups at their full widths.
+pub fn full_fold(tab: u8, editing: bool) -> Fold {
+    let widths: Vec<f32> = match tab {
+        TAB_FILE => [236.0, 72.0],
+        TAB_HOME => [82.0, 286.0, 208.0, 396.0, 92.0],
+        TAB_INSERT => [82.0, 62.0, 80.0, 64.0, 90.0, 214.0, 190.0],
+        TAB_LAYOUT => [282.0, 300.0, 70.0],
+        TAB_VIEW => [160.0, 250.0, 110.0],
+        TAB_TABLE => [246.0, 250.0, 150.0, 166.0],
+        TAB_REVIEW => [148.0, 350.0, 104.0, 290.0],
+        _ => [232.0, 400.0],
+    }
+    // The button that leaves a header or footer.
+    if tab == TAB_INSERT && editing { widths.push(180.0) }
+    let fold = Fold { count: widths.len() }
+    for i in 0..widths.len() { fold.width[i % 8] = widths[i] }
+    fold
+}
+
+/// How far from the window's left group `i` starts; with `i` the count, where the last ends.
+pub fn group_left(fold: Fold, i: u64) -> f32 {
+    let x: f32 = 6.0
+    for j in 0..i { x += fold.width[j % 8] + BETWEEN_GROUPS }
+    x
+}
+
+/// The tab's groups folded to fit a window `across` wide.
+pub fn fold_to(tab: u8, editing: bool, across: f32) -> Fold {
+    let fold = full_fold(tab, editing)
+    if tab == TAB_HOME && group_left(fold, fold.count) > across {
+        fold.narrow = true
+        fold.width[3] = STYLES_NARROW_W
+    }
+    let i = fold.count
+    while i > 0 && group_left(fold, fold.count) > across {
+        i -= 1
+        // Folding a group no wider than the button would gain nothing.
+        if fold.width[i % 8] <= FOLDED_W { continue }
+        fold.shut[i % 8] = true
+        fold.width[i % 8] = FOLDED_W
+    }
+    fold
+}
+
+/// Where a list of width `w` opens that at full size opens `at_full` from the left, under
+/// group `i` of the tab on show.
+fn menu_left(s: State, i: u64, at_full: f32, w: f32, across: f32) -> f32 {
+    let tab = shown_tab(s)
+    let now = fold_to(tab, s.part != 0, across)
+    let full = full_fold(tab, s.part != 0)
+    let x = group_left(now, i) + (if now.shut[i % 8] { 0.0 } else { at_full - group_left(full, i) })
+    if x + w > across { if across > w { across - w } else { 0.0 } } else { x }
+}

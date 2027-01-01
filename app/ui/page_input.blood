@@ -213,6 +213,13 @@ priv fn line_end_pos(s: State, f: Frame) -> Pos {
     Pos { para: s.view.lines[f.caret_line].para, off: line_end(s.ed.paragraphs, s.view.lines, f.caret_line) }
 }
 
+priv fn whole_table(s: State) -> bool {
+    match s.ed.block() {
+        .Some(b) => b.all_rows && b.all_columns,
+        .None => false,
+    }
+}
+
 /// The action for a named key or a shortcut; `.None` leaves the key to the window.
 priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<Act> {
     let word = mods.cmd || mods.ctrl
@@ -225,8 +232,9 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
         .Delete => .Some(Act.Erase { forward: true, word: word }),
         .Left => .Some(Act.Arrow { forward: false, word: word, extend: shift }),
         .Right => .Some(Act.Arrow { forward: true, word: word, extend: shift }),
-        .Up => .Some(vertical(s, f, s.goal, false, 1, shift)),
-        .Down => .Some(vertical(s, f, s.goal, true, 1, shift)),
+        // Alt+Shift+Up and Down move a selected table.
+        .Up => .Some(if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: true } } else { vertical(s, f, s.goal, false, 1, shift) }),
+        .Down => .Some(if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: false } } else { vertical(s, f, s.goal, true, 1, shift) }),
         .PageUp if !word => .Some(vertical(s, f, s.goal, false, f.visible, shift)),
         .PageDown if !word => .Some(vertical(s, f, s.goal, true, f.visible, shift)),
         .Home => .Some(Act.Jump {
@@ -251,6 +259,11 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
                 if ch == '3' { return .Some(Act.Style { name: "Heading3" }) }
                 return .None
             }
+            // Word's spacing shortcuts.
+            if !shift && ch == '1' { return .Some(Act.Spacing { line: .Some(240), before: .None, after: .None }) }
+            if !shift && ch == '2' { return .Some(Act.Spacing { line: .Some(480), before: .None, after: .None }) }
+            if !shift && ch == '5' { return .Some(Act.Spacing { line: .Some(360), before: .None, after: .None }) }
+            if !shift && ch == '0' { return .Some(Act.ToggleSpace { after: false }) }
             if shift && (ch == 'n' || ch == 'N') { return .Some(Act.Style { name: "Normal" }) }
             // Word's shortcut for bullets.
             if shift && (ch == 'l' || ch == 'L') { return .Some(Act.List { kind: BULLETS }) }
@@ -369,6 +382,95 @@ priv fn border_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
     .None
 }
 
+/// A cell's box in the view's units, from the left margin and the top of the contents.
+priv fn box_top(s: State, cell: CellBox) -> f32 {
+    VIEW_GAP + cell.page.to_f64().to_f32() * (s.view.page.height + VIEW_GAP) + s.view.page.top + cell.y
+}
+
+/// The side of a table's handle, and how far it stands off the corner, on screen.
+const HANDLE: f32 = 13.0
+const HANDLE_OFF: f32 = 2.0
+
+/// The first paragraph of the table that shows a handle, and the handle's left and top:
+/// the table being dragged, else the one under the pointer, else the caret's.
+fn table_handle(s: State, zoom: f32) -> Option<(u64, f32, f32)> {
+    if s.part != 0 { return .None }
+    let wanted = if s.table_grab is .Some(held) { held } else if s.over_table != 0 { s.over_table - 1 } else { s.ed.caret.para }
+    if wanted >= s.ed.paragraphs.len() || !(s.ed.table_at(wanted) is .Some(_)) { return .None }
+    let (from, _) = s.ed.table_range(wanted)
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        if cell.para != from { continue }
+        let off = (HANDLE + HANDLE_OFF) / zoom
+        return .Some((from, cell.x - off, box_top(s, cell) - off))
+    }
+    .None
+}
+
+/// The paragraph plus one of the table under the point, its handle included; 0 for none.
+priv fn table_under(s: State, f: Frame, x: f32, y: f32) -> u64 {
+    if s.part != 0 { return 0 }
+    let (across, down) = on_sheet(s, f, x, y)
+    // The strip around a table where its handle and the selecting places are.
+    let reach = (HANDLE + HANDLE_OFF + 2.0) / f.zoom
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = box_top(s, cell)
+        if across >= cell.x - reach && across < cell.x + cell.w && down >= top - reach && down < top + cell.h { return cell.para + 1 }
+    }
+    0
+}
+
+/// Taking hold of the handle, or a click where Word selects a cell, a row or a column:
+/// just inside a cell's left edge, left of a row and above a column.
+priv fn table_press(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
+    if s.part != 0 { return .None }
+    let (across, down) = on_sheet(s, f, x, y)
+    let z = f.zoom
+    if table_handle(s, z) is .Some((from, left, top)) {
+        let size = HANDLE / z
+        if across >= left && across <= left + size && down >= top && down <= top + size {
+            return .Some(Msg.TableGrab { para: from, stage: 1u8, to: from })
+        }
+    }
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = box_top(s, cell)
+        let within = down >= top && down < top + cell.h
+        let column = s.ed.sheet.tables.cells[s.ed.cell(cell.para) - 1].col
+        if within && column == 0 && across >= cell.x - 14.0 / z && across < cell.x - 2.0 / z {
+            return .Some(Msg.Edit { top: f.top, act: Act.PickRow { para: cell.para } })
+        }
+        let (from, _) = s.ed.table_range(cell.para)
+        let first_row = s.ed.sheet.tables.cells[s.ed.cell(cell.para) - 1].row == s.ed.sheet.tables.cells[s.ed.cell(from) - 1].row
+        if first_row && down >= top - 9.0 / z && down < top - 1.0 / z && across >= cell.x && across < cell.x + cell.w {
+            return .Some(Msg.Edit { top: f.top, act: Act.PickColumn { para: cell.para } })
+        }
+        if within && across > cell.x + 4.0 / z && across <= cell.x + 7.5 {
+            return .Some(Msg.Edit { top: f.top, act: Act.PickCell { para: cell.para } })
+        }
+    }
+    .None
+}
+
+/// Where a dragged table would go with the pointer here: before or after the paragraph or
+/// table under it, whichever half the pointer is in.
+priv fn drop_under(s: State, f: Frame, x: f32, y: f32) -> u64 {
+    let para = hit(s, f, x, y).para
+    let (_, down) = on_sheet(s, f, x, y)
+    let (from, to) = if s.ed.table_at(para) is .Some(_) { s.ed.table_range(para) } else { (para, para + 1) }
+    let high: f32 = 100000000.0
+    let low: f32 = 0.0
+    for i in 0..s.view.lines.len() {
+        let line = s.view.lines[i]
+        if line.para < from || line.para >= to { continue }
+        let top = line_y(line, s.view.page)
+        if top < high { high = top }
+        if top + line.h > low { low = top + line.h }
+    }
+    s.ed.drop_place(para, down > (high + low) / 2.0)
+}
+
 /// The right-click menu for the place `at`, opened at a point of the window.
 priv fn context_at(s: State, at: Pos, x: f32, y: f32) -> Msg {
     let misses = s.misses_in(at.para)
@@ -380,6 +482,8 @@ priv fn context_at(s: State, at: Pos, x: f32, y: f32) -> Msg {
 }
 
 fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
+    // Nothing reaches the page under an open dialog.
+    if s.dialog.kind != 0u8 { return .Take }
     let top = f.top
     match e.kind {
         .Down { button, clicks } => {
@@ -419,6 +523,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                 return .Take
             }
             if s.part == 0 && clicks == 1u32 {
+                if table_press(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
                 if picture_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
                 if border_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
             }
@@ -437,8 +542,11 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: move act })
         }
         .Move => {
+            if s.table_grab is .Some(held) { return .Send(Msg.TableGrab { para: held, stage: 2u8, to: drop_under(s, f, e.x, e.y) }) }
             if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 2u8, e.x, e.y)) }
             if !s.dragging {
+                let table = table_under(s, f, e.x, e.y)
+                if table != s.over_table { return .Send(Msg.OverTable { para: table }) }
                 let url = link_under(s, f, e.x, e.y)
                 return if url == s.over { .Pass } else { .Send(Msg.Over { url: move url }) }
             }
@@ -447,6 +555,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: Act.Drag { at: at } })
         }
         .Up | .Cancel => {
+            if s.table_grab is .Some(held) { return .Send(Msg.TableGrab { para: held, stage: 3u8, to: drop_under(s, f, e.x, e.y) }) }
             if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 3u8, e.x, e.y)) }
             if !s.dragging { return .Pass }
             .Send(Msg.Edit { top: top, act: Act.Release })

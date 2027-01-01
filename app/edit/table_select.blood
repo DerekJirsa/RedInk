@@ -1,0 +1,350 @@
+namespace redink
+
+// Selecting, emptying, deleting and moving tables as a whole and in blocks of cells. As in
+// Word, a selection that runs from one cell into another is the rectangle of whole cells
+// between them. What Word does is in docs/evidence/experiment_table_select.ps1.
+
+/// The cells a selection covers in one table.
+pub struct Block {
+    pub table: u64 = 0,
+    /// The table's paragraphs.
+    pub from: u64 = 0,
+    pub to: u64 = 0,
+    /// The rows picked, by their number in the tables.
+    pub rows: Vec<u64> = [],
+    /// The grid columns picked.
+    pub lo: u64 = 0,
+    pub hi: u64 = 0,
+    pub all_rows: bool = false,
+    pub all_columns: bool = false,
+}
+
+/// True when the block takes in the cell with this number.
+pub fn Block.holds(b: Block, e: Editor, number: u64) -> bool {
+    if number == 0 { return false }
+    let cell = number - 1
+    if e.sheet.tables.cells[cell].table != b.table { return false }
+    let col = e.sheet.tables.cells[cell].col
+    if col >= b.hi || col + e.sheet.tables.cells[cell].span <= b.lo { return false }
+    for i in 0..b.rows.len() {
+        if b.rows[i] == e.sheet.tables.cells[cell].row { return true }
+    }
+    false
+}
+
+priv fn Editor.row_of_para(e: Editor, p: u64) -> u64 { e.sheet.tables.cells[e.cell(p) - 1].row }
+
+priv fn position(all: Vec<u64>, wanted: u64) -> u64 {
+    for i in 0..all.len() {
+        if all[i] == wanted { return i }
+    }
+    0
+}
+
+/// The block selected, when the selection is one.
+pub fn Editor.block(e: Editor) -> Option<Block> {
+    let a = e.anchor.para
+    let c = e.caret.para
+    let .Some(table) = e.table_at(a) else { return .None }
+    let .Some(other) = e.table_at(c) else { return .None }
+    if table != other || (!e.whole_cells && e.cell(a) == e.cell(c)) { return .None }
+    let (from, to) = e.table_range(a)
+    let order: Vec<u64> = []
+    let columns: u64 = 0
+    for p in from..to {
+        let row = e.row_of_para(p)
+        if order.is_empty() || order[order.len() - 1] != row { order.push(row) }
+        let cell = e.cell(p) - 1
+        let right = e.sheet.tables.cells[cell].col + e.sheet.tables.cells[cell].span
+        if right > columns { columns = right }
+    }
+    let first = position(order, e.row_of_para(a))
+    let last = position(order, e.row_of_para(c))
+    if first > last {
+        let swap = first
+        first = last
+        last = swap
+    }
+    let one = e.cell(a) - 1
+    let two = e.cell(c) - 1
+    let lo = e.sheet.tables.cells[one].col
+    let hi = lo + e.sheet.tables.cells[one].span
+    let left = e.sheet.tables.cells[two].col
+    if left < lo { lo = left }
+    if left + e.sheet.tables.cells[two].span > hi { hi = left + e.sheet.tables.cells[two].span }
+    let rows: Vec<u64> = []
+    for i in first..last + 1 { rows.push(order[i]) }
+    // A merged cell that sticks out widens the block.
+    let b = Block { table: table, from: from, to: to, rows: move rows, lo: lo, hi: hi, all_rows: first == 0 && last + 1 == order.len() }
+    let grew = true
+    while grew {
+        grew = false
+        for p in from..to {
+            if !b.holds(e, e.cell(p)) { continue }
+            let cell = e.cell(p) - 1
+            let col = e.sheet.tables.cells[cell].col
+            let right = col + e.sheet.tables.cells[cell].span
+            if col < b.lo {
+                b.lo = col
+                grew = true
+            }
+            if right > b.hi {
+                b.hi = right
+                grew = true
+            }
+        }
+    }
+    b.all_columns = b.lo == 0 && b.hi >= columns
+    .Some(move b)
+}
+
+/// False for a paragraph that lies between the ends of a block but outside it.
+pub fn Editor.picks(e: Editor, p: u64) -> bool {
+    match e.block() {
+        .Some(b) => b.holds(e, e.cell(p)),
+        .None => true,
+    }
+}
+
+priv fn Editor.take(mut e: Editor, first: u64, last: u64) {
+    e.anchor = Pos { para: first, off: 0 }
+    e.caret = Pos { para: last, off: e.paragraphs[last].len() }
+    e.whole_cells = true
+    e.pending = .None
+    e.typing = false
+}
+
+/// Selects the cell paragraph `p` is in, as a click at its left edge does.
+pub fn Editor.pick_cell(mut e: Editor, p: u64) {
+    let number = e.cell(p)
+    if number == 0 { return }
+    let from = p
+    while from > 0 && e.cell(from - 1) == number { from -= 1 }
+    let to = p
+    while to + 1 < e.paragraphs.len() && e.cell(to + 1) == number { to += 1 }
+    e.take(from, to)
+}
+
+pub fn Editor.pick_row(mut e: Editor, p: u64) {
+    if !(e.table_at(p) is .Some(_)) { return }
+    let (from, to) = e.table_range(p)
+    let row = e.row_of_para(p)
+    let first = p
+    while first > from && e.row_of_para(first - 1) == row { first -= 1 }
+    let last = p
+    while last + 1 < to && e.row_of_para(last + 1) == row { last += 1 }
+    e.take(first, last)
+}
+
+/// Selects the column that starts at the left of `p`'s cell.
+pub fn Editor.pick_column(mut e: Editor, p: u64) {
+    if !(e.table_at(p) is .Some(_)) { return }
+    let (from, to) = e.table_range(p)
+    let col = e.sheet.tables.cells[e.cell(p) - 1].col
+    let first = p
+    let last = p
+    let found = false
+    for i in from..to {
+        let cell = e.cell(i) - 1
+        let left = e.sheet.tables.cells[cell].col
+        if left > col || left + e.sheet.tables.cells[cell].span <= col { continue }
+        if !found { first = i }
+        found = true
+        last = i
+    }
+    e.take(first, last)
+}
+
+pub fn Editor.pick_table(mut e: Editor, p: u64) {
+    if !(e.table_at(p) is .Some(_)) { return }
+    let (from, to) = e.table_range(p)
+    e.take(from, to - 1)
+}
+
+/// Empties the selected cells, or with `first_only` just the first of them, which is where
+/// typing over a block goes in Word.
+pub fn Editor.empty_block(mut e: Editor, first_only: bool) {
+    let .Some(b) = e.block() else { return }
+    if e.sheet.tracking {
+        e.strike_block(b, first_only)
+        return
+    }
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let done: u64 = 0
+    let caret: Option<u64> = .None
+    for p in 0..e.paragraphs.len() {
+        let number = e.cell(p)
+        let picked = p >= b.from && p < b.to && b.holds(e, number) && (!first_only || caret.is_none() || done == number)
+        if !picked {
+            paragraphs.push(e.paragraphs[p].clone())
+            styles.push(e.styles[p].clone())
+            props.push(e.props[p])
+            continue
+        }
+        if done == number { continue }
+        done = number
+        if caret.is_none() { caret = .Some(paragraphs.len()) }
+        let format = e.styles[p][0]
+        let marks: Vec<u32> = []
+        marks.push(bare(mut e.formats, format))
+        paragraphs.push("")
+        styles.push(move marks)
+        props.push(e.props[p])
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.go(Pos { para: caret ?? b.from, off: 0 })
+}
+
+/// While changes are tracked, the text of the selected cells is marked deleted and stays.
+priv fn Editor.strike_block(mut e: Editor, b: Block, first_only: bool) {
+    // From the last cell back, so that what is really removed does not move the others.
+    let firsts: Vec<u64> = []
+    let done: u64 = 0
+    for p in b.from..b.to {
+        let number = e.cell(p)
+        if number == done || !b.holds(e, number) { continue }
+        done = number
+        firsts.push(p)
+        if first_only { break }
+    }
+    let caret = Pos { para: firsts[0], off: 0 }
+    for k in 0..firsts.len() {
+        let from = firsts[firsts.len() - 1 - k]
+        let to = from
+        while to + 1 < e.paragraphs.len() && e.cell(to + 1) == e.cell(from) { to += 1 }
+        let end = e.strike(Pos { para: from, off: 0 }, Pos { para: to, off: e.paragraphs[to].len() })
+        // Typing goes after what was struck in the first cell.
+        if k + 1 == firsts.len() && first_only { caret = end }
+    }
+    e.go(caret)
+}
+
+/// Takes the table around paragraph `p` out of the document.
+pub fn Editor.delete_table(mut e: Editor, p: u64) {
+    if !(e.table_at(p) is .Some(_)) { return }
+    e.checkpoint(false)
+    let (from, to) = e.table_range(p)
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..e.paragraphs.len() {
+        if i >= from && i < to { continue }
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    // A document keeps at least one paragraph.
+    if paragraphs.is_empty() {
+        paragraphs.push("")
+        let marks: Vec<u32> = []
+        marks.push(0u32)
+        styles.push(move marks)
+        props.push(0u32)
+    }
+    let at = if from < paragraphs.len() { from } else { paragraphs.len() - 1 }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.go(e.uncovered(Pos { para: at, off: 0 }, true))
+}
+
+/// Backspace and Delete on a block. Delete only empties the cells. Backspace removes whole
+/// rows, whole columns or the table, and empties a block that is none of those.
+pub fn Editor.erase_block(mut e: Editor, forward: bool) {
+    let .Some(b) = e.block() else { return }
+    if !forward && b.all_rows && b.all_columns {
+        e.delete_table(b.from)
+    } else if !forward && b.all_columns {
+        e.delete_row()
+    } else if !forward && b.all_rows {
+        e.remove_column()
+    } else {
+        e.checkpoint(false)
+        e.empty_block(false)
+    }
+}
+
+/// True when the table that `p` is in can be moved to before paragraph `to`, which may be
+/// the number of paragraphs for the end.
+pub fn Editor.can_move_table(e: Editor, p: u64, to: u64) -> bool {
+    if !(e.table_at(p) is .Some(_)) { return false }
+    let (from, end) = e.table_range(p)
+    if to >= from && to <= end { return false }
+    if to > e.paragraphs.len() || (to < e.paragraphs.len() && e.cell(to) != 0) { return false }
+    // Not into or out of a content control.
+    e.control(from) == 0 && (to >= e.paragraphs.len() || e.control(to) == 0)
+}
+
+/// Where a table dropped on paragraph `p` goes: before it, or after it with `below`. A
+/// drop on a table goes before or after all of it.
+pub fn Editor.drop_place(e: Editor, p: u64, below: bool) -> u64 {
+    if e.table_at(p) is .Some(_) {
+        let (from, to) = e.table_range(p)
+        return if below { to } else { from }
+    }
+    if below { p + 1 } else { p }
+}
+
+/// Moves the table around `p` to before paragraph `to` and selects it there. Two tables
+/// are kept apart, and a paragraph always follows a table.
+pub fn Editor.move_table(mut e: Editor, p: u64, to: u64) {
+    if !e.can_move_table(p, to) { return }
+    e.checkpoint(false)
+    let (from, end) = e.table_range(p)
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let start: u64 = 0
+    let length = e.paragraphs.len()
+    for i in 0..length + 1 {
+        if i == to {
+            // A table above must not touch this one.
+            if !props.is_empty() && e.paras[props[props.len() - 1].to_u64()].cell != 0 {
+                paragraphs.push("")
+                let marks: Vec<u32> = []
+                marks.push(0u32)
+                styles.push(move marks)
+                props.push(0u32)
+            }
+            start = paragraphs.len()
+            for k in from..end {
+                paragraphs.push(e.paragraphs[k].clone())
+                styles.push(e.styles[k].clone())
+                props.push(e.props[k])
+            }
+            if i == length {
+                paragraphs.push("")
+                let marks: Vec<u32> = []
+                marks.push(0u32)
+                styles.push(move marks)
+                props.push(0u32)
+            }
+        }
+        if i == length || (i >= from && i < end) { continue }
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.take(start, start + (end - from) - 1)
+}
+
+/// Alt+Shift+Up and Down on a selected table: one paragraph up or down.
+pub fn Editor.nudge_table(mut e: Editor, up: bool) {
+    let p = e.caret.para
+    if !(e.table_at(p) is .Some(_)) { return }
+    let (from, to) = e.table_range(p)
+    if up {
+        if from == 0 { return }
+        e.move_table(p, e.drop_place(from - 1, false))
+    } else {
+        if to >= e.paragraphs.len() { return }
+        e.move_table(p, e.drop_place(to, true))
+    }
+}

@@ -10,7 +10,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
     // Moving about leaves the layout as it is; anything else may change the text.
     let moves = match act {
         .Arrow { .. } | .Vertical { .. } | .Jump { .. } | .Press { .. } | .Drag { .. } | .Release => true,
-        .SelectWord { .. } | .SelectPara { .. } | .SelectAll | .Scroll { .. } | .Grab { .. } | .Zoom { .. } | .Pan { .. } => true,
+        .SelectWord { .. } | .SelectPara { .. } | .PickCell { .. } | .PickRow { .. } | .PickColumn { .. } | .SelectAll | .Scroll { .. } | .Grab { .. } | .Zoom { .. } | .Pan { .. } => true,
         _ => false,
     }
     if !moves { s.stale = true }
@@ -23,6 +23,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .ColumnBreak => true,
         .SectionBreak { .. } => true,
         .Table { .. } => true,
+        .InsertTable { .. } => true,
         _ => false,
     }
     if body_only && s.part != 0 {
@@ -107,6 +108,8 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Align { to } => s.ed.align(to),
         .Indent { more } => s.ed.indent(more),
         .Hang { more } => s.ed.hang(more),
+        .Spacing { line, before, after } => s.ed.set_spacing(line, before, after),
+        .ToggleSpace { after } => s.ed.toggle_space(after),
         .ResetParagraph => s.ed.reset_paragraph(),
         .List { kind } => s.ed.toggle_list(kind),
         .Tab { back } => {
@@ -115,11 +118,10 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         }
         .Table { what } => {
             match what {
-                // Word's button offers a grid to pick from; RedInk starts with three by three.
-                .Insert => {
-                    let room = geometry(s.page()).text_w * 15.0
-                    s.ed.insert_table(3, 3, room.to_f64().to_u64())
-                }
+                // The Table button opens a grid instead; this is its plain choice.
+                .Insert => add_table(mut s, 2, 5, 0),
+                .Select => s.ed.pick_table(s.ed.caret.para),
+                .Delete => s.ed.delete_table(s.ed.caret.para),
                 .AddRow => s.ed.insert_row(),
                 .AddColumn => s.ed.change_columns(true),
                 .RemoveRow => s.ed.delete_row(),
@@ -130,6 +132,11 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
                 .Split => s.ed.split_cell(),
             }
         }
+        .InsertTable { rows, columns, column } => add_table(mut s, rows, columns, column),
+        .PickCell { para } => s.ed.pick_cell(para),
+        .PickRow { para } => s.ed.pick_row(para),
+        .PickColumn { para } => s.ed.pick_column(para),
+        .NudgeTable { up } => s.ed.nudge_table(up),
         .Undo => s.ed.undo(),
         .Redo => s.ed.redo(),
         .Scroll { to } => {
@@ -153,4 +160,12 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         }
     }
     s.goal = goal
+}
+
+/// A new table at the caret, its columns `column` twips wide, or with 0 sharing the
+/// width of the text.
+pub fn add_table(mut s: State, rows: u64, columns: u64, column: u64) {
+    let room = (geometry(s.page()).text_w * 15.0).to_f64().to_u64()
+    let width = if column == 0 { room } else { column * columns }
+    s.ed.insert_table(rows, columns, width)
 }

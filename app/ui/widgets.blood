@@ -131,7 +131,7 @@ fn border_button(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
 
 /// Two small buttons above each other.
 fn pair(mut v: ui.View<Msg>, mut hint: str, key: str, w: f32, first: str, first_hint: str, first_on: bool, move one: Msg, second: str, second_hint: str, second_on: bool, move two: Msg) {
-    v.col(key, ui.Box { gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.col(key, ui.Box { w: ui.Sizing.Hug, gap: 4.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         worded(mut v, mut hint, "a", first_hint, first, w, first_on, ui.Font.sized(12.0, VIEW_FACE), move one)
         worded(mut v, mut hint, "b", second_hint, second, w, second_on, ui.Font.sized(12.0, VIEW_FACE), move two)
     }
@@ -148,20 +148,46 @@ fn combo(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, text: str, w: 
     v.on_click(move msg)
 }
 
-/// The name under a group of the ribbon, and the line that ends it.
-priv fn group_end(mut v: ui.View<Msg>, key: str, name: str, w: f32) {
-    label(mut v, key, name, w, 16.0, grey(170u8), ui.Font.sized(11.0, VIEW_FACE))
+/// The name under a group of the ribbon, with the corner button that opens its dialog.
+priv fn group_end(mut v: ui.View<Msg>, plan: RibbonPlan, i: u64, name: str, w: f32) {
+    let kind = if plan.tab != TAB_HOME { DIALOG_NONE } else if i == 1 { DIALOG_FONT } else if i == 2 { DIALOG_PARAGRAPH } else { DIALOG_NONE }
+    if kind == DIALOG_NONE {
+        label(mut v, "name", name, w, 16.0, grey(170u8), ui.Font.sized(11.0, VIEW_FACE))
+        return
+    }
+    v.row("foot", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 16.0 }, align: ui.Align.Center }) { mut v =>
+        label(mut v, "name", name, w - 16.0, 16.0, grey(170u8), ui.Font.sized(11.0, VIEW_FACE))
+        let look = pressable(mut v, false)
+        v.col("launch", ui.Box { w: ui.Sizing.Fixed { pt: 15.0 }, h: ui.Sizing.Fixed { pt: 15.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+            v.canvas("arrow", ui.Size { w: 9.0, h: 9.0 }) { mut c, _t =>
+                stroke(mut c, 0.5, 2.0, 2.0, 14.0, 14.0, grey(180u8))
+                stroke(mut c, 0.5, 14.0, 14.0, 14.0, 6.0, grey(180u8))
+                stroke(mut c, 0.5, 14.0, 14.0, 6.0, 14.0, grey(180u8))
+            }
+        }
+        v.on_click(Msg.DialogOpen { kind: kind, field: plan.field })
+    }
 }
 
-fn divider(mut v: ui.View<Msg>, key: str) {
+fn divider(mut v: ui.View<Msg>, plan: RibbonPlan, key: str) {
+    // A folded group's panel holds that group alone.
+    if plan.only != GROUP_NONE { return }
     let line = v.style(ui.Style { bg: .Some(grey(84u8)) })
     v.rect(key, ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: RIBBON_H - 12.0 }, style: line })
 }
 
-/// One group: its buttons in `body`, its name below.
-fn group(mut v: ui.View<Msg>, key: str, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+/// Group `i` of the tab: its buttons in `body` and its name below, or one button with
+/// `icon` when the window is too narrow for them.
+fn group(mut v: ui.View<Msg>, plan: RibbonPlan, i: u64, key: str, name: str, icon: Icon, body: |mut ui.View<Msg>| -> ()) {
+    if plan.only != GROUP_NONE && plan.only.to_u64() != i { return }
+    let w = plan.fold.width[i % 8]
+    if plan.fold.shut[i % 8] {
+        let no_hint = ""
+        large_button(mut v, mut no_hint, key, name, icon, w, true, Msg.Menu { which: MENU_GROUP + i.to_u32().to_u8(), page: plan.page })
+        return
+    }
     v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: RIBBON_H - 8.0 }, align: ui.Align.Center }) { mut v =>
-        v.col("buttons", sized_box(w, RIBBON_H - 24.0)) { mut v => body(mut v) }
-        group_end(mut v, "name", name, w)
+        v.col("buttons", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: RIBBON_H - 24.0 }, align: ui.Align.Center }) { mut v => body(mut v) }
+        group_end(mut v, plan, i, name, w)
     }
 }

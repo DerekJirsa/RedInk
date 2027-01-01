@@ -11,8 +11,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     let elsewhere = match msg {
         .Edit { .. } | .Tick | .SpellMore | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
         .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
-        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
+        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } | .OverTable { .. } | .TableGrab { .. } => false,
         .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
+        .DialogOpen { .. } | .DialogText { .. } | .DialogPick { .. } | .DialogFlag { .. } | .DialogTab { .. } | .DialogCancel { .. } => false,
         .TabText { .. } => false,
         .Shape { .. } => false,
         .CommentOpen { .. } | .CommentTyped { .. } | .CommentCancel { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } => false,
@@ -21,6 +22,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         _ => true,
     }
     if elsewhere { s.stale = true }
+    // What is chosen in a folded group's panel closes it.
+    if s.menu >= MENU_GROUP {
+        match msg {
+            .Menu { .. } | .Tick | .SpellMore | .Over { .. } => {}
+            _ => { s.menu = 0u8 }
+        }
+    }
     // These come from the right-click menu too, which they close.
     match msg {
         .LinkOpen { .. } | .LinkRemove { .. } | .CommentOpen { .. } | .Follow { .. } => { s.menu = 0u8 }
@@ -42,9 +50,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     }
     // Which handler the message is for; the rest are about the file and the page.
     let handler: u8 = match msg {
-        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkOk { .. } | .LinkRemove { .. } | .LinkCancel { .. } | .CommentOpen { .. } | .CommentTyped { .. } | .CommentOk { .. } | .CommentCancel { .. } | .CommentResolve { .. } | .CommentDelete { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } | .Review { .. } | .NextFootnote { .. } | .TabText { .. } | .Tabs { .. } | .MarginsOpen { .. } | .MarginText { .. } | .MarginsOk { .. } | .MarginsCancel { .. } => 1u8,
+        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkOk { .. } | .LinkRemove { .. } | .LinkCancel { .. } | .CommentOpen { .. } | .CommentTyped { .. } | .CommentOk { .. } | .CommentCancel { .. } | .CommentResolve { .. } | .CommentDelete { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } | .Review { .. } | .NextFootnote { .. } | .TabText { .. } | .Tabs { .. } | .MarginsOpen { .. } | .MarginText { .. } | .MarginsOk { .. } | .MarginsCancel { .. } | .DialogOpen { .. } | .DialogText { .. } | .DialogPick { .. } | .DialogFlag { .. } | .DialogTab { .. } | .DialogOk { .. } | .DialogCancel { .. } => 1u8,
         .ContextMenu { .. } | .Correct { .. } | .DeleteRepeat { .. } | .Learn { .. } | .ShowSpelling { .. } => 2u8,
-        .Follow { .. } | .Over { .. } | .Shape { .. } | .Menu { .. } | .SwitchModes { .. } | .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } | .PanBar { .. } | .Find { .. } | .Go { .. } | .Ruler { .. } => 3u8,
+        .Follow { .. } | .Over { .. } | .OverTable { .. } | .TableGrab { .. } | .Shape { .. } | .Menu { .. } | .SwitchModes { .. } | .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } | .PanBar { .. } | .Find { .. } | .Go { .. } | .Ruler { .. } => 3u8,
         _ => 0u8,
     }
     if handler == 1u8 {
@@ -229,6 +237,24 @@ priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             open_margins_bar(mut s)
             cmds.focus(field)
         }
+        .DialogOpen { kind, field } => {
+            open_dialog(mut s, kind)
+            cmds.focus(field)
+        }
+        .DialogText { which, text } => {
+            if which < s.dialog.text.len() { s.dialog.text[which] = text.clone() }
+        }
+        .DialogPick { which, value } => dialog_pick(mut s, which, value),
+        .DialogFlag { which } => dialog_flag(mut s, which),
+        .DialogTab { tab } => { s.dialog.tab = tab }
+        .DialogOk { page } => {
+            dialog_ok(mut s)
+            if s.dialog.kind == DIALOG_NONE { cmds.focus(page) }
+        }
+        .DialogCancel { page } => {
+            s.dialog.kind = DIALOG_NONE
+            cmds.focus(page)
+        }
         .MarginText { which, text } => {
             if which < s.margins.text.len() { s.margins.text[which] = text.clone() }
         }
@@ -299,6 +325,8 @@ priv fn view_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
     match move msg {
         .Follow { url } => follow_link(mut s, url),
         .Over { url } => s.over = url.clone(),
+        .OverTable { para } => s.over_table = para,
+        .TableGrab { para, stage, to } => table_pointer(mut s, para, stage, to),
         .Shape { grab, stage, x, y, float, at } => {
             shape_pointer(mut s, grab, stage, x, y, float, at)
             if stage == 3u8 { s.follow = false }
@@ -410,4 +438,30 @@ priv fn view_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         _ => {}
     }
+}
+
+/// The handle of a table: taking hold selects the table, and dragging moves it.
+priv fn table_pointer(mut s: State, para: u64, stage: u8, to: u64) {
+    if stage == 1u8 {
+        if para >= s.ed.paragraphs.len() { return }
+        s.menu = 0u8
+        s.ed.pick_table(para)
+        s.table_grab = .Some(para)
+        s.table_to = .None
+        s.follow = false
+        return
+    }
+    let .Some(held) = s.table_grab else { return }
+    let target: Option<u64> = if s.ed.can_move_table(held, to) { .Some(to) } else { .None }
+    if stage == 2u8 {
+        s.table_to = target
+        return
+    }
+    if target is .Some(at) {
+        s.ed.move_table(held, at)
+        s.stale = true
+    }
+    s.table_grab = .None
+    s.table_to = .None
+    s.follow = false
 }

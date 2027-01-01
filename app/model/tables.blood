@@ -486,6 +486,7 @@ priv fn Editor.put(mut e: Editor, from: u64, to: u64, with: Vec<u32>) {
 }
 
 pub fn Editor.go(mut e: Editor, at: Pos) {
+    e.whole_cells = false
     e.caret = at
     e.anchor = at
     e.pending = .None
@@ -529,8 +530,23 @@ pub fn Editor.insert_row(mut e: Editor) { e.add_row(false) }
 /// Removes the caret's row; the table goes with its last one.
 pub fn Editor.delete_row(mut e: Editor) {
     if !e.in_table() { return }
+    let picked = e.block()
     e.checkpoint(false)
-    let p = e.caret.para
+    // Every selected row goes, as one step.
+    if picked is .Some(b) {
+        for r in 0..b.rows.len() {
+            for p in 0..e.paragraphs.len() {
+                if e.cell(p) == 0 || e.row_id(p) != b.rows[r] { continue }
+                e.drop_row(p)
+                break
+            }
+        }
+        return
+    }
+    e.drop_row(e.caret.para)
+}
+
+priv fn Editor.drop_row(mut e: Editor, p: u64) {
     let row = e.row_id(p)
     let start = p
     while start > 0 && e.cell(start - 1) != 0 && e.row_id(start - 1) == row { start -= 1 }

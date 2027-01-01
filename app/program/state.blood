@@ -95,6 +95,7 @@ pub struct State {
     pub clock: Moment = Moment {},
     pub spell: SpellUi = SpellUi {},
     pub margins: MarginsBar = MarginsBar {},
+    pub dialog: Dialog = Dialog {},
     /// The file, empty when there is none yet.
     pub path: str = "",
     /// True when the file holds content a PDF export would leave out.
@@ -105,6 +106,11 @@ pub struct State {
     /// The x that Up and Down try to keep.
     pub goal: Option<f32> = .None,
     pub dragging: bool = false,
+    /// A paragraph of the table whose handle is held, and where it would go.
+    pub table_grab: Option<u64> = .None,
+    pub table_to: Option<u64> = .None,
+    /// The paragraph plus one of the table under the pointer, 0 for none.
+    pub over_table: u64 = 0,
     pub pending: Pending = Pending.Nothing,
     /// Where this window keeps its recovery copy (no ending), empty to keep none.
     pub recovery: str = "",
@@ -226,12 +232,16 @@ fn State.show(mut s: State, text: Rich) {
     s.saved_page = PageSetup {}
     s.opened_page = PageSetup {}
     s.margins.open = false
+    s.dialog.kind = 0u8
     s.stops.open = false
     s.top = 0
     s.stale = true
     s.follow = true
     s.goal = .None
     s.dragging = false
+    s.table_grab = .None
+    s.table_to = .None
+    s.over_table = 0
 }
 
 /// Shows the pages at `to` percent, keeping what is at the top of the view there.

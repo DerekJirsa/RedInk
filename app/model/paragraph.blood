@@ -108,11 +108,13 @@ pub fn Editor.align(mut e: Editor, to: u8) {
     let (from, last) = e.ordered()
     let all = true
     for p in from.para..last.para + 1 {
+        if !e.picks(p) { continue }
         if e.place_of_para(p).align != to { all = false }
     }
     let wanted = if all { LEFT } else { to }
     e.checkpoint(false)
     for p in from.para..last.para + 1 {
+        if !e.picks(p) { continue }
         let style = place_from(style_look(e.sheet, e.style_of(p)))
         let value = if wanted == CENTER { "center" } else if wanted == RIGHT { "right" } else if wanted == JUSTIFY { "both" } else { "left" }
         let element = if wanted == style.align { "" } else { "<w:jc w:val=\"${value}\"/>" }
@@ -151,6 +153,7 @@ pub fn Editor.indent(mut e: Editor, more: bool) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let at = e.place_of_para(p)
         let left = at.left
         let below = if left >= 0 { left / INDENT_STEP * INDENT_STEP } else { 0 - (0 - left + INDENT_STEP - 1) / INDENT_STEP * INDENT_STEP }
@@ -168,6 +171,7 @@ pub fn Editor.hang(mut e: Editor, more: bool) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let at = e.place_of_para(p)
         if more {
             e.indent_to(p, at.left + INDENT_STEP, at.first - INDENT_STEP)
@@ -183,6 +187,7 @@ pub fn Editor.reset_paragraph(mut e: Editor) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "jc", ""), "ind", "")
         e.keep(p, move rest)
     }
@@ -192,6 +197,220 @@ pub fn Editor.reset_paragraph(mut e: Editor) {
 pub fn Editor.indents(e: Editor) -> (i64, i64, i64) {
     let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
     (twips_of(look.left), twips_of(look.first), twips_of(look.right))
+}
+
+// Line and paragraph spacing, as in docs/evidence/experiment_spacing.ps1. A line is in
+// 240ths of single spacing; space before and after in twentieths of a point.
+
+pub const SINGLE_LINE: i64 = 240
+/// What "Add Space Before Paragraph" gives: 12 points.
+pub const ADDED_BEFORE: i64 = 240
+/// What "Add Space After Paragraph" gives: 8 points, Word's default (not measured).
+pub const ADDED_AFTER: i64 = 160
+
+/// The caret paragraph's spacing: its line in 240ths (0 when the line is a fixed height),
+/// the space before it and the space after it.
+pub fn Editor.spacing(e: Editor) -> (i64, i64, i64) {
+    let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
+    let line = if look.rule == 0u8 { (look.line * 240.0 + 0.5).to_f64().to_i64() } else { 0 }
+    (line, twips_of(look.before), twips_of(look.after))
+}
+
+/// Sets what is given on the selected paragraphs, as one step to undo. What a paragraph's
+/// style already says is not written again.
+pub fn Editor.set_spacing(mut e: Editor, line: Option<i64>, before: Option<i64>, after: Option<i64>) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    let multiple: Option<(i64, u8)> = match line {
+        .Some(n) => .Some((n, 0u8)),
+        .None => .None,
+    }
+    for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
+        let rest = e.paras[e.props[p].to_u64()].rest.clone()
+        let style = para_look(e.sheet, e.style_of(p), with_child(rest, "spacing", ""))
+        let next = spaced(rest, style, multiple, before, after)
+        e.keep(p, move next)
+    }
+}
+
+/// `rest` with its `w:spacing` changed as given, beside a style that looks like `style`.
+priv fn spaced(rest: str, style: ParaLook, line: Option<(i64, u8)>, before: Option<i64>, after: Option<i64>) -> str {
+    let old = setting(rest, "spacing")
+    let attrs = ""
+    // Word's "auto" and line-count spacing give way to a length that is set.
+    spacing_attr(mut attrs, old, "before", before, twips_of(style.before))
+    if before.is_none() {
+        keep_attr(mut attrs, old, "beforeLines")
+        keep_attr(mut attrs, old, "beforeAutospacing")
+    }
+    spacing_attr(mut attrs, old, "after", after, twips_of(style.after))
+    if after.is_none() {
+        keep_attr(mut attrs, old, "afterLines")
+        keep_attr(mut attrs, old, "afterAutospacing")
+    }
+    if line is .Some(to_line) {
+        let (value, rule) = to_line
+        let has = values_of(style)
+        if has.line != value || has.rule != rule {
+            let name = if rule == 1u8 { "exact" } else if rule == 2u8 { "atLeast" } else { "auto" }
+            attrs.push(" w:line=\"${value}\" w:lineRule=\"${name}\"")
+        }
+    } else {
+        keep_attr(mut attrs, old, "line")
+        keep_attr(mut attrs, old, "lineRule")
+    }
+    with_child(rest, "spacing", if attrs.is_empty() { "" } else { "<w:spacing${attrs}/>" })
+}
+
+priv fn keep_attr(mut attrs: str, old: str, key: str) {
+    let value = attr_text(old, key)
+    if !value.is_empty() { attrs.push(" w:${key}=\"${value}\"") }
+}
+
+priv fn spacing_attr(mut attrs: str, old: str, key: str, to: Option<i64>, style: i64) {
+    if to is .Some(value) {
+        if value != style { attrs.push(" w:${key}=\"${value}\"") }
+    } else {
+        keep_attr(mut attrs, old, key)
+    }
+}
+
+/// What the Paragraph dialog shows of one paragraph. Lengths are in twentieths of a
+/// point; `line` is in 240ths of single when `rule` is 0, else twentieths of a point.
+@derive(Copy)
+pub struct ParaValues {
+    pub align: u8,
+    pub left: i64,
+    pub right: i64,
+    /// Added to `left` on the first line; below 0 for a hanging indent.
+    pub first: i64,
+    pub before: i64,
+    pub after: i64,
+    pub line: i64,
+    /// 0 for lines, 1 exactly, 2 at least.
+    pub rule: u8,
+    pub contextual: bool,
+    pub widow: bool,
+    pub keep_next: bool,
+    pub keep_lines: bool,
+    pub page_before: bool,
+}
+
+/// What the Paragraph dialog changes; `.None` leaves a setting as it is.
+@derive(Copy)
+pub struct ParaChange {
+    pub align: Option<u8> = .None,
+    pub left: Option<i64> = .None,
+    pub right: Option<i64> = .None,
+    pub first: Option<i64> = .None,
+    pub before: Option<i64> = .None,
+    pub after: Option<i64> = .None,
+    /// The line and its rule.
+    pub line: Option<(i64, u8)> = .None,
+    pub contextual: Option<bool> = .None,
+    pub widow: Option<bool> = .None,
+    pub keep_next: Option<bool> = .None,
+    pub keep_lines: Option<bool> = .None,
+    pub page_before: Option<bool> = .None,
+}
+
+priv fn values_of(look: ParaLook) -> ParaValues {
+    let line = if look.rule == 0u8 { (look.line * 240.0 + 0.5).to_f64().to_i64() } else { twips_of(look.line) }
+    ParaValues { align: look.align, left: twips_of(look.left), right: twips_of(look.right), first: twips_of(look.first), before: twips_of(look.before), after: twips_of(look.after), line: line, rule: look.rule, contextual: look.contextual, widow: look.widow, keep_next: look.keep_next, keep_lines: look.keep_lines, page_before: look.page_before }
+}
+
+pub fn Editor.paragraph_values(e: Editor, p: u64) -> ParaValues {
+    values_of(para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest))
+}
+
+/// `rest` with the switch `name` set, or left unsaid when `style` already says it.
+priv fn flag_set(rest: str, name: str, on: bool, style: bool) -> str {
+    let element = if on == style { "" } else if on { "<w:${name}/>" } else { "<w:${name} w:val=\"0\"/>" }
+    with_child(rest, name, element)
+}
+
+/// Makes the Paragraph dialog's changes to the selected paragraphs, as one step to undo.
+pub fn Editor.set_paragraph(mut e: Editor, change: ParaChange) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
+        let style_id = e.style_of(p)
+        let rest = e.paras[e.props[p].to_u64()].rest.clone()
+        let now = e.paragraph_values(p)
+        if change.align is .Some(to_align) {
+            let style = values_of(para_look(e.sheet, style_id, with_child(rest, "jc", "")))
+            let value = if to_align == CENTER { "center" } else if to_align == RIGHT { "right" } else if to_align == JUSTIFY { "both" } else { "left" }
+            rest = with_child(rest, "jc", if to_align == style.align { "" } else { "<w:jc w:val=\"${value}\"/>" })
+        }
+        if change.left.is_some() || change.right.is_some() || change.first.is_some() {
+            let left = change.left ?? now.left
+            let right = change.right ?? now.right
+            let first = change.first ?? now.first
+            let style = values_of(para_look(e.sheet, style_id, with_child(rest, "ind", "")))
+            let element = ""
+            if left != style.left || right != style.right || first != style.first {
+                element.push("<w:ind w:left=\"${left}\"")
+                if right != 0 || style.right != 0 { element.push(" w:right=\"${right}\"") }
+                if first < 0 {
+                    let out = 0 - first
+                    element.push(" w:hanging=\"${out}\"")
+                } else if first > 0 || style.first != 0 {
+                    element.push(" w:firstLine=\"${first}\"")
+                }
+                element.push("/>")
+            }
+            rest = with_child(rest, "ind", element)
+        }
+        if change.before.is_some() || change.after.is_some() || change.line.is_some() {
+            let style = para_look(e.sheet, style_id, with_child(rest, "spacing", ""))
+            rest = spaced(rest, style, change.line, change.before, change.after)
+        }
+        let style = values_of(para_look(e.sheet, style_id, ""))
+        if change.contextual is .Some(on) { rest = flag_set(rest, "contextualSpacing", on, style.contextual) }
+        if change.widow is .Some(on) { rest = flag_set(rest, "widowControl", on, style.widow) }
+        if change.keep_next is .Some(on) { rest = flag_set(rest, "keepNext", on, style.keep_next) }
+        if change.keep_lines is .Some(on) { rest = flag_set(rest, "keepLines", on, style.keep_lines) }
+        if change.page_before is .Some(on) { rest = flag_set(rest, "pageBreakBefore", on, style.page_before) }
+        e.keep(p, move rest)
+    }
+}
+
+/// Word's "Add" or "Remove Space Before Paragraph", or with `after` the one after: by what
+/// the caret's paragraph has.
+pub fn Editor.toggle_space(mut e: Editor, after: bool) {
+    let (_, before_now, after_now) = e.spacing()
+    if after {
+        e.set_spacing(.None, .None, .Some(if after_now > 0 { 0 } else { ADDED_AFTER }))
+    } else {
+        e.set_spacing(.None, .Some(if before_now > 0 { 0 } else { ADDED_BEFORE }), .None)
+    }
+}
+
+/// A typed number such as `1.15`, in thousandths; `.None` when it is not one.
+pub fn thousandths(text: str) -> Option<i64> {
+    let typed = text.trim().replace(",", ".")
+    let value: i64 = 0
+    let scale: i64 = 0
+    let digits: u64 = 0
+    for i in 0..typed.len() {
+        let c = typed.byte(i)
+        if c == '.' && scale == 0 {
+            scale = 1
+            continue
+        }
+        if c < '0' || c > '9' || digits >= 7 { return .None }
+        digits += 1
+        if scale < 1000 {
+            value = value * 10 + (c - '0').to_i64()
+            scale *= 10
+        }
+    }
+    if digits == 0 { return .None }
+    // Digits after the point are counted in `scale`, which stays 0 without one.
+    let have: i64 = if scale == 0 { 1 } else { scale }
+    .Some(value * 1000 / have)
 }
 
 /// The ruler's markers.
@@ -216,6 +435,7 @@ pub fn Editor.set_indent_mark(mut e: Editor, mark: u8, at: i64) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let now = e.place_of_para(p)
         if mark == MARK_FIRST {
             e.indent_to(p, now.left, at - now.left)
@@ -337,6 +557,7 @@ pub fn Editor.put_stop(mut e: Editor, at: i64, kind: u8, lead: u8) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         e.set_stops_at(p, at, .Some(StopEntry { at: at, kind: kind, lead: lead }))
     }
 }
@@ -346,6 +567,7 @@ pub fn Editor.take_stop(mut e: Editor, at: i64) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         e.set_stops_at(p, at, .None)
     }
 }
@@ -362,6 +584,7 @@ pub fn Editor.move_stop(mut e: Editor, from_at: i64, to_at: i64) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         e.set_stops_at(p, from_at, .None)
         e.set_stops_at(p, to_at, .Some(moved))
     }
@@ -372,6 +595,7 @@ pub fn Editor.clear_stops(mut e: Editor) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
         let none: Vec<StopEntry> = []
         e.write_stops(p, none)
         let look = para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest)

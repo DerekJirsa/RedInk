@@ -422,7 +422,7 @@ priv fn kept_height(lines: Vec<Line>, looks: Vec<ParaLook>, i: u64) -> f32 {
         while k + count < lines.len() && lines[k + count].para == p { count += 1 }
         let wanted = count
         // Only the start of the paragraph that ends the chain has to come along.
-        if !look.keep_next {
+        if !look.keep_next && !look.keep_lines {
             let least: u64 = if look.widow { 2 } else { 1 }
             if count > 3 || (!look.widow && count > 1) { wanted = least }
         }
@@ -795,6 +795,8 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             if take < remaining {
                 let fit = take
                 take = lines_to_take(fit, remaining, look.widow)
+                // "Keep lines together": the whole paragraph moves on, when a page can hold it.
+                if look.keep_lines && y > 0.0 { take = 0 }
                 // A page too small for the rules still has to take something.
                 if take == 0 && y == 0.0 { take = if fit > 0 { fit } else { 1 } }
             }

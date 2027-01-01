@@ -114,3 +114,64 @@ test "alignment and indents are written in order, survive saving and carry on at
     let saved = read_docx(save_docx(new_docx(e.rich())?.view_of(), again.rich())?.view_of())?
     assert same_rich(saved.rich(), again.rich())
 }
+
+test "line spacing is written on the selected paragraphs, and Undo takes it back" {
+    let e = typed_as("one")
+    e.set_spacing(.Some(360), .None, .None)
+    assert settings_of(e, 0) == "<w:spacing w:line=\"360\" w:lineRule=\"auto\"/>"
+    let (line, _, _) = e.spacing()
+    assert line == 360
+    e.undo()
+    assert settings_of(e, 0) == ""
+}
+
+test "adding and removing space before keeps the line spacing" {
+    let e = typed_as("one")
+    e.set_spacing(.Some(480), .None, .None)
+    e.toggle_space(false)
+    assert settings_of(e, 0) == "<w:spacing w:before=\"240\" w:line=\"480\" w:lineRule=\"auto\"/>"
+    e.toggle_space(false)
+    let (line, before, _) = e.spacing()
+    assert line == 480 && before == 0
+}
+
+test "typed spacing is read with a point or a comma" {
+    assert thousandths("1.15") == .Some(1150)
+    assert thousandths("1,5") == .Some(1500)
+    assert thousandths("12") == .Some(12000)
+    assert thousandths("") == .None
+    assert thousandths("a") == .None
+}
+
+test "the Paragraph dialog's changes are one step, written as Word writes them" {
+    let e = typed_as("one")
+    e.set_paragraph(ParaChange { left: .Some(720), first: .Some(-360), line: .Some((360, 2u8)), keep_lines: .Some(true), widow: .Some(false) })
+    assert settings_of(e, 0) == "<w:keepLines/><w:widowControl w:val=\"0\"/><w:spacing w:line=\"360\" w:lineRule=\"atLeast\"/><w:ind w:left=\"720\" w:hanging=\"360\"/>"
+    let now = e.paragraph_values(0)
+    assert now.keep_lines && !now.widow && now.rule == 2u8 && now.first == -360
+    e.undo()
+    assert settings_of(e, 0) == ""
+}
+
+test "the Font dialog's changes go on the selection" {
+    let e = typed_as("one")
+    e.select_all()
+    e.set_font_change(FontChange { under: .Some("double"), small_caps: .Some(true), superscript: .Some(true), bold: .Some(true) })
+    let now = e.font_values()
+    assert now.len() == 1
+    assert now[0].deco.under == LINE_DOUBLE && now[0].deco.small && now[0].deco.script == SUPER
+    assert (now[0].flags & BOLD) != 0u8 && (now[0].flags & UNDERLINE) != 0u8
+    e.set_font_change(FontChange { superscript: .Some(false), small_caps: .Some(false) })
+    let after = e.font_values()
+    assert !after[0].deco.small && after[0].deco.script == 0u8 && after[0].deco.under == LINE_DOUBLE
+}
+
+test "a narrow window folds the ribbon from the right, the styles first" {
+    let wide = fold_to(TAB_HOME, false, 1200.0)
+    assert !wide.narrow && !wide.shut[4]
+    let less = fold_to(TAB_HOME, false, 1000.0)
+    assert less.narrow && !less.shut[4]
+    let small = fold_to(TAB_HOME, false, 640.0)
+    assert small.shut[4] && small.shut[3] && !small.shut[0]
+    assert group_left(small, small.count) <= 640.0
+}

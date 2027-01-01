@@ -18,6 +18,7 @@ enum Icon {
     BorderBottom, BorderTop, BorderLeft, BorderRight, BorderNone, BorderAll, BorderOutside, BorderInside,
     Highlighter, Bucket, Find, Replace, Checked, Unchecked, Contents, Calendar,
     CommentNew, CommentDelete, CommentEdit, CommentReply, CommentResolve,
+    LineSpacing, SpaceBefore, SpaceAfter, FontLetter,
     TabStops, Spelling, WordCount, Track, Accept, Reject,
 }
 
@@ -207,6 +208,29 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
                 stroke(mut c, k, 3.0, y - 1.7, 3.0, y + 1.7, blue)
                 stroke(mut c, k, 6.5, y, 14.0, y, ink)
             }
+        }
+        .LineSpacing | .SpaceBefore | .SpaceAfter => {
+            // Lines of text, with arrows that show which way the space goes.
+            for n in 0..4u64 {
+                let y = 3.0 + n.to_f64().to_f32() * 3.4
+                stroke(mut c, k, 7.0, y, 14.0, y, ink)
+            }
+            let up = !(icon is .SpaceAfter)
+            let down = !(icon is .SpaceBefore)
+            stroke(mut c, k, 3.5, 3.0, 3.5, 13.2, ink)
+            if up {
+                stroke(mut c, k, 1.5, 5.2, 3.5, 3.0, ink)
+                stroke(mut c, k, 5.5, 5.2, 3.5, 3.0, ink)
+            }
+            if down {
+                stroke(mut c, k, 1.5, 11.0, 3.5, 13.2, ink)
+                stroke(mut c, k, 5.5, 11.0, 3.5, 13.2, ink)
+            }
+        }
+        .FontLetter => {
+            stroke(mut c, k, 2.5, 14.0, 8.0, 2.0, ink)
+            stroke(mut c, k, 8.0, 2.0, 13.5, 14.0, ink)
+            stroke(mut c, k, 4.8, 9.5, 11.2, 9.5, ink)
         }
         .Outdent | .Indent => {
             stroke(mut c, k, 2.0, 3.0, 14.0, 3.0, ink)

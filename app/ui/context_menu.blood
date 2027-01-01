@@ -41,21 +41,26 @@ priv const ROW_OPEN_LINK: u8 = 22
 priv const ROW_EDIT_LINK: u8 = 23
 priv const ROW_REMOVE_LINK: u8 = 24
 priv const ROW_COMMENT: u8 = 25
+priv const ROW_FONT: u8 = 26
+priv const ROW_PARAGRAPH: u8 = 27
+priv const ROW_SELECT_TABLE: u8 = 28
+priv const ROW_DROP_TABLE: u8 = 29
 
 priv const CONTEXT_W: f32 = 240.0
 priv const CONTEXT_ROW: f32 = 24.0
 priv const CONTEXT_LINE: f32 = 7.0
 
 priv fn context_name(what: u8) -> str {
-    let names: [str; 26] = [
+    let names: [str; 30] = [
         "", "(no spelling suggestions)", "Ignore All", "Add to Dictionary", "Delete Repeated Word",
         "Cut", "Copy", "Paste", "Paste: Merge Formatting", "Paste: Keep Text Only",
         "Insert Row Above", "Insert Row Below", "Insert Column Left", "Insert Column Right",
         "Delete Row", "Delete Column", "Merge Cells", "Split Cells",
         "Increase Indent", "Decrease Indent", "Update Field",
         "Link...", "Open Link", "Edit Link...", "Remove Link", "New Comment",
+        "Font...", "Paragraph...", "Select Table", "Delete Table",
     ]
-    names[what.to_u64() % 26].clone()
+    names[what.to_u64() % 30].clone()
 }
 
 /// The rows for where the caret is.
@@ -77,6 +82,8 @@ priv fn context_rows(s: State) -> Vec<ContextRow> {
     rows.push(ContextRow { what: ROW_PASTE, icon: .Paste, live: true, parted: false })
     rows.push(ContextRow { what: ROW_MERGE, icon: .PasteMerge, live: true, parted: false })
     rows.push(ContextRow { what: ROW_TEXT, icon: .PasteText, live: true, parted: false })
+    rows.push(ContextRow { what: ROW_FONT, icon: .FontLetter, live: true, parted: true })
+    rows.push(ContextRow { what: ROW_PARAGRAPH, icon: .Justify, live: true, parted: false })
     // A header or footer holds text only.
     if s.part != 0 { return rows }
     if s.ed.in_table() {
@@ -88,6 +95,8 @@ priv fn context_rows(s: State) -> Vec<ContextRow> {
         rows.push(ContextRow { what: ROW_DROP_COLUMN, icon: .ColumnRemove, live: true, parted: false })
         rows.push(ContextRow { what: ROW_MERGE_CELLS, icon: .Merge, live: s.ed.can_merge(), parted: false })
         rows.push(ContextRow { what: ROW_SPLIT_CELLS, icon: .Split, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_SELECT_TABLE, icon: .Table, live: true, parted: false })
+        rows.push(ContextRow { what: ROW_DROP_TABLE, icon: .RowRemove, live: true, parted: false })
     }
     if s.ed.list_kind(s.ed.caret.para) != 0u8 {
         rows.push(ContextRow { what: ROW_INDENT, icon: .Indent, live: true, parted: true })
@@ -113,7 +122,7 @@ priv fn in_contents(s: State) -> bool {
     }
 }
 
-priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui.Id, comment: ui.Id) -> Msg {
+priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui.Id, comment: ui.Id, dialog: ui.Id) -> Msg {
     let top = s.top
     let table = match what {
         ROW_ABOVE => TableAct.RowAbove,
@@ -123,6 +132,8 @@ priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui
         ROW_DROP_ROW => TableAct.RemoveRow,
         ROW_DROP_COLUMN => TableAct.RemoveColumn,
         ROW_MERGE_CELLS => TableAct.Merge,
+        ROW_SELECT_TABLE => TableAct.Select,
+        ROW_DROP_TABLE => TableAct.Delete,
         _ => TableAct.Split,
     }
     match what {
@@ -144,13 +155,15 @@ priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui
             Msg.Follow { url: s.ed.address(link) }
         }
         ROW_REMOVE_LINK => Msg.LinkRemove { page: page },
+        ROW_FONT => Msg.DialogOpen { kind: DIALOG_FONT, field: dialog },
+        ROW_PARAGRAPH => Msg.DialogOpen { kind: DIALOG_PARAGRAPH, field: dialog },
         ROW_COMMENT => Msg.CommentOpen { mode: COMMENT_NEW, field: comment },
         _ => Msg.Command { act: Act.Table { what: table }, page: page },
     }
 }
 
 /// The menu itself, at the pointer.
-fn context_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id, comment: ui.Id) {
+fn context_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id, comment: ui.Id, dialog: ui.Id) {
     let rows = context_rows(s)
     let tall: f32 = 8.0
     for i in 0..rows.len() { tall += CONTEXT_ROW + (if rows[i].parted { CONTEXT_LINE } else { 0.0 }) }
@@ -178,7 +191,7 @@ fn context_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id, comm
                         let ink = v.style(ui.Style { color: .Some(grey(if row.live { 235u8 } else { 125u8 })), font: ui.Font.sized(13.0, VIEW_FACE) })
                         v.text_box("name", name, ui.Sizing.Fixed { pt: w - 36.0 }, ui.Sizing.Fixed { pt: 17.0 }, ink)
                     }
-                    if row.live { v.on_click(context_message(s, row.what, offer, page, address, comment)) }
+                    if row.live { v.on_click(context_message(s, row.what, offer, page, address, comment, dialog)) }
                     if row.what == ROW_SUGGESTION { offer += 1 }
                 }
             }

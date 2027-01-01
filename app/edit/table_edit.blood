@@ -90,6 +90,7 @@ priv fn Editor.open_table(e: Editor, p: u64) -> Option<OpenTable> {
 /// Puts the table of `open` in place of the old one and leaves the caret at the start of
 /// slot `caret`, or on the paragraph it was on when `keep` is one of them.
 priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Option<u64>) {
+    e.whole_cells = false
     let table = e.sheet.tables.list.len()
     e.sheet.tables.list.push(Table { grid: open.grid.clone(), pr: open.pr.clone() })
     let paragraphs: Vec<str> = []
@@ -296,10 +297,16 @@ pub fn Editor.add_column(mut e: Editor, left: bool) {
 
 /// Removes the columns of the caret's cell. A wider merged cell keeps its text and shrinks.
 pub fn Editor.remove_column(mut e: Editor) {
+    let picked = e.block()
     let .Some(open) = e.open_table(e.caret.para) else { return }
     e.checkpoint(false)
+    // The selected columns, or the caret's cell's.
     let c0 = open.slots[open.here].col
     let c1 = c0 + open.slots[open.here].span
+    if picked is .Some(b) {
+        c0 = b.lo
+        c1 = b.hi
+    }
     let total = span_of(open.grid, 0, open.grid.len())
     let grid: Vec<u64> = []
     for i in 0..open.grid.len() {

@@ -1,0 +1,199 @@
+namespace redink
+
+// Word's Font and Paragraph dialogs, drawn over the window. What they hold and what OK
+// does is in program/dialog.blood.
+
+priv const DIALOG_W: f32 = 500.0
+
+priv fn dialog_label(mut v: ui.View<Msg>, key: str, text: str, w: f32) {
+    let ink = v.style(ui.Style { color: .Some(grey(225u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    v.text_box(key, text, ui.Sizing.Fixed { pt: w }, ui.Sizing.Fixed { pt: 18.0 }, ink)
+}
+
+priv fn dialog_box(mut v: ui.View<Msg>, s: State, key: str, name: str, which: u64, w: f32) {
+    v.field(key, name, s.dialog.text[which].clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.DialogText { which: which, text: text } })
+}
+
+/// One choice among several, lit when it is the one.
+priv fn dialog_choice(mut v: ui.View<Msg>, ix: u64, text: str, w: f32, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { bg: .Some(grey(if on { 100u8 } else { 55u8 })), hover_bg: .Some(grey(if on { 110u8 } else { 72u8 })), border: .Some(if on { accent() } else { grey(100u8) }), border_w: 1.0, radius: 3.0 })
+    v.col_ix(ix, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+        label(mut v, "text", text, w - 4.0, 17.0, grey(235u8), ui.Font.sized(12.0, VIEW_FACE))
+    }
+    v.on_click(move msg)
+}
+
+/// A check box and its words; `flag` may be unsettled.
+priv fn dialog_check(mut v: ui.View<Msg>, ix: u64, text: str, w: f32, flag: u8, which: u64) {
+    let look = pressable(mut v, false)
+    v.row_ix(ix, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, gap: 8.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: look }) { mut v =>
+        picture_of(mut v, "icon", if flag == 1u8 { Icon.Checked } else { Icon.Unchecked }, 16.0)
+        dialog_label(mut v, "text", if flag == MIXED_FLAG { "${text} (mixed)" } else { text.clone() }, w - 32.0)
+    }
+    v.on_click(Msg.DialogFlag { which: which })
+}
+
+/// A line of the dialog.
+priv fn dialog_row(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, h: ui.Sizing.Fixed { pt: 26.0 }, gap: 6.0, align: ui.Align.Center }) { mut v => body(mut v) }
+}
+
+priv fn paragraph_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "tabs") { mut v =>
+        dialog_choice(mut v, 0, "Indents and Spacing", 150.0, d.tab == 0u8, Msg.DialogTab { tab: 0u8 })
+        dialog_choice(mut v, 1, "Line and Page Breaks", 150.0, d.tab == 1u8, Msg.DialogTab { tab: 1u8 })
+    }
+    if d.tab == 1u8 {
+        let names: [str; 4] = ["Widow/Orphan control", "Keep with next", "Keep lines together", "Page break before"]
+        let which: [u64; 4] = [PF_WIDOW, PF_KEEP_NEXT, PF_KEEP_LINES, PF_PAGE_BEFORE]
+        for i in 0..4u64 { dialog_check(mut v, i, names[i].clone(), DIALOG_W - 32.0, d.flag[which[i]], which[i]) }
+        // As tall as the other tab, so that the buttons stay where they are.
+        v.rect("rest", sized_box(1.0, 96.0))
+        return
+    }
+    dialog_row(mut v, "align") { mut v =>
+        dialog_label(mut v, "l", "Alignment:", 90.0)
+        let names: [str; 4] = ["Left", "Centered", "Right", "Justified"]
+        for i in 0..4u64 { dialog_choice(mut v, i, names[i].clone(), 80.0, d.pick[PP_ALIGN] == i.to_u32().to_u8(), Msg.DialogPick { which: PP_ALIGN, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Left (in):", 90.0)
+        dialog_box(mut v, s, "f0", "Left indent", PT_LEFT, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "Right (in):", 80.0)
+        dialog_box(mut v, s, "f1", "Right indent", PT_RIGHT, 70.0)
+    }
+    dialog_row(mut v, "special") { mut v =>
+        dialog_label(mut v, "l", "Special:", 90.0)
+        let names: [str; 3] = ["(none)", "First line", "Hanging"]
+        for i in 0..3u64 { dialog_choice(mut v, i, names[i].clone(), 74.0, d.pick[PP_SPECIAL] == i.to_u32().to_u8(), Msg.DialogPick { which: PP_SPECIAL, value: i.to_u32().to_u8() }) }
+        dialog_label(mut v, "by", "By (in):", 54.0)
+        dialog_box(mut v, s, "f2", "By", PT_BY, 60.0)
+    }
+    dialog_row(mut v, "space") { mut v =>
+        dialog_label(mut v, "l", "Before (pt):", 90.0)
+        dialog_box(mut v, s, "f3", "Space before", PT_BEFORE, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "After (pt):", 80.0)
+        dialog_box(mut v, s, "f4", "Space after", PT_AFTER, 70.0)
+    }
+    dialog_row(mut v, "rule") { mut v =>
+        dialog_label(mut v, "l", "Line spacing:", 90.0)
+        let names: [str; 6] = ["Single", "1.5 lines", "Double", "At least", "Exactly", "Multiple"]
+        for i in 0..6u64 { dialog_choice(mut v, i, names[i].clone(), 57.0, d.pick[PP_RULE] == i.to_u32().to_u8(), Msg.DialogPick { which: PP_RULE, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "at") { mut v =>
+        let kind = d.pick[PP_RULE]
+        dialog_label(mut v, "l", if kind == 5u8 { "At (lines):" } else if kind == 3u8 || kind == 4u8 { "At (pt):" } else { "At:" }, 90.0)
+        dialog_box(mut v, s, "f5", "At", PT_AT, 70.0)
+    }
+    dialog_check(mut v, 20, "Don't add space between paragraphs of the same style", DIALOG_W - 32.0, d.flag[PF_CONTEXTUAL], PF_CONTEXTUAL)
+}
+
+priv fn font_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Font:", 70.0)
+        dialog_box(mut v, s, "f0", "Font", FT_NAME, 220.0)
+    }
+    let rows: [str; 2] = ["fonts0", "fonts1"]
+    for r in 0..2u64 {
+        dialog_row(mut v, rows[r].clone()) { mut v =>
+            v.rect("pad", sized_box(70.0, 1.0))
+            for c in 0..5u64 {
+                let name = FONT_CHOICES[r * 5 + c].clone()
+                dialog_choice(mut v, c, name.clone(), 74.0, d.text[FT_NAME] == name, Msg.DialogText { which: FT_NAME, text: name.clone() })
+            }
+        }
+    }
+    dialog_row(mut v, "style") { mut v =>
+        dialog_label(mut v, "l", "Style:", 70.0)
+        let names: [str; 4] = ["Regular", "Italic", "Bold", "Bold Italic"]
+        for i in 0..4u64 { dialog_choice(mut v, i, names[i].clone(), 90.0, d.pick[FP_STYLE] == i.to_u32().to_u8(), Msg.DialogPick { which: FP_STYLE, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "size") { mut v =>
+        dialog_label(mut v, "l", "Size:", 70.0)
+        dialog_box(mut v, s, "f1", "Size", FT_SIZE, 52.0)
+        let sizes: [str; 8] = ["8", "10", "11", "12", "14", "18", "24", "36"]
+        for i in 0..8u64 { dialog_choice(mut v, i, sizes[i].clone(), 36.0, d.text[FT_SIZE] == sizes[i], Msg.DialogText { which: FT_SIZE, text: sizes[i].clone() }) }
+    }
+    let lines: [str; 2] = ["under0", "under1"]
+    let kinds: [str; 8] = ["None", "Single", "Words only", "Double", "Thick", "Dotted", "Dashed", "Wave"]
+    for r in 0..2u64 {
+        dialog_row(mut v, lines[r].clone()) { mut v =>
+            dialog_label(mut v, "l", if r == 0 { "Underline:" } else { "" }, 70.0)
+            for c in 0..4u64 {
+                let n = (r * 4 + c).to_u32().to_u8()
+                dialog_choice(mut v, c, kinds[r * 4 + c].clone(), 90.0, d.pick[FP_UNDERLINE] == n, Msg.DialogPick { which: FP_UNDERLINE, value: n })
+            }
+        }
+    }
+    dialog_row(mut v, "color") { mut v =>
+        dialog_label(mut v, "l", "Color:", 70.0)
+        dialog_choice(mut v, 0, "Automatic", 74.0, d.pick[FP_COLOR] == 0u8, Msg.DialogPick { which: FP_COLOR, value: 0u8 })
+        for i in 1..13u64 {
+            let on = d.pick[FP_COLOR] == i.to_u32().to_u8()
+            let look = v.style(ui.Style { bg: .Some(swatch_color(DIALOG_COLORS[i])), border: .Some(if on { accent() } else { grey(140u8) }), border_w: if on { 3.0 } else { 1.0 } })
+            v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 22.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, style: look }) { mut v => v.rect("in", sized_box(1.0, 1.0)) }
+            v.on_click(Msg.DialogPick { which: FP_COLOR, value: i.to_u32().to_u8() })
+        }
+    }
+    let effects: [str; 6] = ["Strikethrough", "Double strikethrough", "Superscript", "Subscript", "Small caps", "All caps"]
+    let pairs: [str; 3] = ["effects0", "effects1", "effects2"]
+    for r in 0..3u64 {
+        dialog_row(mut v, pairs[r].clone()) { mut v =>
+            dialog_label(mut v, "l", if r == 0 { "Effects:" } else { "" }, 70.0)
+            for c in 0..2u64 {
+                let i = r * 2 + c
+                dialog_check(mut v, c, effects[i].clone(), 190.0, d.flag[i], i)
+            }
+        }
+    }
+}
+
+priv fn table_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Number of columns:", 170.0)
+        dialog_box(mut v, s, "f0", "Number of columns", TT_COLUMNS, 70.0)
+    }
+    dialog_row(mut v, "rows") { mut v =>
+        dialog_label(mut v, "l", "Number of rows:", 170.0)
+        dialog_box(mut v, s, "f1", "Number of rows", TT_ROWS, 70.0)
+    }
+    dialog_row(mut v, "width") { mut v =>
+        dialog_label(mut v, "l", "Column width (in):", 170.0)
+        dialog_box(mut v, s, "f2", "Auto", TT_WIDTH, 70.0)
+    }
+}
+
+/// The open dialog, in the middle of the window.
+fn dialog_view(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let font = s.dialog.kind == DIALOG_FONT
+    let table = s.dialog.kind == DIALOG_TABLE
+    let tall: f32 = if font { 470.0 } else if table { 180.0 } else { 380.0 }
+    let across = v.vp().w
+    let down = v.vp().h
+    let left = if across > DIALOG_W { (across - DIALOG_W) * 0.5 } else { 0.0 }
+    let top = if down > tall { (down - tall) * 0.5 } else { 0.0 }
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("dialog", ui.Box { w: ui.Sizing.Fixed { pt: across }, h: ui.Sizing.Fixed { pt: down }, style: backdrop }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DialogCancel { page: page })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.DialogOk { page: page })
+        v.rect("above", sized_box(1.0, top))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(130u8)), border_w: 1.0, radius: 6.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.6 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: DIALOG_W }, pad: ui.Insets.all(16.0), gap: 6.0, style: panel }) { mut v =>
+                let title = v.style(ui.Style { color: .Some(grey(245u8)), font: ui.Font.sized(15.0, VIEW_FACE + 1u8) })
+                v.text_box("title", if font { "Font" } else if table { "Insert Table" } else { "Paragraph" }, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
+                if font { font_body(s, mut v) } else if table { table_body(s, mut v) } else { paragraph_body(s, mut v) }
+                dialog_row(mut v, "buttons") { mut v =>
+                    v.rect("push", sized_box(DIALOG_W - 200.0, 1.0))
+                    dialog_choice(mut v, 0, "OK", 76.0, false, Msg.DialogOk { page: page })
+                    dialog_choice(mut v, 1, "Cancel", 76.0, false, Msg.DialogCancel { page: page })
+                }
+            }
+        }
+    }
+}

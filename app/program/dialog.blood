@@ -1,0 +1,433 @@
+namespace redink
+
+// Word's Font and Paragraph dialogs: what they show, and what OK changes. Each setting is
+// kept as it was shown, so that only what was touched is applied, and a selection that
+// differs in a setting shows it as unsettled.
+
+pub const DIALOG_NONE: u8 = 0
+pub const DIALOG_FONT: u8 = 1
+pub const DIALOG_PARAGRAPH: u8 = 2
+pub const DIALOG_TABLE: u8 = 3
+
+// The Insert Table dialog's boxes.
+pub const TT_COLUMNS: u64 = 0
+pub const TT_ROWS: u64 = 1
+pub const TT_WIDTH: u64 = 2
+
+/// A choice or a check box that the selection does not agree on.
+pub const MIXED_PICK: u8 = 255
+pub const MIXED_FLAG: u8 = 2
+
+// The Paragraph dialog's boxes, choices and check boxes.
+pub const PT_LEFT: u64 = 0
+pub const PT_RIGHT: u64 = 1
+pub const PT_BY: u64 = 2
+pub const PT_BEFORE: u64 = 3
+pub const PT_AFTER: u64 = 4
+pub const PT_AT: u64 = 5
+pub const PP_ALIGN: u64 = 0
+pub const PP_SPECIAL: u64 = 1
+/// Single, 1.5 lines, double, at least, exactly, multiple.
+pub const PP_RULE: u64 = 2
+pub const PF_CONTEXTUAL: u64 = 0
+pub const PF_WIDOW: u64 = 1
+pub const PF_KEEP_NEXT: u64 = 2
+pub const PF_KEEP_LINES: u64 = 3
+pub const PF_PAGE_BEFORE: u64 = 4
+
+// The Font dialog's.
+pub const FT_NAME: u64 = 0
+pub const FT_SIZE: u64 = 1
+pub const FP_STYLE: u64 = 0
+pub const FP_UNDERLINE: u64 = 1
+pub const FP_COLOR: u64 = 2
+pub const FF_STRIKE: u64 = 0
+pub const FF_DOUBLE: u64 = 1
+pub const FF_SUPER: u64 = 2
+pub const FF_SUB: u64 = 3
+pub const FF_SMALL: u64 = 4
+pub const FF_CAPS: u64 = 5
+
+/// The underlines offered, as `w:u` names them.
+pub const UNDERLINES: [str; 8] = ["none", "single", "words", "double", "thick", "dotted", "dash", "wave"]
+
+/// The colours offered: Automatic, Word's standard ones, black and white.
+pub const DIALOG_COLORS: [str; 13] = ["auto", "C00000", "EE0000", "FFC000", "FFFF00", "92D050", "00B050", "00B0F0", "0070C0", "002060", "7030A0", "000000", "FFFFFF"]
+
+pub struct Dialog {
+    pub kind: u8 = 0u8,
+    /// The Paragraph dialog's tab.
+    pub tab: u8 = 0u8,
+    pub text: Vec<str> = [],
+    pub pick: Vec<u8> = [],
+    pub flag: Vec<u8> = [],
+    pub was_text: Vec<str> = [],
+    pub was_pick: Vec<u8> = [],
+    pub was_flag: Vec<u8> = [],
+}
+
+/// Thousandths as a number with up to two decimals.
+priv fn decimal_shown(value: i64) -> str {
+    let below = value < 0
+    let positive = if below { 0 - value } else { value }
+    let hundredths = (positive + 5) / 10
+    let whole = hundredths / 100
+    let rest = hundredths % 100
+    let sign = if below && hundredths != 0 { "-" } else { "" }
+    if rest == 0 { return "${sign}${whole}" }
+    if rest % 10 == 0 { return "${sign}${whole}.${rest / 10}" }
+    if rest < 10 { return "${sign}${whole}.0${rest}" }
+    "${sign}${whole}.${rest}"
+}
+
+priv fn inches(twips: i64) -> str { decimal_shown(twips * 1000 / 1440) }
+
+priv fn points_shown(twips: i64) -> str { decimal_shown(twips * 50) }
+
+priv fn one_text(all: Vec<str>) -> str {
+    for i in 1..all.len() {
+        if all[i] != all[0] { return "" }
+    }
+    all[0].clone()
+}
+
+priv fn one_pick(all: Vec<u8>) -> u8 {
+    for i in 1..all.len() {
+        if all[i] != all[0] { return MIXED_PICK }
+    }
+    all[0]
+}
+
+priv fn one_flag(all: Vec<bool>) -> u8 {
+    for i in 1..all.len() {
+        if all[i] != all[0] { return MIXED_FLAG }
+    }
+    if all[0] { 1u8 } else { 0u8 }
+}
+
+priv fn rule_pick(v: ParaValues) -> u8 {
+    if v.rule == 2u8 { return 3u8 }
+    if v.rule == 1u8 { return 4u8 }
+    if v.line == 240 { 0u8 } else if v.line == 360 { 1u8 } else if v.line == 480 { 2u8 } else { 5u8 }
+}
+
+priv fn paragraph_shown(mut d: Dialog, e: Editor) {
+    let (from, to) = e.ordered()
+    let all: Vec<ParaValues> = []
+    for p in from.para..to.para + 1 { all.push(e.paragraph_values(p)) }
+    let texts: Vec<Vec<str>> = []
+    for _ in 0..6u64 {
+        let column: Vec<str> = []
+        texts.push(move column)
+    }
+    let align: Vec<u8> = []
+    let special: Vec<u8> = []
+    let rule: Vec<u8> = []
+    let contextual: Vec<bool> = []
+    let widow: Vec<bool> = []
+    let keep_next: Vec<bool> = []
+    let keep_lines: Vec<bool> = []
+    let page_before: Vec<bool> = []
+    for i in 0..all.len() {
+        let v = all[i]
+        texts[PT_LEFT].push(inches(v.left))
+        texts[PT_RIGHT].push(inches(v.right))
+        texts[PT_BY].push(if v.first == 0 { "" } else { inches(if v.first < 0 { 0 - v.first } else { v.first }) })
+        texts[PT_BEFORE].push(points_shown(v.before))
+        texts[PT_AFTER].push(points_shown(v.after))
+        let kind = rule_pick(v)
+        texts[PT_AT].push(if kind == 5u8 { decimal_shown(v.line * 1000 / 240) } else if kind == 3u8 || kind == 4u8 { points_shown(v.line) } else { "" })
+        align.push(v.align)
+        special.push(if v.first > 0 { 1u8 } else if v.first < 0 { 2u8 } else { 0u8 })
+        rule.push(kind)
+        contextual.push(v.contextual)
+        widow.push(v.widow)
+        keep_next.push(v.keep_next)
+        keep_lines.push(v.keep_lines)
+        page_before.push(v.page_before)
+    }
+    let text: Vec<str> = []
+    for i in 0..6u64 { text.push(one_text(texts[i])) }
+    d.text = move text
+    d.pick = [one_pick(align), one_pick(special), one_pick(rule)]
+    d.flag = [one_flag(contextual), one_flag(widow), one_flag(keep_next), one_flag(keep_lines), one_flag(page_before)]
+}
+
+priv fn underline_pick(v: FontValues) -> u8 {
+    if (v.flags & UNDERLINE) == 0u8 { return 0u8 }
+    let kind = v.deco.under
+    if kind == LINE_WORDS { 2u8 } else if kind == LINE_DOUBLE { 3u8 } else if kind == LINE_THICK { 4u8 } else if kind == LINE_DOTTED { 5u8 } else if kind == LINE_DASHED { 6u8 } else if kind == LINE_WAVY { 7u8 } else { 1u8 }
+}
+
+priv fn color_pick(color: str) -> u8 {
+    for i in 0..13u64 {
+        if DIALOG_COLORS[i] == color { return i.to_u32().to_u8() }
+    }
+    MIXED_PICK
+}
+
+priv fn font_shown(mut d: Dialog, e: Editor) {
+    let all = e.font_values()
+    let names: Vec<str> = []
+    let sizes: Vec<str> = []
+    let style: Vec<u8> = []
+    let under: Vec<u8> = []
+    let color: Vec<u8> = []
+    let strike: Vec<bool> = []
+    let double: Vec<bool> = []
+    let raised: Vec<bool> = []
+    let lowered: Vec<bool> = []
+    let small: Vec<bool> = []
+    let caps: Vec<bool> = []
+    for i in 0..all.len() {
+        names.push(all[i].name.clone())
+        sizes.push(decimal_shown(all[i].size.to_u64().to_i64() * 500))
+        let bold: u8 = if (all[i].flags & BOLD) != 0u8 { 2u8 } else { 0u8 }
+        let italic: u8 = if (all[i].flags & ITALIC) != 0u8 { 1u8 } else { 0u8 }
+        style.push(bold + italic)
+        under.push(underline_pick(all[i]))
+        color.push(color_pick(all[i].color))
+        strike.push(all[i].deco.strikes == 1u8)
+        double.push(all[i].deco.strikes == 2u8)
+        raised.push(all[i].deco.script == SUPER)
+        lowered.push(all[i].deco.script == SUB)
+        small.push(all[i].deco.small)
+        caps.push(all[i].deco.caps)
+    }
+    d.text = [one_text(names), one_text(sizes)]
+    d.pick = [one_pick(style), one_pick(under), one_pick(color)]
+    d.flag = [one_flag(strike), one_flag(double), one_flag(raised), one_flag(lowered), one_flag(small), one_flag(caps)]
+}
+
+pub fn open_dialog(mut s: State, kind: u8) {
+    let d = Dialog { kind: kind }
+    if kind == DIALOG_TABLE {
+        // Word offers five columns and two rows; an empty width is "Auto".
+        d.text = ["5", "2", ""]
+    } else if kind == DIALOG_FONT { font_shown(mut d, s.ed) } else { paragraph_shown(mut d, s.ed) }
+    d.was_text = d.text.clone()
+    d.was_pick = d.pick.clone()
+    d.was_flag = d.flag.clone()
+    s.dialog = move d
+    s.menu = 0u8
+}
+
+pub fn dialog_pick(mut s: State, which: u64, value: u8) {
+    if which >= s.dialog.pick.len() { return }
+    let changed = s.dialog.pick[which] != value
+    s.dialog.pick[which] = value
+    // "At" means lines for one rule and points for another.
+    if s.dialog.kind == DIALOG_PARAGRAPH && which == PP_RULE && changed {
+        s.dialog.text[PT_AT] = if value == 5u8 { "3" } else if value == 3u8 || value == 4u8 { "12" } else { "" }
+    }
+    if s.dialog.kind == DIALOG_PARAGRAPH && which == PP_SPECIAL && value != 0u8 && s.dialog.text[PT_BY].is_empty() {
+        s.dialog.text[PT_BY] = "0.5"
+    }
+}
+
+/// A click on a check box: unsettled becomes on, and then on and off by turns.
+pub fn dialog_flag(mut s: State, which: u64) {
+    if which >= s.dialog.flag.len() { return }
+    let on = s.dialog.flag[which] != 1u8
+    s.dialog.flag[which] = if on { 1u8 } else { 0u8 }
+    if !on || s.dialog.kind != DIALOG_FONT { return }
+    // Pairs that cannot both be had.
+    let other: u64 = if which == FF_STRIKE { FF_DOUBLE } else if which == FF_DOUBLE { FF_STRIKE } else if which == FF_SUPER { FF_SUB } else if which == FF_SUB { FF_SUPER } else if which == FF_SMALL { FF_CAPS } else { FF_SMALL }
+    if s.dialog.flag[other] != 0u8 { s.dialog.flag[other] = 0u8 }
+}
+
+priv fn changed_flag(d: Dialog, which: u64) -> Option<bool> {
+    if d.flag[which] == d.was_flag[which] { return .None }
+    .Some(d.flag[which] == 1u8)
+}
+
+priv fn changed_pick(d: Dialog, which: u64) -> Option<u8> {
+    if d.pick[which] == d.was_pick[which] || d.pick[which] == MIXED_PICK { return .None }
+    .Some(d.pick[which])
+}
+
+/// A typed number in thousandths, which may be negative.
+priv fn signed_thousandths(text: str) -> Option<i64> {
+    let typed = text.trim()
+    if !typed.starts_with("-") { return thousandths(typed) }
+    let digits = typed[1..typed.len()].clone()
+    let n = thousandths(digits)?
+    .Some(0 - n)
+}
+
+priv fn rounded(value: i64, by: i64, over: i64) -> i64 {
+    let scaled = value * by
+    (if scaled < 0 { scaled - over / 2 } else { scaled + over / 2 }) / over
+}
+
+/// The length typed in box `which`, in twentieths of a point, when it was changed.
+/// `.Err` when it is not a number Word would take.
+priv fn changed_length(d: Dialog, which: u64, per_unit: i64, least: i64, most: i64) -> Result<Option<i64>, bool> {
+    if d.text[which] == d.was_text[which] || d.text[which].is_empty() { return .Ok(.None) }
+    let .Some(n) = signed_thousandths(d.text[which]) else { return .Err(false) }
+    let value = rounded(n, per_unit, 1000)
+    if value < least || value > most { return .Err(false) }
+    .Ok(.Some(value))
+}
+
+priv fn paragraph_change(d: Dialog) -> Result<ParaChange, bool> {
+    let change = ParaChange {}
+    change.align = changed_pick(d, PP_ALIGN)
+    // Word's limits: 22 inches either way, and 1584 points.
+    change.left = changed_length(d, PT_LEFT, 1440, 0 - 31680, 31680)?
+    change.right = changed_length(d, PT_RIGHT, 1440, 0 - 31680, 31680)?
+    change.before = changed_length(d, PT_BEFORE, 20, 0, 31680)?
+    change.after = changed_length(d, PT_AFTER, 20, 0, 31680)?
+    let special = d.pick[PP_SPECIAL]
+    let by_changed = d.text[PT_BY] != d.was_text[PT_BY]
+    if special != d.was_pick[PP_SPECIAL] || by_changed {
+        // A length typed beside "(none)" is a first line's, as in Word.
+        let kind: u8 = if special == 0u8 && by_changed && !d.text[PT_BY].is_empty() { 1u8 } else { special }
+        if kind == 0u8 {
+            change.first = .Some(0)
+        } else if kind != MIXED_PICK && !d.text[PT_BY].is_empty() {
+            let .Some(n) = thousandths(d.text[PT_BY]) else { return .Err(false) }
+            let value = rounded(n, 1440, 1000)
+            if value > 31680 { return .Err(false) }
+            change.first = .Some(if kind == 2u8 { 0 - value } else { value })
+        }
+    }
+    let rule = d.pick[PP_RULE]
+    if rule != MIXED_PICK && (rule != d.was_pick[PP_RULE] || d.text[PT_AT] != d.was_text[PT_AT]) {
+        if rule < 3u8 {
+            change.line = .Some((if rule == 0u8 { 240 } else if rule == 1u8 { 360 } else { 480 }, 0u8))
+        } else {
+            let .Some(n) = thousandths(d.text[PT_AT]) else { return .Err(false) }
+            if rule == 5u8 {
+                if n < 60 || n > 132000 { return .Err(false) }
+                change.line = .Some((rounded(n, 240, 1000), 0u8))
+            } else {
+                if n < 700 || n > 1584000 { return .Err(false) }
+                change.line = .Some((rounded(n, 20, 1000), if rule == 3u8 { 2u8 } else { 1u8 }))
+            }
+        }
+    }
+    change.contextual = changed_flag(d, PF_CONTEXTUAL)
+    change.widow = changed_flag(d, PF_WIDOW)
+    change.keep_next = changed_flag(d, PF_KEEP_NEXT)
+    change.keep_lines = changed_flag(d, PF_KEEP_LINES)
+    change.page_before = changed_flag(d, PF_PAGE_BEFORE)
+    .Ok(change)
+}
+
+priv fn font_change(d: Dialog) -> Result<FontChange, bool> {
+    let change = FontChange {}
+    if d.text[FT_NAME] != d.was_text[FT_NAME] {
+        let name = d.text[FT_NAME].trim()
+        // A name goes into the file as it is typed.
+        if name.contains("<") || name.contains("\"") || name.contains("&") { return .Err(false) }
+        if !name.is_empty() { change.name = .Some(name.clone()) }
+    }
+    if d.text[FT_SIZE] != d.was_text[FT_SIZE] && !d.text[FT_SIZE].is_empty() {
+        let .Some(n) = thousandths(d.text[FT_SIZE]) else { return .Err(false) }
+        // Word's sizes: 1 to 1638 points, in halves.
+        let half = rounded(n, 2, 1000)
+        if half < 2 || half > 3276 { return .Err(false) }
+        change.size = .Some(half.to_u64().to_u32().to_u16())
+    }
+    if changed_pick(d, FP_STYLE) is .Some(style) {
+        change.bold = .Some(style >= 2u8)
+        change.italic = .Some(style % 2u8 == 1u8)
+    }
+    if changed_pick(d, FP_UNDERLINE) is .Some(kind) { change.under = .Some(UNDERLINES[kind.to_u64() % 8].clone()) }
+    if changed_pick(d, FP_COLOR) is .Some(color) { change.color = .Some(DIALOG_COLORS[color.to_u64() % 13].clone()) }
+    change.strike = changed_flag(d, FF_STRIKE)
+    change.double_strike = changed_flag(d, FF_DOUBLE)
+    change.superscript = changed_flag(d, FF_SUPER)
+    change.subscript = changed_flag(d, FF_SUB)
+    change.small_caps = changed_flag(d, FF_SMALL)
+    change.all_caps = changed_flag(d, FF_CAPS)
+    .Ok(move change)
+}
+
+priv fn untouched(d: Dialog) -> bool {
+    for i in 0..d.text.len() {
+        if d.text[i] != d.was_text[i] { return false }
+    }
+    for i in 0..d.pick.len() {
+        if d.pick[i] != d.was_pick[i] { return false }
+    }
+    for i in 0..d.flag.len() {
+        if d.flag[i] != d.was_flag[i] { return false }
+    }
+    true
+}
+
+/// OK: makes the changes and closes the dialog, which stays when a box cannot be used.
+pub fn dialog_ok(mut s: State) {
+    if s.dialog.kind == DIALOG_TABLE {
+        table_ok(mut s)
+        return
+    }
+    if untouched(s.dialog) {
+        s.dialog.kind = DIALOG_NONE
+        return
+    }
+    if s.dialog.kind == DIALOG_FONT {
+        match font_change(s.dialog) {
+            .Ok(change) => s.ed.set_font_change(change),
+            .Err(_) => {
+                s.status = "Type a font name, and a size from 1 to 1638"
+                return
+            }
+        }
+    } else {
+        match paragraph_change(s.dialog) {
+            .Ok(change) => s.ed.set_paragraph(change),
+            .Err(_) => {
+                s.status = "One of the boxes does not hold a number that can be used"
+                return
+            }
+        }
+    }
+    s.dialog.kind = DIALOG_NONE
+    s.stale = true
+    s.follow = true
+}
+
+priv fn count_typed(text: str, most: i64) -> Option<u64> {
+    let n = thousandths(text.trim())?
+    if n < 1000 || n % 1000 != 0 || n / 1000 > most { return .None }
+    .Some((n / 1000).to_u64())
+}
+
+/// OK in Insert Table.
+priv fn table_ok(mut s: State) {
+    let columns = count_typed(s.dialog.text[TT_COLUMNS], 63)
+    let rows = count_typed(s.dialog.text[TT_ROWS], 500)
+    let typed = s.dialog.text[TT_WIDTH].trim()
+    let column: Option<u64> = if typed.is_empty() {
+        .Some(0)
+    } else {
+        match thousandths(typed) {
+            // Inches, from a quarter of one to the widest paper.
+            .Some(n) => if n >= 250 && n <= 22000 { .Some((n * 1440 / 1000).to_u64()) } else { .None },
+            .None => .None,
+        }
+    }
+    let .Some(c) = columns else {
+        s.status = "Columns: a number from 1 to 63"
+        return
+    }
+    let .Some(r) = rows else {
+        s.status = "Rows: a number from 1 to 500"
+        return
+    }
+    let .Some(w) = column else {
+        s.status = "Column width: inches from 0.25, or nothing for Auto"
+        return
+    }
+    s.dialog.kind = DIALOG_NONE
+    if s.part != 0 {
+        s.status = "Page breaks and tables go in the body"
+        return
+    }
+    add_table(mut s, r, c, w)
+    s.stale = true
+    s.follow = true
+}
