@@ -82,6 +82,8 @@ pub struct Ink {
     pub strikes: u8 = 0,
     /// The kind of underline, `LINE_NONE` for none.
     pub under: u8 = 0,
+    /// The line around it: 0 for none, else `MARKED` and its colour.
+    pub boxed: u32 = 0,
     /// On a shaded paragraph.
     pub backed: bool = false,
     /// For a note's place in the text: its number, and whether it is an endnote's.
@@ -409,6 +411,16 @@ priv fn paragraph_end(lines: Vec<Line>, i: u64, to: u64) -> u64 {
 /// Places the lines `from..to`, which make one table row: each cell's text goes down
 /// from the row's top, over the page's end if need be. Leaves `page` and `y` under the
 /// tallest cell.
+/// The thickest line above (or below) the cells of the row in the lines `from..to`.
+pub fn row_rule(lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, under: bool) -> f32 {
+    let out: f32 = 0.0
+    for k in from..to {
+        let look = look_at(looks, lines[k].para)
+        out = larger(out, if under { look.rule_under } else { look.rule_over })
+    }
+    out
+}
+
 priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut y: f32, text_h: f32) {
     // A row that cannot start here starts on the next page.
     let tallest: f32 = 0.0
@@ -423,11 +435,12 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             tallest = larger(tallest, need)
         }
     }
-    if y > 0.0 && y + BORDER + tallest > text_h + 0.05 {
+    let rule = row_rule(lines, looks, from, to, false)
+    if y > 0.0 && y + rule + tallest > text_h + 0.05 {
         page += 1
         y = 0.0
     }
-    let top = y + BORDER
+    let top = y + rule
     let on = page
     let down = top
     let end_page = page
@@ -456,7 +469,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             }
             let take = lines_to_take(fit, j - next, look.widow)
             // A page too small for the rules still has to take something.
-            if take == 0 && down <= BORDER { take = if fit > 0 { fit } else { 1 } }
+            if take == 0 && down <= rule { take = if fit > 0 { fit } else { 1 } }
             for k in next..next + take {
                 lines[k].page = on
                 lines[k].y = down
@@ -470,13 +483,15 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             next += take
             if next < j {
                 on += 1
-                down = BORDER
+                down = rule
             }
         }
         after = look.after
         let under = room_under(looks, p)
         down += under
         if under > 0.0 && on == end_page && down > end_y { end_y = down }
+        // The space after a cell's last paragraph is part of the row.
+        if (j == to || look_at(looks, lines[j].para).cell_x != look.cell_x) && on == end_page && down + after > end_y { end_y = down + after }
         i = j
     }
     page = end_page
@@ -542,7 +557,7 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
                 if lines[k].start == 0 { place_floats(around, lines[k].para, sheet, lines[k].page, lines[k].y, mut placed, mut zones) }
             }
             // The table's bottom border.
-            if end == lines.len() || look_at(looks, lines[end].para).row == 0 { y += BORDER }
+            if end == lines.len() || look_at(looks, lines[end].para).row == 0 { y += row_rule(lines, looks, i, end, true) }
             after = 0.0
             i = end
             continue
@@ -808,14 +823,21 @@ pub fn wanted_fonts(text: Rich) -> Vec<str> {
     let names: Vec<str> = []
     let chains: Vec<Vec<str>> = []
     for i in 0..text.paras.len() { chains.push(style_runs(text.sheet, text.paras[i].style)) }
+    let cells = cell_styles(text)
     for p in 0..text.paragraphs.len() {
         let chain = text.props[p].to_u64()
+        let cell = text.cell_of(p)
+        let runs: Vec<str> = []
+        if cell != 0 {
+            for k in 0..cells[cell - 1].runs.len() { runs.push(cells[cell - 1].runs[k].clone()) }
+        }
+        let own = cell_chain(chains[chain], runs)
         let last: u64 = text.formats.len()
         for k in 0..text.styles[p].len() {
             let n = text.styles[p][k].to_u64()
             if n == last { continue }
             last = n
-            let (name, kerned) = run_font(text.sheet, chains[chain], text.formats[n], inks[p][k].size)
+            let (name, kerned) = run_font(text.sheet, own, text.formats[n], inks[p][k].size)
             if needs_file(name, kerned) && !names.contains(name) { names.push(move name) }
         }
     }
@@ -920,12 +942,25 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
         styled.push(deco)
     }
 
+    let cells = cell_styles(text)
     let looks: Vec<ParaLook> = []
     let inks: Vec<Vec<Ink>> = []
     let feet: u64 = 0
     let ends: u64 = 0
     for p in 0..text.paragraphs.len() {
         let look = by_para[text.props[p].to_u64()]
+        // A cell's style formats its text under the paragraph style.
+        let cell = text.cell_of(p)
+        let cell_runs: Vec<str> = []
+        let filled = false
+        if cell != 0 {
+            for k in 0..cells[cell - 1].runs.len() { cell_runs.push(cells[cell - 1].runs[k].clone()) }
+            filled = cells[cell - 1].fill != 0u32
+            look = cell_text(look, style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
+            look.cell_x += cells[cell - 1].shift
+            look.rule_over = line_room(cells[cell - 1].top)
+            look.rule_under = line_room(cells[cell - 1].bottom)
+        }
         looks.push(look)
         let row: Vec<Ink> = []
         // Runs of one format share their look.
@@ -949,11 +984,21 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                         if named.color is .Some(c) { color = c }
                     }
                 }
-                flags = (flags & (255u8 ^ text.formats[n].set)) | (text.formats[n].flags & text.formats[n].set)
-                if text.formats[n].size != 0u16 { size = text.formats[n].size }
+                // An equation looks as Word sets it, whatever was done to its line of text.
+                if text.formats[n].math == 0 {
+                    flags = (flags & (255u8 ^ text.formats[n].set)) | (text.formats[n].flags & text.formats[n].set)
+                    if text.formats[n].size != 0u16 { size = text.formats[n].size }
+                }
                 if runs[n].color is .Some(c) { color = c }
-                ink = Ink { flags: flags, size: size, color: color, mark: runs[n].highlight, backed: look.frame.fill != 0u32 }
+                // Automatic text turns white on dark shading.
+                if color == 0u32 && runs[n].color is .None && cell != 0 && dark_fill(cells[cell - 1].fill) { color = 0xFFFFFFu32 }
+                ink = Ink { flags: flags, size: size, color: color, mark: runs[n].highlight, backed: look.frame.fill != 0u32 || filled }
                 deco = styled[text.props[p].to_u64()]
+                if cell != 0 {
+                    deco = Deco {}
+                    let chain = cell_chain(style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
+                    for c in 0..chain.len() { apply_deco(mut deco, chain[c]) }
+                }
                 if !runs[n].style.is_empty() {
                     if text.sheet.find(runs[n].style) is .Some(at) { apply_deco(mut deco, text.sheet.list[at].rpr) }
                 }
@@ -969,7 +1014,7 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             row.push(decorated(ink, deco, code))
         }
         if !library.is_empty() {
-            let chain = style_runs(text.sheet, text.paras[text.props[p].to_u64()].style)
+            let chain = cell_chain(style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
             use_fonts(mut row, text, p, chain, library)
         }
         let line = text.paragraphs[p]
@@ -1000,6 +1045,13 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                 row[k].roman = end
             }
         }
+        for k in 0..line.len() {
+            let kind = change_kind(text.sheet, text.formats[text.styles[p][k].to_u64()].change)
+            if kind == 0u8 { continue }
+            row[k].color = CHANGE_COLOR
+            if kind == 1u8 { row[k].under = LINE_SINGLE } else { row[k].strikes = 1 }
+        }
+        if displayed_equation(text, p) { looks[p].align = 1 }
         for k in 0..line.len() {
             if !has_comment(text, p, k) { continue }
             row[k].mark = COMMENTED

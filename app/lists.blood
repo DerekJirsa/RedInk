@@ -297,7 +297,7 @@ priv fn num_pr(id: u64, level: u8) -> str {
 }
 
 priv fn Editor.set_para(mut e: Editor, p: u64, move style: str, move rest: str) {
-    let next = ParaFormat { style: move style, rest: move rest, cell: e.cell(p) }
+    let next = ParaFormat { style: move style, rest: move rest, cell: e.cell(p), control: e.control(p) }
     e.props[p] = intern_para(mut e.paras, move next)
 }
 

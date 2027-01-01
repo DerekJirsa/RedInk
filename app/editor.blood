@@ -32,6 +32,8 @@ pub struct Editor {
     pub page: PageSetup = PageSetup {},
     /// The format chosen with nothing selected, for what is typed next.
     pending: Option<u32> = .None,
+    /// True after a triple click, whose selection takes the paragraph's end with it.
+    swept: bool = false,
     pub caret: Pos = Pos { para: 0, off: 0 },
     /// The other end of the selection; equal to `caret` when nothing is selected.
     pub anchor: Pos = Pos { para: 0, off: 0 },
@@ -162,7 +164,7 @@ priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) 
         set = set | bit
         if on { flags = flags | bit }
     }
-    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 
@@ -171,18 +173,18 @@ priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
     let old = format.to_u64()
     let stated = run_of(e.formats[old].rpr).size != 0u16
     let own = if stated || size != base { size } else { 0u16 }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 
 /// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link, field: e.formats[i].field, section: e.formats[i].section.clone(), anchors: e.formats[i].anchors.clone(), note: e.formats[i].note.clone(), comments: e.formats[i].comments.clone() }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link, field: e.formats[i].field, section: e.formats[i].section.clone(), anchors: e.formats[i].anchors.clone(), note: e.formats[i].note.clone(), comments: e.formats[i].comments.clone(), change: e.formats[i].change, math: e.formats[i].math }) }
     let kinds: Vec<ParaFormat> = []
     for i in 0..e.paras.len() {
         let id = e.sheet.builtin_id(e.paras[i].style)
-        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(e.paras[i].rest), cell: e.paras[i].cell })
+        kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(e.paras[i].rest), cell: e.paras[i].cell, control: e.paras[i].control })
     }
     e.formats = move next
     e.paras = move kinds
@@ -202,42 +204,47 @@ pub fn Editor.forget_other_formatting(mut e: Editor) {
 
 /// The part of paragraph `p` that is selected; the end mark counts when the selection
 /// goes on into the next paragraph.
-priv fn Editor.selected_range(e: Editor, p: u64) -> (u64, u64) {
+pub fn Editor.selected_range(e: Editor, p: u64) -> (u64, u64) {
     let (from, to) = e.ordered()
     let lo = if p == from.para { from.off } else { 0 }
     let hi = if p == to.para { to.off } else { e.paragraphs[p].len() + 1 }
     (lo, hi)
 }
 
+/// Keeps `format` for what is typed next.
+pub fn Editor.leave_pending(mut e: Editor, format: u32) {
+    e.pending = .Some(format)
+    // An empty line remembers it on its end mark.
+    let at = e.caret.para
+    if e.paragraphs[at].is_empty() { e.styles[at][0] = format }
+    e.typing = false
+}
+
 /// Ctrl+B, Ctrl+I, Ctrl+U. A selection that is only partly formatted gets all of it;
 /// one that has it everywhere loses it. With nothing selected it applies to typing.
 pub fn Editor.toggle(mut e: Editor, bit: u8) {
-    if !e.has_selection() {
+    let spans = e.spans()
+    if spans.is_empty() {
         let at = e.caret.para
         let now = e.typing_format()
         let (flags, _) = e.effective(at, now)
-        let next = e.with_flag(at, now, bit, (flags & bit) == 0u8)
-        e.pending = .Some(next)
-        // An empty line remembers it on its end mark.
-        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
-        e.typing = false
+        e.leave_pending(e.with_flag(at, now, bit, (flags & bit) == 0u8))
         return
     }
-    let (from, to) = e.ordered()
     let everywhere = true
-    for p in from.para..to.para + 1 {
-        let (lo, hi) = e.selected_range(p)
-        for k in lo..hi {
+    for i in 0..spans.len() {
+        let p = spans[i].para
+        for k in spans[i].lo..spans[i].hi {
             if k == e.paragraphs[p].len() { continue }
             let (flags, _) = e.effective(p, e.styles[p][k])
             if (flags & bit) == 0u8 { everywhere = false }
         }
     }
     e.checkpoint(false)
-    for p in from.para..to.para + 1 {
-        let (lo, hi) = e.selected_range(p)
+    for i in 0..spans.len() {
+        let p = spans[i].para
         let row = e.styles[p].clone()
-        for k in lo..hi { row[k] = e.with_flag(p, row[k], bit, !everywhere) }
+        for k in spans[i].lo..spans[i].hi { row[k] = e.with_flag(p, row[k], bit, !everywhere) }
         e.styles[p] = move row
     }
 }
@@ -296,7 +303,7 @@ pub fn Editor.shown_font(e: Editor) -> str {
 
 priv fn Editor.with_face(mut e: Editor, format: u32, name: str) -> u32 {
     let old = format.to_u64()
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_font(e.formats[old].rpr, name), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_font(e.formats[old].rpr, name), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 
@@ -323,7 +330,7 @@ pub fn Editor.set_font(mut e: Editor, name: str) {
 priv fn Editor.painted(mut e: Editor, format: u32, color: bool, value: str) -> u32 {
     let old = format.to_u64()
     let rpr = if color { with_color(e.formats[old].rpr, value) } else { with_highlight(e.formats[old].rpr, value) }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: move rpr, pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: move rpr, pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 
@@ -379,7 +386,7 @@ pub fn Editor.set_style(mut e: Editor, name: str) {
     let (from, to) = e.ordered()
     e.checkpoint(false)
     for p in from.para..to.para + 1 {
-        let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone(), cell: e.cell(p) }
+        let next = ParaFormat { style: id.clone(), rest: e.paras[e.props[p].to_u64()].rest.clone(), cell: e.cell(p), control: e.control(p) }
         e.props[p] = intern_para(mut e.paras, move next)
     }
     e.pending = .None
@@ -559,6 +566,11 @@ priv fn Editor.cut_across(mut e: Editor, from: Pos, to: Pos) {
 fn Editor.drop_selection(mut e: Editor) {
     if !e.has_selection() { return }
     let (from, to) = e.ordered()
+    // The edges of a content control stay.
+    if e.control(from.para) != e.control(to.para) {
+        e.anchor = e.caret
+        return
+    }
     // As in Word, typing over the whole of a paragraph that ends a section keeps the break.
     let end = to
     if from.off == 0 && to.off == 0 && to.para == from.para + 1 && !e.paragraphs[from.para].is_empty() && !e.break_of(from.para).is_empty() {
@@ -656,7 +668,7 @@ pub fn Editor.selected_text(e: Editor) -> str {
     for p in from.para..to.para + 1 {
         let lo = if p == from.para { from.off } else { 0 }
         let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
-        let piece = e.paragraphs[p][lo..hi].clone()
+        let piece = e.kept_text(p, lo, hi)
         parts.push(piece.replace("\n", "\r\n").replace(NOTE_MARK, ""))
     }
     std.text.join(parts, "\r\n")
@@ -667,6 +679,8 @@ pub fn Editor.selected_text(e: Editor) -> str {
 pub fn Editor.paste(mut e: Editor, raw: str) {
     let text = clean(raw)
     if text.is_empty() { return }
+    // A plain text control holds one paragraph.
+    if e.control(e.caret.para) % 2 == 1 && text.contains("\n") { return }
     let typed = e.typing_format()
     let outside = e.outside_fields(typed)
     let format = bare(mut e.formats, outside)
@@ -749,8 +763,12 @@ pub fn Editor.copied(e: Editor) -> Fragment {
         let length = e.paragraphs[p].len()
         let lo = if p == from.para { from.off } else { 0 }
         let hi = if p == to.para { to.off } else { length }
-        f.paragraphs.push(e.paragraphs[p][lo..hi].clone())
-        let row = part_of(e.styles[p], lo, hi)
+        // What was deleted is not copied.
+        f.paragraphs.push(e.kept_text(p, lo, hi))
+        let row: Vec<u32> = []
+        for k in lo..hi {
+            if !e.is_deleted(p, k) { row.push(e.styles[p][k]) }
+        }
         for k in 0..row.len() {
             let n = row[k].to_u64()
             if e.part_of_field(p, lo, hi, e.formats[n].field) {
@@ -774,7 +792,7 @@ pub fn Editor.copied(e: Editor) -> Fragment {
 priv const PART_FIELD: u32 = 0x80000000
 
 /// The number here of format `n` of a fragment, bringing its picture along.
-priv fn Editor.adopt(mut e: Editor, f: Fragment, id: u32) -> u32 {
+priv fn Editor.adopt(mut e: Editor, f: Fragment, id: u32, mut copies: Vec<u64>) -> u32 {
     let n = (id & (PART_FIELD - 1u32)).to_u64()
     let field = if (id & PART_FIELD) != 0u32 { 0u64 } else { adopted_field(mut e.sheet.fields, f.fields, f.formats[n].field) }
     let pic = f.formats[n].pic
@@ -794,7 +812,21 @@ priv fn Editor.adopt(mut e: Editor, f: Fragment, id: u32) -> u32 {
     }
     let link = f.formats[n].link
     if link != 0 && link <= f.links.len() { link = link_number(mut e.sheet.links, f.links[link - 1].url) }
-    let format = Format { flags: f.formats[n].flags, set: f.formats[n].set, size: f.formats[n].size, rpr: f.formats[n].rpr.clone(), pic: pic, link: link, field: field }
+    // A pasted equation is another one: two of one number side by side would be one.
+    // Elsewhere than in its own document it is its text.
+    let math: u64 = 0
+    let old_math = f.formats[n].math
+    if old_math != 0 && f.origin == e.sheet.origin && old_math <= e.sheet.equations.len() {
+        while copies.len() < old_math { copies.push(0) }
+        if copies[old_math - 1] == 0 {
+            let element = e.sheet.equations[old_math - 1].clone()
+            e.sheet.equations.push(move element)
+            copies[old_math - 1] = e.sheet.equations.len()
+        }
+        math = copies[old_math - 1]
+    }
+    let rpr = if old_math != 0 && math == 0 { "" } else { f.formats[n].rpr.clone() }
+    let format = Format { flags: f.formats[n].flags, set: f.formats[n].set, size: f.formats[n].size, rpr: move rpr, pic: pic, link: link, field: field, math: math }
     let made = intern(mut e.formats, move format)
     let id = made
     // An object, a note or a comment goes back where it was cut from, and is not copied: its files and
@@ -830,7 +862,7 @@ priv fn Editor.commented(e: Editor, ids: str) -> bool {
 /// Format `id` made the note's number that `from` is.
 priv fn Editor.with_note(mut e: Editor, id: u32, from: Format) -> u32 {
     let old = id.to_u64()
-    let next = Format { flags: from.flags, set: from.set, size: from.size, rpr: from.rpr.clone(), note: from.note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: from.flags, set: from.set, size: from.size, rpr: from.rpr.clone(), note: from.note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 
@@ -846,6 +878,10 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     let before = part_of(e.styles[at.para], 0, at.off)
     let after = part_of(e.styles[at.para], at.off, old.len() + 1)
     let cell = e.paras[e.props[at.para].to_u64()].cell
+    let control = e.control(at.para)
+    // A plain text control holds one paragraph.
+    if control % 2 == 1 && f.paragraphs.len() > 1 { return }
+    let copies: Vec<u64> = []
 
     // A note's number that cannot come along leaves no character behind.
     let pieces: Vec<str> = []
@@ -861,13 +897,13 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
             if text[off..to] != NOTE_MARK || (f.origin == e.sheet.origin && !e.noted(from)) {
                 piece.push(text[off..to])
                 for b in off..to {
-                    let id = e.adopt(f, f.styles[k][b])
+                    let id = e.adopt(f, f.styles[k][b], mut copies)
                     row.push(id)
                 }
             }
             off = to
         }
-        let mark = e.adopt(f, f.styles[k][text.len()])
+        let mark = e.adopt(f, f.styles[k][text.len()], mut copies)
         row.push(mark)
         pieces.push(move piece)
         rows.push(move row)
@@ -875,7 +911,7 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     let kinds: Vec<u32> = []
     for k in 0..f.props.len() {
         let n = f.props[k].to_u64()
-        let settings = ParaFormat { style: f.paras[n].style.clone(), rest: f.paras[n].rest.clone(), cell: cell }
+        let settings = ParaFormat { style: f.paras[n].style.clone(), rest: f.paras[n].rest.clone(), cell: cell, control: control }
         kinds.push(intern_para(mut e.paras, move settings))
     }
 
@@ -938,6 +974,8 @@ pub fn Editor.enter(mut e: Editor) {
         }
         return
     }
+    // A plain text control holds one paragraph.
+    if e.control(p) % 2 == 1 { return }
     let typed = e.typing_format()
     let format = bare(mut e.formats, typed)
     e.checkpoint(false)
@@ -969,7 +1007,7 @@ pub fn Editor.enter(mut e: Editor) {
         let style = e.style_of(i)
         let follow = next_style(e.sheet, style)
         if at.off == text.len() && at.off > 0 && follow != style {
-            settings = intern_para(mut e.paras, ParaFormat { style: move follow, cell: e.cell(i) })
+            settings = intern_para(mut e.paras, ParaFormat { style: move follow, cell: e.cell(i), control: e.control(i) })
             carried = 0u32
         }
         let second = part_of(e.styles[i], at.off, text.len() + 1)
@@ -996,7 +1034,8 @@ pub fn Editor.enter(mut e: Editor) {
 /// Ctrl+Enter, as Word does it: the break gets a paragraph of its own.
 pub fn Editor.page_break(mut e: Editor) {
     // Word splits the table here; RedInk leaves tables whole.
-    if e.in_table() { return }
+    // A plain text control holds one paragraph.
+    if e.in_table() || e.control(e.caret.para) % 2 == 1 { return }
     e.enter()
     // Nothing before the caret: the empty paragraph that Enter made takes the break.
     let before = e.caret.para - 1
@@ -1071,11 +1110,12 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
         e.erase(false, word)
         return
     }
-    let other = e.step(e.caret, forward, word)
+    let stepped = e.step(e.caret, forward, word)
+    let other = e.beside_equation(stepped, forward)
     // Backspace and Delete stop at the edges of a cell.
-    if other.para != e.caret.para && e.cell(other.para) != e.cell(e.caret.para) { return }
+    if other.para != e.caret.para && (e.cell(other.para) != e.cell(e.caret.para) || e.control(other.para) != e.control(e.caret.para)) { return }
     if same(other, e.caret) { return }
-    if !word && other.para == e.caret.para && e.select_field(forward) { return }
+    if !word && other.para == e.caret.para && (e.select_equation(forward) || e.select_field(forward)) { return }
     e.checkpoint(false)
     let here = e.caret
     if forward { e.cut(here, other) } else { e.cut(other, here) }
@@ -1083,13 +1123,14 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
 
 /// Moves the caret; `extend` keeps the other end of the selection where it is.
 pub fn Editor.place(mut e: Editor, to: Pos, extend: bool) {
+    e.swept = false
     let para = if to.para < e.paragraphs.len() { to.para } else { e.paragraphs.len() - 1 }
     let off = if to.off < e.paragraphs[para].len() {
         e.paragraphs[para].floor_char_boundary(to.off)
     } else {
         e.paragraphs[para].len()
     }
-    e.caret = Pos { para: para, off: off }
+    e.caret = e.clicked_beside(Pos { para: para, off: off }, extend)
     e.pending = .None
     if !extend { e.anchor = e.caret }
     e.typing = false
@@ -1103,7 +1144,8 @@ pub fn Editor.arrow(mut e: Editor, forward: bool, word: bool, extend: bool) {
         return
     }
     let to = e.step(e.caret, forward, word)
-    e.place(to, extend)
+    let beyond = e.beside_equation(to, forward)
+    e.place(beyond, extend)
 }
 
 pub fn Editor.select_all(mut e: Editor) {
@@ -1121,12 +1163,13 @@ pub fn Editor.select_word(mut e: Editor, at: Pos) {
     let to = e.caret.off
     while from > 0 && !is_blank(text[prev_off(text, from)..from]) { from = prev_off(text, from) }
     while to < text.len() && !is_blank(text[to..next_off(text, to)]) { to = next_off(text, to) }
-    e.anchor = Pos { para: e.caret.para, off: from }
-    e.caret = Pos { para: e.caret.para, off: to }
+    e.anchor = e.beside_equation(Pos { para: e.caret.para, off: from }, false)
+    e.caret = e.beside_equation(Pos { para: e.caret.para, off: to }, true)
 }
 
 /// Triple click: the whole paragraph.
 pub fn Editor.select_paragraph(mut e: Editor, para: u64) {
     e.place(Pos { para: para, off: 0 }, false)
     e.caret = Pos { para: e.caret.para, off: e.paragraphs[e.caret.para].len() }
+    e.swept = true
 }

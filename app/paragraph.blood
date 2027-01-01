@@ -49,7 +49,7 @@ priv fn value_of(element: str, key: str) -> str {
     value.clone()
 }
 
-/// The alignment and indents of `rest`, written afresh: what a new document carries over.
+/// The list, borders, shading, indents and alignment of `rest`: what a new document carries over.
 pub fn kept_settings(rest: str) -> str {
     if rest.is_empty() { return "" }
     let out = ""
@@ -59,6 +59,9 @@ pub fn kept_settings(rest: str) -> str {
         let id = attr_of(child(list, "numId"), "val") ?? "0"
         out.push("<w:numPr><w:ilvl w:val=\"${level}\"/><w:numId w:val=\"${id}\"/></w:numPr>")
     }
+    // Borders and shading stand by themselves.
+    out.push(setting(rest, "pBdr"))
+    out.push(setting(rest, "shd"))
     let ind = setting(rest, "ind")
     if !ind.is_empty() {
         let attrs = ""
@@ -99,8 +102,8 @@ priv fn Editor.place_of_para(e: Editor, p: u64) -> Place {
 /// The alignment at the caret.
 pub fn Editor.current_align(e: Editor) -> u8 { e.place_of_para(e.caret.para).align }
 
-priv fn Editor.keep(mut e: Editor, p: u64, move rest: str) {
-    let next = ParaFormat { style: e.style_of(p), rest: move rest, cell: e.cell(p) }
+pub fn Editor.keep(mut e: Editor, p: u64, move rest: str) {
+    let next = ParaFormat { style: e.style_of(p), rest: move rest, cell: e.cell(p), control: e.control(p) }
     e.props[p] = intern_para(mut e.paras, move next)
 }
 

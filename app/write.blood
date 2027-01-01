@@ -4,7 +4,8 @@ namespace redink
 // Rule: copy what did not change byte for byte; rewrite only paragraphs we fully understand.
 
 /// Writes `<w:r>` content for `text`: '\t' becomes a tab, '\n' a line break, '\f' a page break.
-priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str) {
+/// `tag` is the name of the text elements: `t`, or `delText` in a deletion.
+priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str, tag: str) {
     let pages = text.replace("\r", "").split(PAGE_BREAK)
     for p in 0..pages.len() {
         if p > 0 { out.push_str("<${prefix}:br ${prefix}:type=\"page\"/>") }
@@ -15,9 +16,9 @@ priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str) {
             for j in 0..cells.len() {
                 if j > 0 { out.push_str("<${prefix}:tab/>") }
                 if !cells[j].is_empty() {
-                    out.push_str("<${prefix}:t xml:space=\"preserve\">")
+                    out.push_str("<${prefix}:${tag} xml:space=\"preserve\">")
                     xml.escape_text(mut out, cells[j])
-                    out.push_str("</${prefix}:t>")
+                    out.push_str("</${prefix}:${tag}>")
                 }
             }
         }
@@ -78,6 +79,10 @@ priv fn with_edges(marks: Vec<Marker>, edges: Vec<Vec<Marker>>, k: u64) -> Vec<M
     out
 }
 
+priv fn push_change_end(mut out: std.bytes.Bytes, prefix: str, sheet: Sheet, change: u64) {
+    out.push_str(if change_kind(sheet, change) == 2u8 { "</${prefix}:del>" } else { "</${prefix}:ins>" })
+}
+
 /// Writes paragraph `k` of `new`, with its marks, which are in order.
 priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, k: u64, marks: Vec<Marker>) {
     let text = new.paragraphs[k]
@@ -99,9 +104,18 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     let mark_at: u64 = 0
     // The field whose XML is open, 0 for none.
     let fielded: u64 = 0
+    // The tracked change whose wrapper is open, 0 for none.
+    let changed: u64 = 0
     while from < text.len() {
         let link = new.formats[row[from].to_u64()].link
         let field = new.formats[row[from].to_u64()].field
+        let change = new.formats[row[from].to_u64()].change
+        let math = new.formats[row[from].to_u64()].math
+        // The wrapper of a change is the innermost.
+        if changed != 0 && (change != changed || link != linked || field != fielded || next_mark(all, k, mark_at, text.len()) <= from) {
+            push_change_end(mut out, prefix, new.sheet, changed)
+            changed = 0
+        }
         if fielded != 0 && (field != fielded || link != linked) {
             out.push_str(new.sheet.fields[fielded - 1].tail)
             fielded = 0
@@ -124,6 +138,18 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
         if field != fielded && field <= new.sheet.fields.len() {
             if field != 0 { out.push_str(new.sheet.fields[field - 1].head) }
             fielded = field
+        }
+        if change != changed && change <= new.sheet.changes.len() {
+            if change != 0 {
+                let open = change_tag(new, change, k, from)
+                out.push_str(if prefix == "w" { move open } else { open.replace("<w:", "<${prefix}:").replace(" w:", " ${prefix}:") })
+            }
+            changed = change
+        }
+        if math != 0 && math <= new.sheet.equations.len() {
+            out.push_str(new.sheet.equations[math - 1])
+            while from < text.len() && new.formats[row[from].to_u64()].math == math { from += 1 }
+            continue
         }
         let look = styled.runs[row[from].to_u64()].clone()
         if is_note_at(text, from) {
@@ -148,17 +174,29 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             continue
         }
         let to = from + 1
-        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && new.formats[row[to].to_u64()].field == field && !is_picture_at(text, to) && !is_note_at(text, to) { to += 1 }
+        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && new.formats[row[to].to_u64()].field == field && new.formats[row[to].to_u64()].change == change && new.formats[row[to].to_u64()].math == 0 && !is_picture_at(text, to) && !is_note_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
-        push_run_text(mut out, prefix, text[from..to].clone())
+        push_run_text(mut out, prefix, text[from..to].clone(), if change_kind(new.sheet, changed) == 2u8 { "delText" } else { "t" })
         out.push_str("</${prefix}:r>")
         from = to
     }
+    if changed != 0 { push_change_end(mut out, prefix, new.sheet, changed) }
     if fielded != 0 { out.push_str(new.sheet.fields[fielded - 1].tail) }
     if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
     let _ = push_marks(mut out, all, k, mark_at, text.len())
     out.push_str("</${prefix}:p>")
+}
+
+/// The content control that paragraphs `from..to` are all in.
+priv fn shared_control(r: Rich, from: u64, to: u64) -> u64 fails { DocxError } {
+    let control: u64 = 0
+    for p in from..to {
+        let own = r.paras[r.props[p].to_u64()].control
+        if p > from && own != control { fail DocxError.Unsupported }
+        control = own
+    }
+    control
 }
 
 priv fn only_space(data: [u8]) -> bool {
@@ -217,14 +255,20 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
         if head == old_end {
             // Pure insertion, next to a paragraph that sits directly in the body.
             let k = if head > 0 { head - 1 } else { 0 }
+            let control = shared_control(new, head, new_end)?
+            // At the edge of a content control, the neighbour in the same one is the anchor.
+            if head > 0 && head < n && scan.paras[k].control != control && scan.paras[head].control == control {
+                k = head
+            }
+            let after = head > 0 && k < head
             let anchor = scan.paras[k]
             let at = if old_rich.cell_of(k) != 0 {
                 // Beside the table that the anchor is in.
-                let edge = table_edge(data, scan, old_rich, k, head > 0)?
+                let edge = table_edge(data, scan, old_rich, k, after)?
                 edge
             } else {
-                if !anchor.in_body { fail DocxError.Unsupported }
-                if head > 0 { anchor.end } else { anchor.start }
+                if anchor.control != control || !(anchor.in_body || control != 0) { fail DocxError.Unsupported }
+                if after { anchor.end } else { anchor.start }
             }
             out.push_bytes(data[done..at])
             push_blocks(mut out, scan.prefix, new, styled, head, new_end, placed)
@@ -247,7 +291,7 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
                     }
                 } else {
                     let old = scan.paras[i]
-                    if !old.simple || !old.in_body { fail DocxError.Unsupported }
+                    if !old.simple || !(old.in_body || old.control != 0) { fail DocxError.Unsupported }
                     start = old.start
                     end = old.end
                     i += 1
@@ -258,6 +302,13 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
                     fail DocxError.Unsupported
                 }
                 last = end
+            }
+            // What replaces them goes where they were: in the same content control.
+            for p in head..old_end {
+                if scan.paras[p].control != scan.paras[head].control { fail DocxError.Unsupported }
+            }
+            for p in head..new_end {
+                if new.paras[new.props[p].to_u64()].control != scan.paras[head].control { fail DocxError.Unsupported }
             }
             if !place_marks(marks, old_rich.paragraphs, head, old_end, new.paragraphs, head, new_end, mut placed) { fail DocxError.Unsupported }
             out.push_bytes(data[done..from])

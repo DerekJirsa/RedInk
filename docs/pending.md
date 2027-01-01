@@ -23,7 +23,8 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Typing in paragraphs with bookmarks, comments or note references
 - [x] Show strikethrough, superscript, subscript, small caps, spacing, shading and underline styles (29)
 - [x] Show paragraph borders and shading (29)
-- [ ] Buttons for strikethrough, superscript and subscript, borders and shading
+- [x] Buttons for strikethrough, superscript and subscript, borders and shading (37)
+- [ ] Other line styles, widths and colours for borders; check Word's Shading button by hand (37)
 - [ ] Border styles other than a single line; hidden text
 - [x] Edit around fields (a table of contents, a date) (30)
 - [ ] Insert and update fields; shade them as Word does
@@ -37,7 +38,15 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] Insert, edit and delete notes and comments; replies and resolved comments
 - [ ] Notes: number formats and restarts, splitting a long footnote over pages, footnotes in table cells
   or beside floating objects, spelling of a word with a note number inside it
-- [ ] Tracked changes, equations, Enter in content controls, the checkbox in PDF
+- [x] Show tracked changes and equations and edit around them; Enter in content controls; the check box in PDF (34)
+- [ ] Accept and reject changes; a colour for each author; moved text and formatting changes
+- [ ] Typeset, insert and edit equations
+- [ ] Content controls inside a line; tick a check box; tables inside a control
+- [x] Try sample documents, one of 36 pages (35)
+- [x] Apply table styles: borders, shading, bold first row and column, banding (36)
+- [ ] Table styles: choose and change a table's style; region paragraph settings, `w:cnfStyle`,
+  `w:tblPrEx`; the top line of a row that starts a page (36)
+- [ ] Word count differs from Word's by two on the mixed sample (35)
 - [ ] Try long documents written by people
 
 ## To try by hand

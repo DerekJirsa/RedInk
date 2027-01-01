@@ -1,0 +1,419 @@
+namespace redink
+
+// What a table's style gives each of its cells: shading, borders and text formatting
+// (docs/word-analysis.md section 36).
+
+/// One side of a cell.
+@derive(Copy)
+pub struct CellLine {
+    /// In pixels, 0 for no line. Each of the two lines of a double one has this width.
+    pub width: f32 = 0.0,
+    /// 0xRRGGBB.
+    pub color: u32 = 0,
+    pub twin: bool = false,
+    /// Which of two lines on one side wins: the greater, then the wider.
+    pub weight: u8 = 0,
+}
+
+/// What one cell looks like.
+pub struct CellStyle {
+    /// 0 for none, else `MARKED` and the colour.
+    pub fill: u32 = 0,
+    pub top: CellLine = CellLine {},
+    pub left: CellLine = CellLine {},
+    pub bottom: CellLine = CellLine {},
+    pub right: CellLine = CellLine {},
+    /// The `w:rPr` elements the style gives the cell's text, the weakest first.
+    pub runs: Vec<str> = [],
+    /// How far the table stands from the margin, in pixels.
+    pub shift: f32 = 0.0,
+}
+
+// The sides in the order a set of borders holds them.
+priv const SIDE_TOP: u64 = 0
+priv const SIDE_LEFT: u64 = 1
+priv const SIDE_BOTTOM: u64 = 2
+priv const SIDE_RIGHT: u64 = 3
+priv const INSIDE_H: u64 = 4
+priv const INSIDE_V: u64 = 5
+
+/// Borders as an element states them: a side it says nothing of stays as it was.
+priv struct Sides {
+    stated: Vec<bool>,
+    edges: Vec<CellLine>,
+}
+
+priv fn no_sides() -> Sides {
+    let stated: Vec<bool> = []
+    let edges: Vec<CellLine> = []
+    for _ in 0..6u64 {
+        stated.push(false)
+        edges.push(CellLine {})
+    }
+    Sides { stated: move stated, edges: move edges }
+}
+
+priv fn cell_line_of(element: str) -> CellLine {
+    let kind = attr_of(element, "val") ?? ""
+    if kind.is_empty() || kind == "nil" || kind == "none" { return CellLine {} }
+    let size = attr_of(element, "sz") ?? "4"
+    let eighths: Option<u64> = try std.num.parse_u64(size)
+    // Eighths of a point.
+    let width = (eighths ?? 4).to_f64().to_f32() / 6.0
+    let color = shade_fill("<w:shd w:fill=\"${attr_of(element, "color") ?? "auto"}\"/>")
+    let twin = kind == "double"
+    let weight: u8 = if twin { 6 } else if kind == "thick" { 2 } else { 1 }
+    CellLine { width: width, color: if color == 0u32 { 0u32 } else { color - MARKED }, twin: twin, weight: weight }
+}
+
+/// Adds what a `w:tblBorders` or `w:tcBorders` element states.
+priv fn read_sides(mut sides: Sides, element: str) {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        let name = kids[i].name
+        let at = if name == "top" { SIDE_TOP } else if name == "left" || name == "start" { SIDE_LEFT } else if name == "bottom" { SIDE_BOTTOM } else if name == "right" || name == "end" { SIDE_RIGHT } else if name == "insideH" { INSIDE_H } else if name == "insideV" { INSIDE_V } else { continue }
+        sides.stated[at] = true
+        sides.edges[at] = cell_line_of(element[kids[i].start..kids[i].end].clone())
+    }
+}
+
+// The regions a style can format, from the weakest.
+priv const ROW_BAND: u8 = 0
+priv const COLUMN_BAND: u8 = 1
+
+priv struct Region {
+    kind: str,
+    sides: Sides,
+    fill: Option<u32> = .None,
+    rpr: str = "",
+}
+
+/// A table's style, with what it is based on, and the table's own borders.
+priv struct TableStyle {
+    base: Sides,
+    fill: u32 = 0,
+    runs: Vec<str> = [],
+    regions: Vec<Region> = [],
+    row_band: u64 = 1,
+    column_band: u64 = 1,
+    // Which regions the table asks for.
+    first_row: bool = true,
+    last_row: bool = false,
+    first_column: bool = true,
+    last_column: bool = false,
+    row_bands: bool = true,
+    column_bands: bool = false,
+    indent: f32 = 0.0,
+}
+
+priv fn stated_number(element: str, name: str) -> Option<u64> {
+    let value = attr_of(element, name) ?? ""
+    let found: Option<u64> = try std.num.parse_u64(value)
+    found
+}
+
+/// The `w:fill` a `w:tcPr` states, when it states shading.
+priv fn fill_of(tc_pr: str) -> Option<u32> {
+    let shd = child(tc_pr, "shd")
+    if shd.is_empty() { return .None }
+    .Some(shade_fill(shd))
+}
+
+priv fn switched(look: str, name: str, bits: u64, mask: u64) -> bool {
+    match attr_of(look, name) {
+        .Some(v) => v == "1" || v == "true" || v == "on",
+        .None => (bits / mask) % 2 == 1,
+    }
+}
+
+/// Which regions a `w:tblLook` switches on: by its attributes, or by the older bits.
+priv fn read_look(mut style: TableStyle, look: str) {
+    if look.is_empty() { return }
+    let bits: u64 = 0
+    let text = attr_of(look, "val") ?? ""
+    for c in text.chars() {
+        let u: u32 = c
+        let digit: u32 = if u >= 48 && u <= 57 { u - 48 } else if u >= 65 && u <= 70 { u - 55 } else if u >= 97 && u <= 102 { u - 87 } else { 0u32 }
+        bits = bits * 16 + digit.to_u64()
+    }
+    style.first_row = switched(look, "firstRow", bits, 0x20)
+    style.last_row = switched(look, "lastRow", bits, 0x40)
+    style.first_column = switched(look, "firstColumn", bits, 0x80)
+    style.last_column = switched(look, "lastColumn", bits, 0x100)
+    style.row_bands = !switched(look, "noHBand", bits, 0x200)
+    style.column_bands = !switched(look, "noVBand", bits, 0x400)
+}
+
+priv fn table_style(sheet: Sheet, pr: str) -> TableStyle {
+    let style = TableStyle { base: no_sides() }
+    let chain: Vec<u64> = []
+    let at = attr_of(child(pr, "tblStyle"), "val") ?? ""
+    for _ in 0..8u64 {
+        let .Some(i) = sheet.find(at) else { break }
+        chain.push(i)
+        at = sheet.list[i].based_on.clone()
+    }
+    let indent = ""
+    // The base first, so that the style itself has the last word.
+    for n in 0..chain.len() {
+        let s = sheet.list[chain[chain.len() - 1 - n]].clone()
+        read_sides(mut style.base, child(s.tbl_pr, "tblBorders"))
+        if stated_number(child(s.tbl_pr, "tblStyleRowBandSize"), "val") is .Some(v) { style.row_band = if v == 0 { 1 } else { v } }
+        if stated_number(child(s.tbl_pr, "tblStyleColBandSize"), "val") is .Some(v) { style.column_band = if v == 0 { 1 } else { v } }
+        if !child(s.tbl_pr, "tblInd").is_empty() { indent = child(s.tbl_pr, "tblInd") }
+        if !s.rpr.is_empty() { style.runs.push(s.rpr.clone()) }
+        let kids = children(s.table_style)
+        for k in 0..kids.len() {
+            let element = s.table_style[kids[k].start..kids[k].end].clone()
+            if kids[k].name == "tcPr" {
+                if fill_of(element) is .Some(f) { style.fill = f }
+            }
+            if kids[k].name != "tblStylePr" { continue }
+            let tc_pr = child(element, "tcPr")
+            let sides = no_sides()
+            read_sides(mut sides, child(tc_pr, "tcBorders"))
+            style.regions.push(Region { kind: attr_of(element, "type") ?? "", sides: move sides, fill: fill_of(tc_pr), rpr: child(element, "rPr") })
+        }
+    }
+    read_sides(mut style.base, child(pr, "tblBorders"))
+    if !child(pr, "tblInd").is_empty() { indent = child(pr, "tblInd") }
+    let twips = attr_of(indent, "w") ?? "0"
+    let away = twips.starts_with("-")
+    let digits = if away { twips[1..twips.len()].clone() } else { twips.clone() }
+    let found: Option<u64> = try std.num.parse_u64(digits)
+    let px = (found ?? 0).to_f64().to_f32() / 15.0
+    style.indent = if away { 0.0 - px } else { px }
+    read_look(mut style, child(pr, "tblLook"))
+    style
+}
+
+/// Where a cell is in its table.
+@derive(Copy)
+priv struct GridPlace {
+    row: u64,
+    rows: u64,
+    col: u64,
+    end: u64,
+    columns: u64,
+}
+
+// How a region's borders lie on its cells.
+priv const AS_ROW: u8 = 0
+priv const AS_COLUMN: u8 = 1
+priv const AS_CELL: u8 = 2
+
+priv fn put_side(mut out: CellStyle, at: u64, edge: CellLine) {
+    if at == SIDE_TOP { out.top = edge }
+    if at == SIDE_LEFT { out.left = edge }
+    if at == SIDE_BOTTOM { out.bottom = edge }
+    if at == SIDE_RIGHT { out.right = edge }
+}
+
+/// Gives `out` the sides that `sides` states for a cell at `place`, the region lying as
+/// `shape` says.
+priv fn lay_sides(mut out: CellStyle, sides: Sides, place: GridPlace, shape: u8) {
+    for side in 0..4u64 {
+        let from = side
+        if shape == AS_ROW && side == SIDE_LEFT && place.col > 0 { from = INSIDE_V }
+        if shape == AS_ROW && side == SIDE_RIGHT && place.end < place.columns { from = INSIDE_V }
+        if shape == AS_COLUMN && side == SIDE_TOP && place.row > 0 { from = INSIDE_H }
+        if shape == AS_COLUMN && side == SIDE_BOTTOM && place.row + 1 < place.rows { from = INSIDE_H }
+        if sides.stated[from] { put_side(mut out, side, sides.edges[from]) }
+    }
+}
+
+priv fn lay_region(mut out: CellStyle, style: TableStyle, kind: str, place: GridPlace, shape: u8) {
+    for i in 0..style.regions.len() {
+        if style.regions[i].kind != kind { continue }
+        if style.regions[i].fill is .Some(f) { out.fill = f }
+        if !style.regions[i].rpr.is_empty() { out.runs.push(style.regions[i].rpr.clone()) }
+        lay_sides(mut out, style.regions[i].sides, place, shape)
+    }
+}
+
+priv fn cell_style(style: TableStyle, tc_pr: str, place: GridPlace) -> CellStyle {
+    let out = CellStyle { fill: style.fill, shift: style.indent }
+    for i in 0..style.runs.len() { out.runs.push(style.runs[i].clone()) }
+    // The table's own lines: around it, and between its cells.
+    let whole = no_sides()
+    for side in 0..6u64 {
+        whole.stated[side] = style.base.stated[side]
+        whole.edges[side] = style.base.edges[side]
+    }
+    let outer = no_sides()
+    for side in 0..4u64 {
+        let edge_of_table = (side == SIDE_TOP && place.row == 0) || (side == SIDE_LEFT && place.col == 0) || (side == SIDE_BOTTOM && place.row + 1 == place.rows) || (side == SIDE_RIGHT && place.end >= place.columns)
+        let from = if edge_of_table { side } else if side == SIDE_TOP || side == SIDE_BOTTOM { INSIDE_H } else { INSIDE_V }
+        outer.stated[side] = whole.stated[from]
+        outer.edges[side] = whole.edges[from]
+    }
+    lay_sides(mut out, outer, place, AS_CELL)
+
+    let first_row = style.first_row && place.row == 0
+    let last_row = style.last_row && !first_row && place.row + 1 == place.rows
+    let first_column = style.first_column && place.col == 0
+    let last_column = style.last_column && !first_column && place.end >= place.columns
+    // Row bands, column bands, the first and last column, the first and last row, then the
+    // corners: each has the last word over the one before.
+    if style.row_bands && !first_row && !last_row {
+        let skipped: u64 = if style.first_row { 1 } else { 0 }
+        let band = (place.row - skipped) / style.row_band
+        lay_region(mut out, style, if band % 2 == 0 { "band1Horz" } else { "band2Horz" }, place, AS_ROW)
+    }
+    if style.column_bands && !first_column && !last_column {
+        let skipped: u64 = if style.first_column { 1 } else { 0 }
+        let band = (place.col - skipped) / style.column_band
+        lay_region(mut out, style, if band % 2 == 0 { "band1Vert" } else { "band2Vert" }, place, AS_COLUMN)
+    }
+    if first_column { lay_region(mut out, style, "firstCol", place, AS_COLUMN) }
+    if last_column { lay_region(mut out, style, "lastCol", place, AS_COLUMN) }
+    if first_row { lay_region(mut out, style, "firstRow", place, AS_ROW) }
+    if last_row { lay_region(mut out, style, "lastRow", place, AS_ROW) }
+    if first_row && first_column { lay_region(mut out, style, "nwCell", place, AS_CELL) }
+    if first_row && last_column { lay_region(mut out, style, "neCell", place, AS_CELL) }
+    if last_row && first_column { lay_region(mut out, style, "swCell", place, AS_CELL) }
+    if last_row && last_column { lay_region(mut out, style, "seCell", place, AS_CELL) }
+
+    // What the cell states itself beats the style.
+    if fill_of(tc_pr) is .Some(f) { out.fill = f }
+    let own = no_sides()
+    read_sides(mut own, child(tc_pr, "tcBorders"))
+    lay_sides(mut out, own, place, AS_CELL)
+    out
+}
+
+/// How much of the page a line takes: a double one is two and the gap between them.
+pub fn line_room(line: CellLine) -> f32 { if line.twin { 3.0 * line.width } else { line.width } }
+
+/// Word writes automatic text white on shading as dark as this. `fill` is a cell's.
+pub fn dark_fill(fill: u32) -> bool {
+    if fill == 0u32 { return false }
+    let rgb = fill - MARKED
+    let red = (rgb >> 16) & 255u32
+    let green = (rgb >> 8) & 255u32
+    let blue = rgb & 255u32
+    red * 299u32 + green * 587u32 + blue * 114u32 < 70000u32
+}
+
+/// The line drawn where two cells meet.
+priv fn stronger(a: CellLine, b: CellLine) -> CellLine {
+    if b.weight > a.weight || (b.weight == a.weight && b.width > a.width) { b } else { a }
+}
+
+/// What each cell of `text` looks like, by its number less one.
+pub fn cell_styles(text: Rich) -> Vec<CellStyle> {
+    let out: Vec<CellStyle> = []
+    let count = text.sheet.tables.cells.len()
+    for _ in 0..count { out.push(CellStyle {}) }
+    // The cells in the order of the text, which gives each row its place.
+    let seen: Vec<u64> = []
+    let last: u64 = 0
+    for p in 0..text.paragraphs.len() {
+        let number = text.cell_of(p)
+        if number == 0 || number == last { continue }
+        last = number
+        seen.push(number)
+    }
+    let i: u64 = 0
+    while i < seen.len() {
+        let table = text.sheet.tables.cells[seen[i] - 1].table
+        let j = i + 1
+        while j < seen.len() && text.sheet.tables.cells[seen[j] - 1].table == table { j += 1 }
+        let rows: u64 = 0
+        let row_of: Vec<u64> = []
+        let row_id: u64 = 0
+        for k in i..j {
+            let id = text.sheet.tables.cells[seen[k] - 1].row
+            if k == i || id != row_id { rows += 1 }
+            row_id = id
+            row_of.push(rows - 1)
+        }
+        let columns = text.sheet.tables.list[table].grid.len()
+        let style = table_style(text.sheet, text.sheet.tables.list[table].pr)
+        // The cell at each place of the grid.
+        let grid: Vec<u64> = []
+        for _ in 0..rows * columns { grid.push(0) }
+        for k in i..j {
+            let number = seen[k]
+            let col = text.sheet.tables.cells[number - 1].col
+            let end = col + text.sheet.tables.cells[number - 1].span
+            let row = row_of[k - i]
+            let place = GridPlace { row: row, rows: rows, col: col, end: end, columns: columns }
+            out[number - 1] = cell_style(style, text.sheet.tables.cells[number - 1].pr, place)
+            if text.sheet.old_tables { out[number - 1].shift -= pad_px() }
+            for c in col..end {
+                if c < columns { grid[row * columns + c] = number }
+            }
+        }
+        for row in 0..rows {
+            for col in 0..columns {
+                let here = grid[row * columns + col]
+                if here == 0 { continue }
+                let beside = if col + 1 < columns { grid[row * columns + col + 1] } else { 0 }
+                if beside != 0 && beside != here {
+                    let line = stronger(out[here - 1].right, out[beside - 1].left)
+                    out[here - 1].right = line
+                    out[beside - 1].left = line
+                }
+                let under = if row + 1 < rows { grid[(row + 1) * columns + col] } else { 0 }
+                if under != 0 {
+                    let line = stronger(out[here - 1].bottom, out[under - 1].top)
+                    out[here - 1].bottom = line
+                    out[under - 1].top = line
+                }
+            }
+        }
+        i = j
+    }
+    out
+}
+
+/// The run properties a paragraph of `style` has in a cell with `runs`: the defaults,
+/// then the table's style, then the paragraph's.
+pub fn cell_chain(chain: Vec<str>, runs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..chain.len() {
+        out.push(chain[i].clone())
+        if i == 0 {
+            for k in 0..runs.len() { out.push(runs[k].clone()) }
+        }
+    }
+    out
+}
+
+/// `look` with what the table's style says of the text, where the paragraph style is silent.
+pub fn cell_text(look: ParaLook, chain: Vec<str>, runs: Vec<str>) -> ParaLook {
+    let set: u8 = 0
+    let sized = false
+    let coloured = false
+    for i in 1..chain.len() {
+        let run = run_of(chain[i])
+        set = set | run.set
+        if run.size != 0u16 { sized = true }
+        if run.color is .Some(_) { coloured = true }
+    }
+    let out = look
+    for i in 0..runs.len() {
+        let run = run_of(runs[i])
+        let open = run.set & (255u8 ^ set)
+        out.flags = (out.flags & (255u8 ^ open)) | (run.flags & open)
+        if !sized && run.size != 0u16 { out.size = run.size }
+        if !coloured {
+            if run.color is .Some(c) { out.color = c }
+        }
+    }
+    out
+}
+
+/// The shading of the cells in `boxes`, drawn before their text and lines.
+pub fn cell_fills(boxes: Vec<CellBox>) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        if b.fill == 0u32 { continue }
+        let color = b.fill - MARKED
+        // Colour 0 stands for the ink, which turns light on a dark page.
+        out.push(Patch { page: b.page, x: b.x, y: b.y, w: b.w, h: b.h, color: if color == 0u32 { 0x000001u32 } else { color } })
+    }
+    out
+}

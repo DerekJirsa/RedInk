@@ -23,6 +23,8 @@ pub const DRAWN_FLOAT: u8 = 0
 pub const DRAWN_NOTE: u8 = 1
 pub const DRAWN_RULE: u8 = 2
 pub const DRAWN_CARD: u8 = 3
+/// The bar beside a line with a tracked change.
+pub const DRAWN_BAR: u8 = 4
 
 /// A footnote or endnote as its part holds it: what is between the element's tags.
 pub struct NoteText {
@@ -203,7 +205,7 @@ priv fn note_story(body: str, label: str, sheet: Sheet) -> Rich {
         .Ok(doc) => out = doc.rich(),
         .Err(_) => {}
     }
-    out.sheet = sheet.clone()
+    out.sheet = with_own_changes(sheet, out.sheet)
     out
 }
 

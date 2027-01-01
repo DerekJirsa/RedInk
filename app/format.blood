@@ -39,6 +39,10 @@ pub struct Format {
     pub note: str = "",
     /// The ids of the comments that cover the character, a space between.
     pub comments: str = "",
+    /// For text of a tracked change: one more than its place in the list of changes, else 0.
+    pub change: u64 = 0,
+    /// For the text of an equation: one more than its place in the list of equations, else 0.
+    pub math: u64 = 0,
 }
 
 /// The settings of a paragraph.
@@ -49,6 +53,9 @@ pub struct ParaFormat {
     pub rest: str = "",
     /// The table cell it is in: one more than its place in the registry, 0 for none.
     pub cell: u64 = 0,
+    /// The content control it is in: twice its number in the document, plus one when it
+    /// holds a single paragraph only. 0 for none.
+    pub control: u64 = 0,
 }
 
 /// Text with its formatting.
@@ -92,7 +99,7 @@ pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
 /// The number of `f` in the table, adding it when it is new.
 pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
     for i in 0..formats.len() {
-        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field && formats[i].section == f.section && formats[i].anchors == f.anchors && formats[i].note == f.note && formats[i].comments == f.comments {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field && formats[i].section == f.section && formats[i].anchors == f.anchors && formats[i].note == f.note && formats[i].comments == f.comments && formats[i].change == f.change && formats[i].math == f.math {
             return i.to_u32()
         }
     }
@@ -102,7 +109,7 @@ pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
 
 pub fn intern_para(mut paras: Vec<ParaFormat>, move p: ParaFormat) -> u32 {
     for i in 0..paras.len() {
-        if paras[i].style == p.style && paras[i].rest == p.rest && paras[i].cell == p.cell { return i.to_u32() }
+        if paras[i].style == p.style && paras[i].rest == p.rest && paras[i].cell == p.cell && paras[i].control == p.control { return i.to_u32() }
     }
     paras.push(move p)
     (paras.len() - 1).to_u32()
@@ -271,6 +278,33 @@ pub fn with_highlight(rpr: str, name: str) -> str {
     with_element(rpr, "highlight", element)
 }
 
+/// `rpr` struck through, or with `val` "0" said not to be.
+pub fn with_strike(rpr: str, val: str) -> str {
+    let prefix = prefix_of(rpr)
+    let value = if val.is_empty() { "" } else { " ${prefix}:val=\"${val}\"" }
+    with_element(rpr, "strike", "<${prefix}:strike${value}/>")
+}
+
+/// `rpr` set as "superscript", "subscript" or on the "baseline".
+pub fn with_script(rpr: str, value: str) -> str {
+    let prefix = prefix_of(rpr)
+    with_element(rpr, "vertAlign", "<${prefix}:vertAlign ${prefix}:val=\"${value}\"/>")
+}
+
+/// `rpr` with a single line around the text, or with "" without one.
+pub fn with_box(rpr: str, kind: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if kind.is_empty() { "" } else { "<${prefix}:bdr ${prefix}:val=\"${kind}\" ${prefix}:sz=\"4\" ${prefix}:space=\"0\" ${prefix}:color=\"auto\"/>" }
+    with_element(rpr, "bdr", element)
+}
+
+/// `rpr` shaded with the colour `fill`, or with "" not shaded.
+pub fn with_shading(rpr: str, fill: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if fill.is_empty() { "" } else { "<${prefix}:shd ${prefix}:val=\"clear\" ${prefix}:color=\"auto\" ${prefix}:fill=\"${fill}\"/>" }
+    with_element(rpr, "shd", element)
+}
+
 /// `rpr` with the look of a link, or without it.
 pub fn with_link_style(rpr: str, linked: bool) -> str {
     let prefix = prefix_of(rpr)
@@ -292,7 +326,7 @@ pub fn kept_font(rpr: str) -> str {
     let out = if font.is_empty() { "" } else { with_font("", font) }
     let color = element_of(rpr, "color")
     if !color.is_empty() { out = with_element(out, "color", color) }
-    for name in ["caps", "smallCaps", "strike", "dstrike", "spacing", "position", "highlight", "shd", "vertAlign"] {
+    for name in ["caps", "smallCaps", "strike", "dstrike", "spacing", "position", "highlight", "bdr", "shd", "vertAlign"] {
         let element = element_of(rpr, name)
         if !element.is_empty() { out = with_element(out, name, element) }
     }
@@ -379,6 +413,8 @@ pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64
     for k in 0..a.styles[i].len() {
         if a.formats[a.styles[i][k].to_u64()].note != b.formats[b.styles[j][k].to_u64()].note { return false }
         if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
+        if a.formats[a.styles[i][k].to_u64()].change != b.formats[b.styles[j][k].to_u64()].change { return false }
+        if a.formats[a.styles[i][k].to_u64()].math != b.formats[b.styles[j][k].to_u64()].math { return false }
         if link_key(a.sheet.links, a.formats[a.styles[i][k].to_u64()].link) != link_key(b.sheet.links, b.formats[b.styles[j][k].to_u64()].link) { return false }
         if field_key(a.sheet.fields, a.formats[a.styles[i][k].to_u64()].field) != field_key(b.sheet.fields, b.formats[b.styles[j][k].to_u64()].field) { return false }
     }
@@ -420,6 +456,8 @@ pub fn same_shown(a: Rich, b: Rich) -> bool {
             let x = a.styles[i][k].to_u64()
             let y = b.styles[i][k].to_u64()
             if a.formats[x].note != b.formats[y].note || a.formats[x].comments != b.formats[y].comments { return false }
+            if change_kind(a.sheet, a.formats[x].change) != change_kind(b.sheet, b.formats[y].change) { return false }
+            if equation_xml(a.sheet, a.formats[x].math) != equation_xml(b.sheet, b.formats[y].math) { return false }
             if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) || field_key(a.sheet.fields, a.formats[x].field) != field_key(b.sheet.fields, b.formats[y].field) {
                 return false
             }

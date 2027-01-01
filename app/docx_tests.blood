@@ -54,3 +54,19 @@ test "a file saved by Word is read" {
         assert d.rich().cell_of(4) != 0 && d.rich().cell_of(0) == 0
     }
 }
+
+test "a body with no paragraph reads as one empty one, and takes text" {
+    let body = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:sectPr/></w:body></w:document>"
+    let data = std.bytes.of_str(body)
+    let text = parse_body(data.view_of())?.rich()
+    assert text.paragraphs.len() == 1 && text.paragraphs[0].is_empty()
+    let same = rewrite_body(data.view_of(), text)?
+    assert std.text.from_utf8_lossy(same.view_of()) == body
+    let e = Editor.open_rich(text)
+    e.insert("one")
+    e.enter()
+    e.insert("two")
+    let made = rewrite_body(data.view_of(), e.rich())?
+    let saved = std.text.from_utf8_lossy(made.view_of())
+    assert saved.contains("one</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">two</w:t></w:r></w:p><w:sectPr/>")
+}

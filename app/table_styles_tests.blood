@@ -1,0 +1,76 @@
+namespace redink
+
+// Table styles. The rules are what Word 16.0 did in docs/evidence/experiment_table_styles.ps1
+// and docs/evidence/experiment_cell_rows.ps1.
+
+priv fn region_of(kind: str, fill: str, rpr: str) -> str {
+    "<w:tblStylePr w:type=\"${kind}\"><w:rPr>${rpr}</w:rPr><w:tcPr><w:shd w:val=\"clear\" w:fill=\"${fill}\"/></w:tcPr></w:tblStylePr>"
+}
+
+priv fn painted(fill: str) -> u32 { shade_fill("<w:shd w:fill=\"${fill}\"/>") }
+
+/// A 3 by 3 table of the style "Painted", which states `looks` as the table's own properties.
+priv fn styled_table(pr: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("top")
+    e.insert_table(3, 3, 9360)
+    e.insert("head")
+    let whole = "<w:style w:type=\"table\" w:styleId=\"Painted\"><w:tcPr><w:shd w:val=\"clear\" w:fill=\"AAAAAA\"/></w:tcPr>${region_of("firstRow", "111111", "<w:b/>")}${region_of("firstCol", "222222", "")}${region_of("band1Horz", "DDDDDD", "")}${region_of("nwCell", "000000", "")}</w:style>"
+    e.sheet.list.push(Style { id: "Painted", name: "Painted", table_style: whole })
+    e.sheet.tables.list[0].pr = "<w:tblPr><w:tblStyle w:val=\"Painted\"/>${pr}</w:tblPr>"
+    e
+}
+
+priv fn fills(e: Editor) -> Vec<u32> {
+    let cells = cell_styles(e.rich())
+    let out: Vec<u32> = []
+    for i in 0..cells.len() { out.push(cells[i].fill) }
+    out
+}
+
+test "corners beat the first row, which beats the first column, which beats the bands" {
+    let got = fills(styled_table(""))
+    assert got[0] == painted("000000") && got[1] == painted("111111")
+    assert got[3] == painted("222222") && got[4] == painted("DDDDDD")
+    // The second band of rows states nothing, so the whole table's shading shows.
+    assert got[7] == painted("AAAAAA")
+}
+
+test "what a table's look switches off is not formatted" {
+    let got = fills(styled_table("<w:tblLook w:firstRow=\"0\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/>"))
+    for i in 0..got.len() { assert got[i] == painted("AAAAAA") }
+}
+
+test "a cell's own shading and the table's own lines beat the style" {
+    let e = styled_table("<w:tblBorders><w:insideH w:val=\"double\" w:sz=\"12\" w:color=\"FF0000\"/></w:tblBorders>")
+    e.sheet.tables.cells[4].pr = "<w:tcPr><w:shd w:val=\"clear\" w:fill=\"00FF00\"/></w:tcPr>"
+    let cells = cell_styles(e.rich())
+    assert cells[4].fill == painted("00FF00")
+    assert cells[4].top.twin && cells[4].top.width == 2.0 && cells[4].left.width == 0.0
+    // The outside of the table states no line.
+    assert cells[1].top.width == 0.0
+}
+
+test "a row takes the room of the line above it, and text turns white on a dark cell" {
+    let e = styled_table("<w:tblBorders><w:insideH w:val=\"single\" w:sz=\"48\"/></w:tblBorders>")
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let lines = wrap(text.paragraphs, inks, looks, 624.0, helvetica_widths())
+    paginate(mut lines, looks, 864.0)
+    // Paragraphs 1, 4 and 7 begin the three rows.
+    assert lines[1].y == LINE_H
+    assert lines[4].y == lines[1].y + lines[1].h + 8.0
+    assert dark_fill(painted("000000")) && dark_fill(painted("C00000"))
+    assert !dark_fill(painted("FF0000")) && !dark_fill(0)
+    assert inks[1][0].color == 0xFFFFFF && inks[1][0].backed
+    // The first row of the style is bold.
+    assert looks[text.props[2].to_u64()].flags != 0 || inks[1][0].flags != 0
+}
+
+test "a document of Word 2013 or older hangs the table into the margin" {
+    let e = styled_table("")
+    assert cell_styles(e.rich())[0].shift == 0.0
+    e.sheet.old_tables = true
+    assert cell_styles(e.rich())[0].shift == 0.0 - pad_px()
+}

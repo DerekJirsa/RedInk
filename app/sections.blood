@@ -18,7 +18,7 @@ pub fn section_in(ppr: str) -> str {
 pub fn with_section(mut formats: Vec<Format>, format: u32, section: str) -> u32 {
     let old = format.to_u64()
     if formats[old].section == section { return format }
-    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone(), change: formats[old].change, math: formats[old].math }
     intern(mut formats, move next)
 }
 
@@ -26,7 +26,7 @@ pub fn with_section(mut formats: Vec<Format>, format: u32, section: str) -> u32 
 pub fn with_anchors(mut formats: Vec<Format>, format: u32, anchors: str) -> u32 {
     let old = format.to_u64()
     if formats[old].anchors == anchors { return format }
-    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone(), change: formats[old].change, math: formats[old].math }
     intern(mut formats, move next)
 }
 
@@ -34,7 +34,7 @@ pub fn with_anchors(mut formats: Vec<Format>, format: u32, anchors: str) -> u32 
 pub fn with_comments(mut formats: Vec<Format>, format: u32, ids: str) -> u32 {
     let old = format.to_u64()
     if formats[old].comments == ids { return format }
-    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: ids.clone() }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: ids.clone(), change: formats[old].change, math: formats[old].math }
     intern(mut formats, move next)
 }
 
@@ -42,7 +42,7 @@ pub fn with_comments(mut formats: Vec<Format>, format: u32, ids: str) -> u32 {
 priv fn without_note(mut formats: Vec<Format>, format: u32) -> u32 {
     let old = format.to_u64()
     if formats[old].note.is_empty() { return format }
-    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, link: formats[old].link, comments: formats[old].comments.clone() }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, link: formats[old].link, comments: formats[old].comments.clone(), change: formats[old].change, math: formats[old].math }
     intern(mut formats, move next)
 }
 
@@ -51,7 +51,8 @@ pub fn bare(mut formats: Vec<Format>, format: u32) -> u32 {
     let text = without_note(mut formats, format)
     let uncommented = with_comments(mut formats, text, "")
     let plain = with_section(mut formats, uncommented, "")
-    with_anchors(mut formats, plain, "")
+    let bared = with_anchors(mut formats, plain, "")
+    untracked(mut formats, bared)
 }
 
 /// The floating objects paragraph `p` holds, empty for none.

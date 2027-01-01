@@ -38,6 +38,8 @@ pub struct Deco {
     pub raised: f32 = 0.0,
     /// The shading behind it: 0 for none, else `MARKED` and its colour.
     pub shade: u32 = 0,
+    /// The line around it: 0 for none, else `MARKED` and its colour.
+    pub boxed: u32 = 0,
 }
 
 priv fn turned_on(value: str) -> bool { !(value == "0" || value == "false" || value == "off" || value == "none") }
@@ -92,6 +94,10 @@ pub fn apply_deco(mut deco: Deco, rpr: str) {
         if name == "spacing" { deco.spacing = signed_number(value) / 15.0 }
         if name == "position" { deco.raised = signed_number(value) }
         if name == "shd" { deco.shade = shade_fill(element) }
+        if name == "bdr" {
+            let edge = edge_of(element)
+            deco.boxed = if edge.width > 0.0 { MARKED | edge.color } else { 0u32 }
+        }
     }
 }
 
@@ -117,6 +123,7 @@ pub fn decorated(ink: Ink, deco: Deco, code: u32) -> Ink {
     let out = ink
     out.full = ink.size
     out.strikes = deco.strikes
+    out.boxed = deco.boxed
     // The underline switch decides whether there is one; the run says of what kind.
     out.under = if (ink.flags & UNDERLINE) == 0u8 { LINE_NONE } else if deco.under == LINE_NONE { LINE_SINGLE } else { deco.under }
     out.space = deco.spacing

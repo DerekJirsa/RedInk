@@ -1,0 +1,147 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_changes.ps1).
+
+priv const TRACKED_HEAD: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:body>"
+
+priv const SQUARED_A: str = "<m:oMath><m:sSup><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>"
+
+priv fn plain_run(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+priv fn inserted_run(text: str) -> str { "<w:ins w:id=\"5\" w:author=\"A\">${plain_run(text)}</w:ins>" }
+
+priv fn removed_run(text: str) -> str { "<w:del w:id=\"6\" w:author=\"A\"><w:r><w:delText xml:space=\"preserve\">${text}</w:delText></w:r></w:del>" }
+
+priv fn body_of(paragraphs: str) -> Vec<u8> { std.bytes.of_str("${TRACKED_HEAD}${paragraphs}<w:sectPr/></w:body></w:document>") }
+
+/// "Old new gone end": "new " inserted and "gone " deleted.
+priv fn tracked_data() -> Vec<u8> { body_of("<w:p>${plain_run("Old ")}${inserted_run("new ")}${removed_run("gone ")}${plain_run("end")}</w:p><w:p>${plain_run("tail")}</w:p>") }
+
+priv fn editor_of(data: Vec<u8>) -> Editor fails { DocxError } { Editor.open_rich(parse_body(data.view_of())?.rich()) }
+
+priv fn resaved(data: Vec<u8>, e: Editor) -> str fails { DocxError } {
+    let made = rewrite_body(data.view_of(), e.rich())?
+    std.text.from_utf8_lossy(made.view_of())
+}
+
+priv fn count_of(text: str, what: str) -> u64 { text.split(what).len() - 1 }
+
+test "tracked changes are read, marked and written back" {
+    let data = tracked_data()
+    let text = parse_body(data.view_of())?.rich()
+    assert text.paragraphs[0] == "Old new gone end"
+    assert change_kind(text.sheet, text.formats[text.styles[0][4].to_u64()].change) == 1u8
+    assert change_kind(text.sheet, text.formats[text.styles[0][8].to_u64()].change) == 2u8
+    let (_, inks) = rich_looks(text)
+    assert inks[0][4].color == CHANGE_COLOR && inks[0][4].under == LINE_SINGLE
+    assert inks[0][8].color == CHANGE_COLOR && inks[0][8].strikes == 1u8
+    assert inks[0][0].color == 0u32
+    assert without_deletions(text)[0] == "Old new end"
+    // Untouched, nothing is rewritten.
+    let e = Editor.open_rich(text)
+    assert resaved(tracked_data(), e)? == std.text.from_utf8_lossy(data.view_of())
+}
+
+test "typing in an insertion splits it, and the new text is not tracked" {
+    let data = tracked_data()
+    let e = editor_of(tracked_data())?
+    e.place(Pos { para: 0, off: 6 }, false)
+    e.insert("Q")
+    let saved = resaved(data, e)?
+    assert saved.contains("w:id=\"5\" w:author=\"A\">${plain_run("ne")}</w:ins>${plain_run("Q")}<w:ins w:id=")
+    assert saved.contains(plain_run("w "))
+    // The second half takes an id of its own.
+    assert count_of(saved, "w:id=\"5\"") == 1
+    assert saved.contains("<w:delText xml:space=\"preserve\">gone </w:delText>")
+}
+
+test "copying leaves deleted text behind, and a deletion can be deleted from" {
+    let e = editor_of(tracked_data())?
+    e.select_paragraph(0)
+    assert e.selected_text() == "Old new end"
+    let f = e.copied()
+    assert f.paragraphs[0] == "Old new end"
+    e.place(Pos { para: 0, off: 8 }, false)
+    e.erase(true, false)
+    let saved = resaved(tracked_data(), e)?
+    assert saved.contains("<w:delText xml:space=\"preserve\">one </w:delText>")
+}
+
+test "an equation is shown on a line and kept whole" {
+    let data = body_of("<w:p>${plain_run("x ")}${SQUARED_A}${plain_run(" y")}</w:p><w:p><m:oMathPara>${SQUARED_A}</m:oMathPara></w:p>")
+    let text = parse_body(data.view_of())?.rich()
+    assert text.paragraphs[0] == "x a^2 y"
+    assert !displayed_equation(text, 0)
+    assert displayed_equation(text, 1)
+    let (looks, _) = rich_looks(text)
+    assert looks[1].align == 1u8
+    let e = Editor.open_rich(text)
+    // The caret steps over it.
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.arrow(true, false, false)
+    assert e.caret.off == 5
+    // Backspace selects it first, and then removes it.
+    e.erase(false, false)
+    assert e.caret.off == 5 && e.anchor.off == 2
+    e.erase(false, false)
+    assert e.paragraphs[0] == "x  y"
+    e.undo()
+    e.place(Pos { para: 0, off: 5 }, false)
+    e.insert("!")
+    assert linear_of(SQUARED_A) == "a^2"
+    let saved = resaved(body_of("<w:p>${plain_run("x ")}${SQUARED_A}${plain_run(" y")}</w:p><w:p><m:oMathPara>${SQUARED_A}</m:oMathPara></w:p>"), e)?
+    assert saved.contains("${SQUARED_A}${plain_run("! y")}")
+    assert e.find_all("a^2", FindOptions {}).is_empty()
+}
+
+test "a pasted equation is a second one" {
+    let data = body_of("<w:p>${SQUARED_A}</w:p>")
+    let e = editor_of(body_of("<w:p>${SQUARED_A}</w:p>"))?
+    e.select_paragraph(0)
+    let f = e.copied()
+    e.place(Pos { para: 0, off: 3 }, false)
+    e.paste_copied(f)
+    let saved = resaved(data, e)?
+    assert count_of(saved, SQUARED_A) == 2
+}
+
+priv fn control_of(kind: str, paragraphs: str) -> str { "<w:sdt><w:sdtPr><w:id w:val=\"1\"/>${kind}</w:sdtPr><w:sdtContent>${paragraphs}</w:sdtContent></w:sdt>" }
+
+priv fn controls_data() -> Vec<u8> {
+    let rich = control_of("", "<w:p>${plain_run("rich")}</w:p>")
+    let flat = control_of("<w:text/>", "<w:p>${plain_run("flat")}</w:p>")
+    body_of("<w:p>${plain_run("before")}</w:p>${rich}${flat}<w:p>${plain_run("after")}</w:p>")
+}
+
+test "Enter works in a rich text control and not in a plain one" {
+    let e = editor_of(controls_data())?
+    e.place(Pos { para: 2, off: 2 }, false)
+    e.enter()
+    assert e.paragraphs.len() == 4
+    e.place(Pos { para: 1, off: 4 }, false)
+    e.enter()
+    assert e.paragraphs.len() == 5
+    e.insert("more")
+    let saved = resaved(controls_data(), e)?
+    // The new paragraph is inside the control.
+    assert saved.contains("rich</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">more</w:t></w:r></w:p></w:sdtContent>")
+}
+
+test "the edges of a content control are not deleted" {
+    let e = editor_of(controls_data())?
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.erase(false, false)
+    assert e.paragraphs.len() == 4
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.place(Pos { para: 1, off: 2 }, true)
+    e.delete_selection()
+    assert e.paragraphs.len() == 4 && e.paragraphs[0] == "before"
+}
+
+test "a check box the font lacks is drawn in the PDF" {
+    let paragraphs: Vec<str> = ["\u{2612} done"]
+    let pdf = export_pdf(Rich.plain(paragraphs))
+    let text = std.text.from_utf8_lossy(pdf.data.view_of())
+    assert text.contains(" re S")
+    assert text.contains("done")
+}

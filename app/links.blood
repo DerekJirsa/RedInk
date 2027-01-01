@@ -113,7 +113,7 @@ pub fn Editor.link_around(e: Editor) -> (u64, u64, u64) {
 /// `format` pointing to link `n`, with the look of a link, or with 0 without either.
 priv fn Editor.linked_format(mut e: Editor, format: u32, n: u64) -> u32 {
     let old = format.to_u64()
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_link_style(e.formats[old].rpr, n != 0), pic: e.formats[old].pic, link: n, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_link_style(e.formats[old].rpr, n != 0), pic: e.formats[old].pic, link: n, field: e.formats[old].field, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone(), change: e.formats[old].change, math: e.formats[old].math }
     intern(mut e.formats, move next)
 }
 

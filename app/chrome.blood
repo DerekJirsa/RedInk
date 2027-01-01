@@ -30,6 +30,8 @@ pub const MENU_MARGINS: u8 = 7
 pub const MENU_ORIENT: u8 = 8
 pub const MENU_PAPER: u8 = 9
 pub const MENU_SPELL: u8 = 10
+pub const MENU_SHADE: u8 = 11
+pub const MENU_BORDER: u8 = 12
 
 /// The fonts the list offers.
 priv const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
@@ -344,22 +346,51 @@ priv fn painter(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, text: s
     }
 }
 
+// Word's Borders menu, in the order of `BORDER_BOTTOM` and the ones after it.
+priv const BORDER_NAMES: [str; 8] = ["Bottom Border", "Top Border", "Left Border", "Right Border", "No Border", "All Borders", "Outside Borders", "Inside Horizontal Border"]
+
+// Light fills for behind text, then darker ones.
+priv const SHADE_COLORS: [str; 10] = ["F2F2F2", "D9D9D9", "BFBFBF", "FFF2CC", "FBE4D5", "E2EFD9", "DEEAF6", "D9E2F3", "7F7F7F", "1F3864"]
+
+priv fn border_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 190.0
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.rect("above", sized_box(1.0, TAB_H + 66.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(575.0, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..8u64 {
+                    let look = pressable(mut v, i == s.border.to_u64())
+                    v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w - 8.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                        label(mut v, "text", BORDER_NAMES[i].clone(), w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
+                    }
+                    v.on_click(Msg.Command { act: Act.Border { what: (i % 8).to_u32().to_u8() }, page: page })
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
 /// The colours to choose from: the text's, or with `marker` the highlighter's.
 priv fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let marker = s.menu == MENU_MARKER
+    let shading = s.menu == MENU_SHADE
     let count: u64 = if marker { 15 } else { 10 }
     let w: f32 = 5.0 * 24.0 + 8.0
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         v.rect("above", sized_box(1.0, TAB_H + 66.0))
         v.row("at", ui.Box {}) { mut v =>
-            v.rect("before", sized_box(if marker { 185.0 } else { 229.0 }, 1.0))
+            v.rect("before", sized_box(if shading { 531.0 } else if marker { 269.0 } else { 313.0 }, 1.0))
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
-                let none = if marker { Act.Highlight { name: "" } } else { Act.Color { color: "auto" } }
+                let none = if marker { Act.Highlight { name: "" } } else if shading { Act.Shade { fill: "" } } else { Act.Color { color: "auto" } }
                 let look = pressable(mut v, false)
                 v.col("none", ui.Box { w: ui.Sizing.Fixed { pt: w - 8.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
-                    label(mut v, "text", if marker { "No colour" } else { "Automatic" }, w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
+                    label(mut v, "text", if marker || shading { "No colour" } else { "Automatic" }, w - 12.0, 17.0, grey(235u8), ui.Font.sized(13.0, VIEW_FACE))
                 }
                 v.on_click(Msg.Command { act: move none, page: page })
                 for r in 0..count / 5 {
@@ -368,8 +399,9 @@ priv fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                             let i = r * 5 + c
                             // Word lists the bright highlighters first, then the dark ones.
                             let order: [u64; 15] = [6, 3, 2, 4, 1, 5, 8, 9, 10, 11, 12, 13, 14, 15, 0]
-                            let color = if marker { highlight_color(HIGHLIGHT_NAMES[order[i]]) } else { swatch_color(STANDARD_COLORS[i]) }
-                            let act = if marker { Act.Highlight { name: HIGHLIGHT_NAMES[order[i]].clone() } } else { Act.Color { color: STANDARD_COLORS[i].clone() } }
+                            let chosen: str = if marker { "" } else if shading { SHADE_COLORS[i] } else { STANDARD_COLORS[i] }
+                            let color = if marker { highlight_color(HIGHLIGHT_NAMES[order[i]]) } else { swatch_color(chosen) }
+                            let act = if marker { Act.Highlight { name: HIGHLIGHT_NAMES[order[i]].clone() } } else if shading { Act.Shade { fill: chosen.clone() } } else { Act.Color { color: chosen.clone() } }
                             let cell = pressable(mut v, false)
                             v.col_ix(c, ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: cell }) { mut v =>
                                 let fill = v.style(ui.Style { bg: .Some(color), border: .Some(grey(140u8)), border_w: 1.0 })
@@ -581,7 +613,7 @@ priv fn home(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, search: 
         }
     }
     divider(mut v, "d1")
-    group(mut v, "font", "Font", 270.0) { mut v =>
+    group(mut v, "font", "Font", 296.0) { mut v =>
         let half: u64 = s.ed.shown_size().to_u64()
         let points = if half % 2 == 0 { "${half / 2}" } else { "${half / 2}.5" }
         let on = s.ed.shown_flags()
@@ -596,13 +628,16 @@ priv fn home(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, search: 
                 worded(mut v, mut hint, "bold", "Bold (Ctrl+B)", "B", 28.0, (on & BOLD) != 0u8, ui.Font.sized(14.0, VIEW_FACE + 1u8), Msg.Command { act: Act.Toggle { bit: BOLD }, page: page })
                 worded(mut v, mut hint, "italic", "Italic (Ctrl+I)", "I", 28.0, (on & ITALIC) != 0u8, ui.Font.sized(14.0, VIEW_FACE + 2u8), Msg.Command { act: Act.Toggle { bit: ITALIC }, page: page })
                 worded(mut v, mut hint, "underline", "Underline (Ctrl+U)", "U\u{332}", 28.0, (on & UNDERLINE) != 0u8, ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Toggle { bit: UNDERLINE }, page: page })
+                worded(mut v, mut hint, "strike", "Strikethrough", "S\u{336}", 28.0, s.ed.shown_mark(MARK_STRIKE), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_STRIKE }, page: page })
+                worded(mut v, mut hint, "sub", "Subscript (Ctrl+Shift+-)", "x\u{2082}", 28.0, s.ed.shown_mark(MARK_SUB), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_SUB }, page: page })
+                worded(mut v, mut hint, "super", "Superscript (Ctrl+Shift+=)", "x\u{B2}", 28.0, s.ed.shown_mark(MARK_SUPER), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_SUPER }, page: page })
                 painter(mut v, mut hint, "marker", "Text highlight colour", "ab", highlight_color(s.marker), Msg.Command { act: Act.Highlight { name: s.marker.clone() }, page: page }, Msg.Menu { which: MENU_MARKER, page: page })
                 painter(mut v, mut hint, "color", "Font colour", "A", swatch_color(s.font_color), Msg.Command { act: Act.Color { color: s.font_color.clone() }, page: page }, Msg.Menu { which: MENU_COLOR, page: page })
             }
         }
     }
     divider(mut v, "d2")
-    group(mut v, "paragraph", "Paragraph", 148.0) { mut v =>
+    group(mut v, "paragraph", "Paragraph", 208.0) { mut v =>
         let now = s.ed.current_align()
         let list = s.ed.list_kind(s.ed.caret.para)
         v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -618,6 +653,8 @@ priv fn home(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, search: 
                 tool(mut v, mut hint, "center", "Center (Ctrl+E)", .AlignCenter, now == CENTER, Msg.Command { act: Act.Align { to: CENTER }, page: page })
                 tool(mut v, mut hint, "right", "Align right (Ctrl+R)", .AlignRight, now == RIGHT, Msg.Command { act: Act.Align { to: RIGHT }, page: page })
                 tool(mut v, mut hint, "justify", "Justify (Ctrl+J)", .Justify, now == JUSTIFY, Msg.Command { act: Act.Align { to: JUSTIFY }, page: page })
+                painter(mut v, mut hint, "shading", "Shading", "\u{25A8}", swatch_color(s.shading), Msg.Command { act: Act.Shade { fill: s.shading.clone() }, page: page }, Msg.Menu { which: MENU_SHADE, page: page })
+                painter(mut v, mut hint, "borders", BORDER_NAMES[s.border.to_u64()], "\u{229E}", grey(200u8), Msg.Command { act: Act.Border { what: s.border }, page: page }, Msg.Menu { which: MENU_BORDER, page: page })
             }
         }
     }
@@ -1021,7 +1058,8 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
         if s.menu == MENU_FONT || s.menu == MENU_SIZE { menu(s, mut v, page) }
         if s.menu == MENU_ZOOM { zoom_menu(s, mut v, page) }
         if s.menu == MENU_NUMBERS { numbers_menu(s, mut v, page) }
-        if s.menu == MENU_COLOR || s.menu == MENU_MARKER { palette(s, mut v, page) }
+        if s.menu == MENU_COLOR || s.menu == MENU_MARKER || s.menu == MENU_SHADE { palette(s, mut v, page) }
+        if s.menu == MENU_BORDER { border_menu(s, mut v, page) }
         if s.menu == MENU_MARGINS || s.menu == MENU_ORIENT || s.menu == MENU_PAPER { setup_menu(s, mut v, page, margin) }
         if s.menu == MENU_SPELL { spell_menu(s, mut v, page) }
     }

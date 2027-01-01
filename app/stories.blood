@@ -82,7 +82,9 @@ pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, 
     }
     let boxes = cell_boxes(text, looks, lines, 1000000.0)
     let last = lines[lines.len() - 1]
-    let fills = patches(looks, lines, page.text_w)
+    let fills = cell_fills(boxes)
+    let shaded = patches(looks, lines, page.text_w)
+    for i in 0..shaded.len() { fills.push(shaded[i]) }
     let height = last.y + last.h + room_under(looks, last.para)
     Laid { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, height: height }
 }

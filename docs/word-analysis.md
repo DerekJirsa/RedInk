@@ -1222,3 +1222,145 @@ Differences and limits:
   counted when fitting lines, and can overlap the text.
 - A reply is a card of its own; resolved comments look like others; cards have no date or connecting line.
 - Spell check can underline a word that has a note number inside it.
+
+## 34. Tracked changes, equations and content controls (2027-01-01)
+
+Method: a string scan of WWLIB.DLL ([scan_changes.js](evidence/scan_changes.js), then REA's
+`inspect_file_strings` on the windows it found) and a controlled experiment in a separate Word
+([experiment_changes.ps1](evidence/experiment_changes.ps1)).
+
+### What static analysis showed
+
+WWLIB holds `ins`, `delText`, `moveFrom`, `rPrChange`, `pPrChange`, `trackRevisions`, `oMath`,
+`oMathPara`, the math structures, `sdt`, `sdtContent`, `showingPlcHdr`, `checkbox` and the event name for
+entering a content control. The strings say what can be stored, not how Word behaves.
+
+### What Word does
+
+The editing cases were measured with tracking off, on a document that already holds changes.
+
+| Question | Observed |
+|---|---|
+| Typing inside an insertion | splits it; the new text is not tracked; the second part gets a new id |
+| Typing at either end of an insertion | outside it, not tracked |
+| Typing inside a deletion | splits it; the new text is not tracked |
+| Deleting a character of an insertion or a deletion | it leaves the change |
+| Enter inside an insertion | one insertion in each paragraph |
+| Display | insertions red and underlined, deletions red and struck through, a bar left of the line |
+| An equation on a line of its own | centred |
+| Enter in a rich text content control | a new paragraph inside the control |
+| Enter in a plain text or check box control | refused |
+
+### What RedInk does
+
+- A change and an equation are properties of the characters they cover (`app/changes.blood`), and are
+  written back from that. A change that editing splits gets a second id.
+- An equation is shown on one line, as in Word's linear format (`a^2+b^2=c^2`). The caret steps over it,
+  Backspace or Delete selects it before removing it, and its XML is written back unchanged.
+- A content control is a property of its paragraphs. Enter works in a rich one and does nothing in a plain
+  one. Deleting does not cross a control's edge.
+- Copy, plain and formatted, leaves deleted text behind, and the word count skips it.
+- A check box the PDF's font lacks is drawn with lines.
+
+Checked: 198 automated tests pass. RedInk edited and saved Word-made documents (typing in an insertion,
+deleting from a deletion, Enter in an insertion and in controls, copying an equation); Word opened the
+copies with the expected changes, equations and controls. In a real window: a tracked change and a centred
+equation. In the PDF: a tracked change and a check box.
+
+Differences and limits:
+
+- Edits are not recorded as changes, even in a document with Track Changes on. Changes cannot be accepted
+  or rejected.
+- All changes are the same red; Word gives each author a colour.
+- Moved text, and changes to formatting, keep their paragraph read-only. So does a change around a field.
+- Equations are not typeset, and cannot be inserted or edited.
+- A content control inside a line keeps its paragraph read-only. A check box cannot be ticked.
+- A new table cannot be inserted into a content control, and rows added to a table that is inside one may
+  stop the document from saving.
+- A header or footer with a change, a control or an equation is shown and not edited.
+- Spell check can underline a deleted word.
+
+## 35. Trying whole documents (2027-01-01)
+
+Method: the documents in `app/testdata` (an empty one, a 36-page one with 18 pictures, a resume, a mix of
+headings, lists, a table and a picture, and the earlier sample) were opened in Word and in RedInk. RedInk
+typed, pressed Enter and pressed Backspace in every paragraph and saved; Word opened the copies.
+
+| Checked | Result |
+|---|---|
+| Saving after an edit in any paragraph | never refused |
+| Word opening the saved copies | all open |
+| Page count | same as Word in all five |
+| Line and page breaks in the pages compared | same as Word |
+| A body with no paragraph | RedInk read none and could not save it. Word reads one empty paragraph; fixed |
+| List bullets and numbers in the PDF | missing or garbled when the text is not in Helvetica; fixed |
+| A styled table (Light Grid Accent 1) | plain black lines: the style's borders, shading and bold are not applied |
+| Word count | 154 against Word's 156 on the mixed document; not looked into |
+
+In a real window the 36-page document opens, scrolls and takes typing without delay.
+
+These are sample files with few features. They say little about fields, notes, headers or floating objects.
+
+## 36. Table styles (2027-01-01)
+
+Static scan: `evidence/scan_tables_style.js` finds the element names (`tblStylePr`, `tblLook`, `cnfStyle`,
+the region names) in WWLIB.DLL. The behaviour comes from two experiments, `evidence/experiment_table_styles.ps1`
+(a style with a different colour for every region, built by `evidence/table_style_cases.py`) and
+`evidence/experiment_cell_rows.ps1` (row positions and text colour on shading).
+
+| Question | What Word does |
+|---|---|
+| Which shading a cell gets | corner, else first or last row, else first or last column, else column band, else row band, else the whole table's |
+| What the cell states itself | its shading, borders and text formatting beat the style |
+| Which regions apply | those `w:tblLook` switches on; bands count after the first row or column and skip first and last |
+| Text formatting of regions | merges: a bold white first row and an italic first column give bold white italic in the corner |
+| Where two cells' lines meet | the heavier line (double over single), then the wider |
+| Documents of Word 2013 or older | the table hangs 5.4 pt into the margin, so the text lines up with the margin |
+| Row height | each row adds the drawn thickness of the line above it (a double line counts three widths); no line adds nothing |
+| Space after a cell's last paragraph | part of the row |
+| Automatic text on dark shading | white: on 404040 and C00000, not on FF0000, 4D4D4D or 2F5496 |
+
+RedInk follows these in the window, in headers and footers and in the PDF. The dark limit it uses is a
+luminance of 70 out of 255, between the fills Word turned white and those it did not.
+
+Compared with Word's PDF of the same files, the first page of the region document matches and so does the
+styled table of the sample. Known differences:
+
+- A row that starts a new page repeats the line it shares with the row before; Word draws the table's top line.
+- The paragraph settings of a region (`w:pPr` inside `w:tblStylePr`) are not applied; the style's own are.
+- `w:cnfStyle` and `w:tblPrEx` are not read: a cell's region comes from its place.
+- A table's style cannot be chosen or changed in RedInk; it is kept on saving.
+
+## 37. Buttons for strikethrough, scripts, borders and shading (2027-01-01)
+
+Static: `evidence/scan_buttons.js` finds the command names (`Strikethrough`, `Subscript`, `Superscript`,
+`BorderBottom`, `ShadingColorPicker`...) and binary property names (`sprmCFStrike`, `sprmCIss`, `sprmCBrc`,
+`sprmPBrcTop`, `sprmPShd`...) in WWLIB.DLL (REA evidence
+`ev_21a96511f366c339f27d804fc1a9266c4fabdf4e59b99d188389ecc7ee0b209a`, the border command names).
+
+Experiment: `evidence/experiment_buttons.ps1` presses Word's own buttons and reads back the XML. Further
+cases were run with variants of it.
+
+| Question | What Word does |
+|---|---|
+| A selection only partly formatted | all of it gets the format; pressed again, all of it loses it |
+| Superscript and subscript | `w:vertAlign`; one replaces the other |
+| Strikethrough on double strikethrough | `w:strike` replaces `w:dstrike` |
+| Caret inside a word | the whole word is formatted, also by Bold |
+| Border button, selection inside a paragraph without its end | a box around the text (`w:bdr`), whichever side was asked for |
+| Border button, caret, paragraph end selected, or several paragraphs | `w:pBdr` on each paragraph |
+| A second side | added to those there; a side that all have is taken away |
+| All, Outside | All is Outside and the line between; on one paragraph a second All changes nothing |
+| Lines written | single, half a point; 1 pt from the text above and below, 4 pt at the sides |
+| Shortcuts in this build | Ctrl+Shift+= superscript, Ctrl+Shift+- subscript; Ctrl+= is zoom |
+
+Not measured: what the Shading button does with a chosen colour (it does nothing in an automated Word with
+none chosen, and the object model shades the text even when the paragraph end is selected). RedInk gives
+shading the same scope as borders, which is inferred.
+
+RedInk now has the seven buttons, draws the box around text on screen and in the PDF, and keeps borders and
+shading in a new document (they were dropped on first save). A document saved with them opens in Word with
+the formats in place.
+
+Limits: one line style, width and colour; no double strikethrough button; the shading colours are a fixed
+set; a box that wraps is drawn once on each line. The keyboard shortcuts were not tried in a real window.

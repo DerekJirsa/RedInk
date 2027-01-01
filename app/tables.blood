@@ -75,20 +75,6 @@ pub fn even_grid(total: u64, columns: u64) -> Vec<u64> {
     grid
 }
 
-/// True when the table is drawn with lines: it says so, or its style does.
-pub fn has_borders(sheet: Sheet, pr: str) -> bool {
-    let own = child(pr, "tblBorders")
-    if !own.is_empty() { return own.contains("single") || own.contains("double") || own.contains("thick") }
-    let at = attr_of(child(pr, "tblStyle"), "val") ?? ""
-    for _ in 0..8u64 {
-        let .Some(i) = sheet.find(at) else { break }
-        let style = child(sheet.list[i].tbl_pr, "tblBorders")
-        if !style.is_empty() { return style.contains("single") || style.contains("double") }
-        at = sheet.list[i].based_on.clone()
-    }
-    false
-}
-
 /// What a table's style says about the paragraphs in it.
 pub fn table_ppr(sheet: Sheet, pr: str) -> str {
     let id = attr_of(child(pr, "tblStyle"), "val") ?? ""
@@ -348,11 +334,18 @@ pub struct CellBox {
     pub h: f32,
     /// False where the cell goes on from the one above.
     pub top: bool,
+    /// 0 for none, else `MARKED` and the colour behind the cell.
+    pub fill: u32,
+    pub left: CellLine,
+    pub right: CellLine,
+    pub bottom: CellLine,
+    pub over: CellLine,
 }
 
-/// The border around each cell, one box for each page its row is on.
+/// The border and shading of each cell, one box for each page its row is on.
 pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f32) -> Vec<CellBox> {
     let boxes: Vec<CellBox> = []
+    let cells = cell_styles(text)
     let i: u64 = 0
     while i < lines.len() {
         let row = looks[lines[i].para].row
@@ -368,19 +361,24 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
             if lines[k].page > last { last = lines[k].page }
         }
         for page in first..last + 1 {
-            // The row's extent on this page.
+            // The row's extent on this page, down to the end of each cell's space after.
+            let rule = row_rule(lines, looks, i, j, false)
             let low: f32 = -1.0
             for k in i..j {
-                if lines[k].page == page && lines[k].y + lines[k].h > low { low = lines[k].y + lines[k].h }
+                if lines[k].page != page { continue }
+                let bottom = lines[k].y + lines[k].h
+                let p = lines[k].para
+                if k + 1 == j || looks[lines[k + 1].para].cell_x != looks[p].cell_x { bottom += looks[p].after }
+                if bottom > low { low = bottom }
             }
-            let high: f32 = if page == first { low } else { BORDER }
+            let high: f32 = if page == first { low } else { rule }
             if page == first {
                 for k in i..j {
                     if lines[k].page == page && lines[k].y < high { high = lines[k].y }
                 }
             }
             if low < 0.0 || (page < last && text_h < low) { low = text_h }
-            high -= BORDER
+            high -= rule
             let done: u64 = 0
             for k in i..j {
                 let p = lines[k].para
@@ -388,16 +386,27 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
                 if number == done { continue }
                 done = number
                 let cell = number - 1
-                if !has_borders(text.sheet, text.sheet.tables.list[text.sheet.tables.cells[cell].table].pr) { continue }
+                let fill = cells[cell].fill
+                let left = cells[cell].left
+                let right = cells[cell].right
+                let bottom = cells[cell].bottom
+                let over = cells[cell].top
+                if fill == 0u32 && left.width == 0.0 && right.width == 0.0 && bottom.width == 0.0 && over.width == 0.0 { continue }
                 let merge = child(text.sheet.tables.cells[cell].pr, "vMerge")
                 let continues = !merge.is_empty() && (attr_of(merge, "val") ?? "continue") != "restart"
                 boxes.push(CellBox {
                     page: page,
                     x: looks[p].cell_x - pad_px(),
-                    y: high,
+                    // Each line lies in the room kept for it, and is drawn about the edge.
+                    y: high + line_room(over) / 2.0,
                     w: looks[p].cell_w + pad_px() * 2.0,
-                    h: low - high,
+                    h: low + line_room(bottom) / 2.0 - high - line_room(over) / 2.0,
                     top: !continues || page > first,
+                    fill: fill,
+                    left: left,
+                    right: right,
+                    bottom: bottom,
+                    over: over,
                 })
             }
         }
@@ -407,7 +416,7 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
 }
 
 /// A table border of half a point, in pixels.
-pub const BORDER: f32 = 0.667
+pub const BORDER: f32 = 0.6666667
 
 pub fn pad_px() -> f32 { CELL_PAD.to_f64().to_f32() / 15.0 }
 
@@ -477,7 +486,8 @@ priv fn Editor.go(mut e: Editor, at: Pos) {
 /// A new table of `rows` by `columns` at the caret, as wide as `width`: in place of an
 /// empty paragraph, otherwise after the caret's. A paragraph always follows it.
 pub fn Editor.insert_table(mut e: Editor, rows: u64, columns: u64, width: u64) {
-    if e.in_table() || rows == 0 || columns == 0 || columns > 63 { return }
+    // Not into a content control, whose paragraphs the new cells would not be.
+    if e.in_table() || e.control(e.caret.para) != 0 || rows == 0 || columns == 0 || columns > 63 { return }
     e.checkpoint(false)
     let p = e.caret.para
     let at = if e.paragraphs[p].is_empty() { p } else { p + 1 }
@@ -529,7 +539,7 @@ pub fn Editor.insert_row(mut e: Editor) {
         let width = span_of(e.sheet.tables.list[table].grid, col, span)
         let cell = e.sheet.tables.add_cell(Cell { table: table, row: id, col: col, span: span, pr: cell_pr(width, span, "") })
         // The new cell's text looks like the one above it.
-        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: cell }
+        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: cell, control: e.control(i) }
         with.push(intern_para(mut e.paras, move next))
     }
     e.put(end, end, with)
@@ -608,7 +618,7 @@ pub fn Editor.change_columns(mut e: Editor, add: bool) {
             done = number
             made = e.sheet.tables.add_cell(Cell { table: table, row: row, col: at, span: 1, pr: cell_pr(grid[at], 1, "") })
         }
-        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: made }
+        let next = ParaFormat { style: e.style_of(i), rest: e.paras[e.props[i].to_u64()].rest.clone(), cell: made, control: e.control(i) }
         let prop = intern_para(mut e.paras, move next)
         if i == p { caret = paragraphs.len() }
         paragraphs.push(e.paragraphs[i].clone())

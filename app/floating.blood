@@ -328,7 +328,7 @@ pub fn box_text(f: Float, sheet: Sheet) -> Rich {
         .Ok(doc) => out = doc.rich(),
         .Err(_) => {}
     }
-    out.sheet = sheet.clone()
+    out.sheet = with_own_changes(sheet, out.sheet)
     out
 }
 

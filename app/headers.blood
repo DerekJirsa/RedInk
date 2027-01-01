@@ -451,12 +451,13 @@ priv fn read_story(archive: zip.Archive, path: str, sheet: Sheet) -> Option<Stor
             }
         }
     }
-    text.sheet = story_sheet(sheet)
+    text.sheet = with_own_changes(story_sheet(sheet), doc.sheet)
     text.sheet.tables = move tables
     text.sheet.pictures = move pictures
     text.sheet.links = move links
     text.sheet.fields = move fields
-    .Some(Story { used: true, text: move text, path: path.clone(), locked: doc.has_other_content })
+    .Some(Story { used: true, text: move text, path: path.clone(), // An equation is written back from the body's list only, so it keeps a story as it is.
+        locked: doc.has_other_content || !doc.sheet.equations.is_empty() })
 }
 
 /// The headers and footers of a .docx file. A file that cannot be read has none.

@@ -103,6 +103,8 @@ pub struct Para {
     pub simple: bool = true,
     /// True when it is a direct child of \`w:body\` (not in a table cell or other container).
     pub in_body: bool = false,
+    /// The content control it is in, as `ParaFormat.control` numbers it.
+    pub control: u64 = 0,
 }
 
 /// A parsed body: what it says, and where each paragraph is.
@@ -198,7 +200,7 @@ priv fn end_fields(data: [u8], begun: Vec<FieldSpan>, whole: Vec<FieldSpan>, par
         fields.push(DocField { head: xml_slice(data, f.start, f.head_end)?, tail: xml_slice(data, f.tail, f.end)? })
         for k in f.at..f.to {
             let old = row[k].to_u64()
-            let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: fields.len() }
+            let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: fields.len(), change: formats[old].change, math: formats[old].math }
             row[k] = intern(mut formats, move format)
         }
     }
@@ -277,6 +279,8 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let prefix = "w"
     let seen_root = false
     let body_closed = false
+    // Where a paragraph would go in a body that has none: before its section or its end.
+    let empty_at: u64 = 0
     let in_run = false
     let in_text = false
     // Element nesting depth: w:document is 1, w:body is 2.
@@ -312,6 +316,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let link_from: u64 = 0
     // Depth inside subtrees whose text is not part of the body flow.
     let skip: u64 = 0
+    // The tracked changes being read in the paragraph: their start tags, where their text
+    // starts, and whether they are deletions.
+    let tracked: Vec<str> = []
+    let tracked_from: Vec<u64> = []
+    let tracked_deleted: Vec<bool> = []
+    let changes: Vec<Change> = []
+    let equations: Vec<str> = []
+    // The content controls around what is being read, numbered as in `ParaFormat.control`.
+    let controls: Vec<u64> = []
+    let controls_seen: u64 = 0
 
     loop {
         let step = scanner.next() catch { _ => fail DocxError.BadXml }
@@ -360,7 +374,15 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     if closes && level == drawing {
                         drawing = 0
                         let element = std.text.from_utf8_slice(data[drawing_from..token.end]) catch { _ => fail DocxError.BadXml }
-                        if float_of(element) is .Some(float) {
+                        if !ours && (name == "oMath" || name == "oMathPara") {
+                            // An equation is shown in its linear form and kept whole.
+                            equations.push(element.clone())
+                            let words = linear_of(element)
+                            let format = Format { rpr: "<${prefix}:rPr><${prefix}:rFonts ${prefix}:ascii=\"Cambria\" ${prefix}:hAnsi=\"Cambria\"/></${prefix}:rPr>", math: equations.len() }
+                            let id = intern(mut formats, move format)
+                            if words.is_empty() { current.push_str("\u{25a1}") } else { current.push_str(words) }
+                            while row.len() < current.len() { row.push(id) }
+                        } else if float_of(element) is .Some(float) {
                             let tag = "<${prefix}:r>"
                             let look = formats[run.to_u64()].rpr.clone()
                             let whole_run = "${tag}${look}${element}</${prefix}:r>"
@@ -411,6 +433,18 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     continue
                 }
 
+                if !ours && (name == "oMath" || name == "oMathPara") && opens && in_para && !in_run && skip == 0 {
+                    drawing = level
+                    drawing_from = token.start
+                    continue
+                }
+
+                // A check box control holds one character.
+                if !ours && name == "checkbox" && !in_para && !controls.is_empty() {
+                    let top = controls.len() - 1
+                    if controls[top] % 2 == 0 { controls[top] += 1 }
+                }
+
                 if !ours {
                     para.simple = false
                     continue
@@ -430,6 +464,47 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
                 if skip > 0 { continue }
 
+                if (name == "ins" || name == "del") && in_para && !in_run {
+                    if opens {
+                        if !tracked.is_empty() { para.simple = false }
+                        let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+                        tracked.push(element.clone())
+                        tracked_from.push(current.len())
+                        tracked_deleted.push(name == "del")
+                    } else if closes && !tracked.is_empty() {
+                        let open = tracked.pop() catch { _ => fail DocxError.BadXml }
+                        let from = tracked_from.pop() catch { _ => fail DocxError.BadXml }
+                        let deleted = tracked_deleted.pop() catch { _ => fail DocxError.BadXml }
+                        changes.push(Change { deleted: deleted, open: move open })
+                        for k in from..row.len() {
+                            let old = row[k].to_u64()
+                            // An inner change, read first, keeps its text.
+                            if formats[old].change != 0 { continue }
+                            let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, note: formats[old].note.clone(), change: changes.len(), math: formats[old].math }
+                            row[k] = intern(mut formats, move format)
+                        }
+                    }
+                    continue
+                }
+                // A field inside a change could not be put back inside it.
+                if !tracked.is_empty() && (name == "fldChar" || name == "fldSimple") { para.simple = false }
+
+                if !in_para {
+                    if name == "sdt" {
+                        if opens {
+                            controls_seen += 1
+                            controls.push(controls_seen * 2)
+                        } else if closes && !controls.is_empty() {
+                            let _ = controls.pop() catch { _ => fail DocxError.BadXml }
+                        }
+                    }
+                    // Plain text holds one paragraph only.
+                    if name == "text" && !closes && !controls.is_empty() {
+                        let top = controls.len() - 1
+                        if controls[top] % 2 == 0 { controls[top] += 1 }
+                    }
+                }
+
                 if name == "drawing" && in_run && opens {
                     drawing = level
                     drawing_from = token.start
@@ -438,6 +513,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
 
                 if name == "sectPrChange" { old_section = opens }
                 if name == "sectPr" && !old_section { last_section = opens }
+                if name == "sectPr" && level == 3 && !closes { empty_at = token.start }
                 if name == "type" && last_section && !old_section && !closes {
                     let attrs = token.attrs(buf)
                     loop {
@@ -481,7 +557,10 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 if name == "p" {
                     if opens || empty {
                         in_para = opens
-                        para = Para { start: token.start, in_body: level == 3 }
+                        para = Para { start: token.start, in_body: level == 3, control: if controls.is_empty() { 0u64 } else { controls[controls.len() - 1] } }
+                        tracked.clear()
+                        tracked_from.clear()
+                        tracked_deleted.clear()
                         begun.clear()
                         whole.clear()
                         simple_field.clear()
@@ -594,7 +673,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             links.push(Link { url: if anchor.is_empty() { "" } else { "#${anchor}" }, open: link_tag.clone(), rid: move rid })
                             for k in link_from..row.len() {
                                 let old = row[k].to_u64()
-                                let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: links.len() }
+                                let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: links.len(), change: formats[old].change, math: formats[old].math }
                                 row[k] = intern(mut formats, move format)
                             }
                             link_tag = ""
@@ -664,6 +743,10 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         }
                     }
                     "t" => in_text = opens,
+                    "delText" => {
+                        in_text = opens
+                        if tracked.is_empty() { para.simple = false }
+                    }
                     "tab" | "cr" | "noBreakHyphen" => {
                         // \`w:tab\` also appears outside runs, as a tab-stop setting.
                         if in_run && !closes {
@@ -690,6 +773,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         }
                     }
                     "body" => {
+                        if closes && empty_at == 0 { empty_at = token.start }
                         if closes || empty { body_closed = true }
                     }
                     "proofErr" | "lastRenderedPageBreak" => {}
@@ -700,18 +784,28 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
         }
     }
     if !body_closed { fail DocxError.BadXml }
+    // Word reads a body with no paragraph as one empty paragraph.
+    if paragraphs.is_empty() && empty_at != 0 {
+        paragraphs.push("")
+        paras.push(Para { start: empty_at, end: empty_at, in_body: true })
+        let row: Vec<u32> = []
+        row.push(0u32)
+        styles.push(move row)
+        settings.push(0u32)
+    }
     // Give the paragraphs of the tables their cells.
     let text = std.text.from_utf8_slice(data) catch { _ => fail DocxError.BadXml }
     let starts: Vec<u64> = []
     for i in 0..paras.len() { starts.push(paras[i].start) }
     let (tables, cells, understood) = read_tables(text, starts)
     for i in 0..settings.len() {
-        if cells[i] == 0 { continue }
+        if cells[i] == 0 && paras[i].control == 0 { continue }
         let old = settings[i].to_u64()
-        let next = ParaFormat { style: kinds[old].style.clone(), rest: kinds[old].rest.clone(), cell: cells[i] }
+        let next = ParaFormat { style: kinds[old].style.clone(), rest: kinds[old].rest.clone(), cell: cells[i], control: paras[i].control }
         settings[i] = intern_para(mut kinds, move next)
     }
-    if !understood { other = true }
+    // A new file would take an equation as plain text.
+    if !understood || !equations.is_empty() { other = true }
     // Every page is laid out on the last section's paper.
     for i in 0..formats.len() {
         if !same_paper(formats[i].section, page) { other = true }
@@ -720,6 +814,8 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     sheet.comments = comment_ranges(mut marks, paragraphs, mut styles, mut formats)
     sheet.last_start = move last_start
     sheet.tables = move tables
+    sheet.changes = move changes
+    sheet.equations = move equations
     sheet.pictures = move pictures
     sheet.links = move links
     sheet.bookmarks = move bookmarks
@@ -843,6 +939,15 @@ fn part_text(archive: zip.Archive, path: str) -> Option<str> {
     .Some(move text)
 }
 
+/// True when the settings ask for the layout of a Word before 2013.
+priv fn old_layout(settings: str) -> bool {
+    let .Ok(at) = try settings.find("w:name=\"compatibilityMode\"") else { return true }
+    let rest = settings[at..settings.len()].clone()
+    let .Ok(close) = try rest.find(">") else { return true }
+    let element = rest[0..close].clone()
+    !(element.contains("w:val=\"15\"") || element.contains("w:val=\"16\""))
+}
+
 /// The styles of the document; with no style part, only what the standard says.
 fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
     let sheet = Sheet {}
@@ -851,6 +956,9 @@ fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
     }
     if related(archive, body, "/numbering") is .Some(path) {
         if part_text(archive, path) is .Some(text) { sheet.numbering = parse_numbering(data_root(text)) }
+    }
+    if related(archive, body, "/settings") is .Some(path) {
+        if part_text(archive, path) is .Some(text) { sheet.old_tables = old_layout(text) }
     }
     if related(archive, body, "/theme") is .Some(path) {
         if part_text(archive, path) is .Some(text) {
@@ -896,7 +1004,7 @@ priv fn comment_ranges(mut marks: Vec<Marker>, paragraphs: Vec<str>, mut styles:
             for b in lo..hi {
                 let old = row[b].to_u64()
                 let held = formats[old].comments.clone()
-                let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: if held.is_empty() { id.clone() } else { "${held} ${id}" } }
+                let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: if held.is_empty() { id.clone() } else { "${held} ${id}" }, change: formats[old].change, math: formats[old].math }
                 row[b] = intern(mut formats, move next)
             }
             styles[p] = move row
@@ -936,6 +1044,8 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let links = doc.sheet.links.clone()
     let bookmarks = doc.sheet.bookmarks.clone()
     let fields = doc.sheet.fields.clone()
+    let changes = doc.sheet.changes.clone()
+    let equations = doc.sheet.equations.clone()
     let last_start = doc.sheet.last_start.clone()
     let origin = hash_of(body.view_of())
     let comments: Vec<CommentText> = []
@@ -955,6 +1065,8 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     doc.sheet.links = move links
     doc.sheet.bookmarks = move bookmarks
     doc.sheet.fields = move fields
+    doc.sheet.changes = move changes
+    doc.sheet.equations = move equations
     doc.sheet.last_start = move last_start
     doc.sheet.origin = origin
     doc.sheet.notes = move notes

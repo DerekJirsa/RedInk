@@ -1,0 +1,129 @@
+namespace redink
+
+// The cases Word's buttons were pressed on in docs/evidence/experiment_buttons.ps1.
+
+priv fn three_lines() -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("abcdef ghij")
+    e.enter()
+    e.insert("ghijkl")
+    e.enter()
+    e.insert("mnopqr")
+    e
+}
+
+priv fn choose(mut e: Editor, from: u64, lo: u64, to: u64, hi: u64) {
+    e.place(Pos { para: from, off: lo }, false)
+    e.place(Pos { para: to, off: hi }, true)
+}
+
+/// The run properties of byte `k` of the first paragraph.
+priv fn run_at(e: Editor, k: u64) -> str { e.formats[e.styles[0][k].to_u64()].rpr.clone() }
+
+priv fn para_of(e: Editor, p: u64) -> str { e.paras[e.props[p].to_u64()].rest.clone() }
+
+test "strikethrough fills in a partly struck selection and clears a struck one" {
+    let e = three_lines()
+    choose(mut e, 0, 1, 0, 3)
+    e.emphasize(MARK_STRIKE)
+    assert run_at(e, 1).contains("<w:strike/>") && run_at(e, 0).is_empty() && run_at(e, 3).is_empty()
+    choose(mut e, 0, 0, 0, 6)
+    e.emphasize(MARK_STRIKE)
+    assert run_at(e, 0).contains("<w:strike/>") && run_at(e, 5).contains("<w:strike/>")
+    e.emphasize(MARK_STRIKE)
+    for k in 0..6u64 { assert run_at(e, k).is_empty() }
+}
+
+test "superscript and subscript replace each other" {
+    let e = three_lines()
+    choose(mut e, 0, 1, 0, 3)
+    e.emphasize(MARK_SUPER)
+    e.emphasize(MARK_SUB)
+    assert run_at(e, 1).contains("subscript") && !run_at(e, 1).contains("superscript")
+    assert e.shown_mark(MARK_SUB) && !e.shown_mark(MARK_SUPER)
+}
+
+test "with the caret inside a word the whole word is formatted, at its end only what is typed" {
+    let e = three_lines()
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.emphasize(MARK_STRIKE)
+    assert run_at(e, 0).contains("strike") && run_at(e, 5).contains("strike") && run_at(e, 7).is_empty()
+    e.toggle(BOLD)
+    assert e.formats[e.styles[0][0].to_u64()].flags == BOLD && e.formats[e.styles[0][7].to_u64()].flags == 0
+    e.place(Pos { para: 1, off: 6 }, false)
+    e.emphasize(MARK_STRIKE)
+    e.insert("Z")
+    assert e.formats[e.styles[1][6].to_u64()].rpr.contains("strike")
+    assert e.formats[e.styles[1][0].to_u64()].rpr.is_empty()
+}
+
+test "a border button boxes text inside a paragraph and borders paragraphs otherwise" {
+    let e = three_lines()
+    choose(mut e, 0, 1, 0, 3)
+    e.border(BORDER_BOTTOM)
+    assert run_at(e, 1).contains("<w:bdr w:val=\"single\" w:sz=\"4\" w:space=\"0\"") && para_of(e, 0).is_empty()
+    e.border(BORDER_BOTTOM)
+    assert run_at(e, 1).is_empty()
+    // The caret borders its paragraph; a second side is added to the first.
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.border(BORDER_TOP)
+    e.border(BORDER_BOTTOM)
+    assert para_of(e, 0).contains("<w:top ") && para_of(e, 0).contains("<w:bottom ") && !para_of(e, 0).contains("<w:left ")
+    e.border(BORDER_BOTTOM)
+    assert para_of(e, 0).contains("<w:top ") && !para_of(e, 0).contains("<w:bottom ")
+    e.border(BORDER_NONE)
+    assert para_of(e, 0).is_empty()
+}
+
+test "borders over several paragraphs go on each, and All adds the line between" {
+    let e = three_lines()
+    choose(mut e, 0, 3, 1, 2)
+    e.border(BORDER_OUTSIDE)
+    assert para_of(e, 0).contains("<w:right ") && para_of(e, 1).contains("<w:right ") && para_of(e, 2).is_empty()
+    assert !para_of(e, 0).contains("between")
+    e.border(BORDER_ALL)
+    assert para_of(e, 1).contains("between")
+    e.border(BORDER_ALL)
+    assert para_of(e, 0).is_empty() && para_of(e, 1).is_empty()
+}
+
+test "a second All on one paragraph leaves it, and a triple click takes the paragraph" {
+    let e = three_lines()
+    e.select_paragraph(1)
+    e.border(BORDER_ALL)
+    e.border(BORDER_ALL)
+    assert para_of(e, 1).contains("between")
+    e.shade("D9D9D9")
+    assert para_of(e, 1).contains("w:fill=\"D9D9D9\"")
+    e.shade("")
+    assert !para_of(e, 1).contains("shd")
+}
+
+test "shading goes on selected text, and no colour takes it off" {
+    let e = three_lines()
+    choose(mut e, 0, 1, 0, 3)
+    e.shade("FFF2CC")
+    assert run_at(e, 2).contains("w:fill=\"FFF2CC\"") && para_of(e, 0).is_empty()
+    e.shade("")
+    assert run_at(e, 2).is_empty()
+}
+
+test "boxed text is drawn with its line" {
+    let e = three_lines()
+    choose(mut e, 0, 1, 0, 3)
+    e.border(BORDER_OUTSIDE)
+    let (_, inks) = rich_looks(e.rich())
+    assert inks[0][1].boxed == MARKED && inks[0][0].boxed == 0 && inks[0][3].boxed == 0
+}
+
+test "a new document keeps borders and shading" {
+    let e = three_lines()
+    e.border(BORDER_OUTSIDE)
+    e.shade("D9D9D9")
+    choose(mut e, 1, 1, 1, 3)
+    e.border(BORDER_OUTSIDE)
+    e.forget_other_formatting()
+    assert para_of(e, 2).contains("<w:pBdr>") && para_of(e, 2).contains("<w:shd ")
+    assert e.formats[e.styles[1][1].to_u64()].rpr.contains("<w:bdr ")
+}

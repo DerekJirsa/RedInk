@@ -172,6 +172,7 @@ pub fn Editor.find_all(e: Editor, query: str, options: FindOptions) -> Vec<Hit> 
     let out: Vec<Hit> = []
     for i in 0..found.len() {
         let hit = found[i]
+        if e.holds_equation(hit.from, hit.to) || e.control(hit.from.para) != e.control(hit.to.para) { continue }
         let cell = e.cell(hit.from.para)
         let across = false
         for p in hit.from.para..hit.to.para + 1 {

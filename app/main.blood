@@ -113,6 +113,9 @@ pub struct State {
     /// The colour and the highlight the two buttons put on, as last chosen.
     pub font_color: str = "FF0000",
     pub marker: str = "yellow",
+    /// What the Shading and Borders buttons apply: the last choice.
+    pub shading: str = "D9D9D9",
+    pub border: u8 = 0,
     /// The Link bar, and what is typed into it.
     pub linking: bool = false,
     pub link_url: str = "",
@@ -463,6 +466,15 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Paste { text } => s.ed.paste(text),
         .PasteCopied => s.ed.paste_copied(s.copied),
         .Toggle { bit } => s.ed.toggle(bit),
+        .Emphasize { what } => s.ed.emphasize(what),
+        .Border { what } => {
+            s.border = what
+            s.ed.border(what)
+        }
+        .Shade { fill } => {
+            if !fill.is_empty() { s.shading = fill.clone() }
+            s.ed.shade(fill)
+        }
         .Size { grow, one } => s.ed.resize(grow, one),
         .SizeTo { half } => s.ed.set_size(half),
         .Style { name } => s.ed.set_style(name),

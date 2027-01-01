@@ -50,6 +50,12 @@ pub enum Act {
     PasteCopied,
     /// Switch bold, italic or underline.
     Toggle { bit: u8 },
+    /// Switch strikethrough, superscript or subscript.
+    Emphasize { what: u8 },
+    /// One of the Borders menu's choices.
+    Border { what: u8 },
+    /// Shade with six hex digits, or with "" stop.
+    Shade { fill: str },
     /// Grow or shrink the font, by one point or along Word's list.
     Size { grow: bool, one: bool },
     /// Set the size, in half-points.
@@ -254,10 +260,14 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     for i in 0..notes.len() { drawn.push(copy_drawn(notes[i])) }
     let cards = comment_cards(text, lines, page, fonts, widths)
     for i in 0..cards.len() { drawn.push(copy_drawn(cards[i])) }
+    let bars = change_bars(text, lines)
+    for i in 0..bars.len() { drawn.push(copy_drawn(bars[i])) }
     let boxes = cell_boxes(text, looks, lines, page.text_h)
     let stories: Vec<Laid> = []
-    let fills = patches(looks, lines, page.text_w)
-    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(text.paragraphs), modified: false, stories: move stories }
+    let fills = cell_fills(boxes)
+    let shaded = patches(looks, lines, page.text_w)
+    for i in 0..shaded.len() { fills.push(shaded[i]) }
+    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(without_deletions(text)), modified: false, stories: move stories }
 }
 
 /// How far down its page a header or footer starts.
@@ -364,7 +374,7 @@ priv fn color_of(rgb: u32) -> ui.Color {
 /// Text without a colour of its own is black, and light on a dark page.
 priv fn ink_color(rgb: u32, dark: bool) -> ui.Color { color_of(if dark && rgb == 0u32 { 0xF2F2F2u32 } else { rgb }) }
 
-priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.mark == b.mark && a.lift == b.lift && a.space == b.space && a.upper == b.upper && a.strikes == b.strikes && a.under == b.under && a.backed == b.backed }
+priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.mark == b.mark && a.lift == b.lift && a.space == b.space && a.upper == b.upper && a.strikes == b.strikes && a.under == b.under && a.boxed == b.boxed && a.backed == b.backed }
 
 priv fn is_field(piece: str) -> bool { piece == PAGE_FIELD || piece == PAGES_FIELD }
 
@@ -644,6 +654,8 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
             if ch == 'b' || ch == 'B' { return .Some(Act.Toggle { bit: BOLD }) }
             if ch == 'i' || ch == 'I' { return .Some(Act.Toggle { bit: ITALIC }) }
             if ch == 'u' || ch == 'U' { return .Some(Act.Toggle { bit: UNDERLINE }) }
+            if shift && (ch == '=' || ch == '+') { return .Some(Act.Emphasize { what: MARK_SUPER }) }
+            if shift && (ch == '-' || ch == '_') { return .Some(Act.Emphasize { what: MARK_SUB }) }
             .None
         }
         _ => .None,
@@ -787,6 +799,26 @@ priv fn draw_marked(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, l
             v.row_ix(n, ui.Box { h: tall }) { mut v =>
                 v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
                 v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: onto(x1 - x0) * z }, h: tall, style: paint })
+            }
+            n += 1
+        }
+        from = to
+    }
+    // The line around boxed text, one box for each stretch of it on the line.
+    from = line.start
+    while from < line.end {
+        let boxed = ink_at(view.inks, line.para, from).boxed
+        let to = next_off(paragraphs[line.para], from)
+        while to < line.end && ink_at(view.inks, line.para, to).boxed == boxed { to = next_off(paragraphs[line.para], to) }
+        if boxed != 0u32 {
+            let x0 = onto(view.page.left + exact_x(mut v, paragraphs, view.inks, line, from, view.widths))
+            let x1 = onto(view.page.left + exact_x(mut v, paragraphs, view.inks, line, to, view.widths))
+            let rgb = boxed - MARKED
+            // Automatic: a grey that shows on a white page and a dark one.
+            let edge = v.style(ui.Style { border: .Some(color_of(if rgb == 0u32 { 0x707070u32 } else { rgb })), border_w: larger(z * BORDER, 1.0) })
+            v.row_ix(n, ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+                v.rect("box", ui.Box { w: ui.Sizing.Fixed { pt: onto(x1 - x0) * z }, h: tall, style: edge })
             }
             n += 1
         }
@@ -1112,6 +1144,16 @@ priv fn draw_floats_of(s: State, view: PageView, mut v: ui.View<Msg>, f: Frame, 
                     }
                 }
             }
+            if kind == DRAWN_BAR {
+                let bar = v.style(ui.Style { bg: .Some(ink_color(CHANGE_COLOR, s.dark_page)) })
+                v.col("bar", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: cy } })
+                        v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: bar })
+                    }
+                }
+            }
             if kind == DRAWN_RULE {
                 let line_ink = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
                 v.col("rule", ui.Box {}) { mut v =>
@@ -1358,7 +1400,6 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
         v.stack("floats_behind", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, true, wide) }
         v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, heads, frame, pages) }
         // The borders of the table cells, under the text.
-        let ruled = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
         v.stack("borders", ui.Box { w: wide, h: inside }) { mut v =>
             for b in 0..s.view.boxes.len() {
                 let cell = s.view.boxes[b]
@@ -1366,14 +1407,20 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
                 let cell_h = cell.h * z
                 if top + cell_h < scroll || top > scroll + room { continue }
                 let left = onto(page.left + cell.x) * z
-                // Left, right, bottom and top edges as thin rectangles.
-                for side in 0..4u64 {
+                // Left, right, bottom and top edges as thin rectangles, two for a double line.
+                for part in 0..8u64 {
+                    let side = part % 4
                     if side == 3 && !cell.top { continue }
-                    let x = if side == 1 { left + cell.w * z } else { left }
-                    let y = if side == 2 { top + cell_h } else { top }
-                    let w = if side < 2 { 1.0 } else { cell.w * z + 1.0 }
-                    let h = if side < 2 { cell_h } else { 1.0 }
-                    v.col_ix(b * 4 + side, ui.Box {}) { mut v =>
+                    let edge = if side == 0 { cell.left } else if side == 1 { cell.right } else if side == 2 { cell.bottom } else { cell.over }
+                    if edge.width == 0.0 || (part >= 4 && !edge.twin) { continue }
+                    let thick = if edge.width * z > 1.0 { edge.width * z } else { 1.0 }
+                    let shift = if part >= 4 { thick * 2.0 } else { 0.0 }
+                    let x = (if side == 1 { left + cell.w * z } else { left }) + (if side < 2 { shift } else { 0.0 })
+                    let y = (if side == 2 { top + cell_h } else { top }) + (if side < 2 { 0.0 } else { shift })
+                    let w = if side < 2 { thick } else { cell.w * z + 1.0 }
+                    let h = if side < 2 { cell_h } else { thick }
+                    let ruled = v.style(ui.Style { bg: .Some(ink_color(edge.color, s.dark_page)) })
+                    v.col_ix(b * 8 + part, ui.Box {}) { mut v =>
                         v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
                         v.row("edge", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
                             v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: h } })
