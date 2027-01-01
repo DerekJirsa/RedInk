@@ -264,6 +264,9 @@ pub struct Patch {
     pub w: f32,
     pub h: f32,
     pub color: u32,
+    /// For a tab leader: pieces `piece` wide, `every` apart. 0 for one rectangle.
+    pub every: f32 = 0.0,
+    pub piece: f32 = 0.0,
 }
 
 /// What Word leaves between the text area and a border or shading.

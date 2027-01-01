@@ -18,9 +18,21 @@ pub const FOOTER_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Footer\
 pub const HYPERLINK_STYLE: str = "<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style>"
 priv const DEFAULTS: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl/><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
 
+/// Word's style for the text of a footnote, or with `end` of an endnote.
+pub fn note_text_style(end: bool) -> str {
+    let (id, name): (str, str) = if end { ("EndnoteText", "endnote text") } else { ("FootnoteText", "footnote text") }
+    "<w:style w:type=\"paragraph\" w:styleId=\"${id}\"><w:name w:val=\"${name}\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr></w:style>"
+}
+
+/// And its style for the number.
+pub fn note_reference_style(end: bool) -> str {
+    let (id, name): (str, str) = if end { ("EndnoteReference", "endnote reference") } else { ("FootnoteReference", "footnote reference") }
+    "<w:style w:type=\"character\" w:styleId=\"${id}\"><w:name w:val=\"${name}\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>"
+}
+
 /// The `styles.xml` of a new document.
 pub fn builtin_styles_xml() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${HYPERLINK_STYLE}</w:styles>"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${HYPERLINK_STYLE}${note_text_style(false)}${note_reference_style(false)}${note_text_style(true)}${note_reference_style(true)}</w:styles>"
 }
 
 pub struct Style {
@@ -49,9 +61,20 @@ pub struct Sheet {
     pub equations: Vec<str> = [],
     /// True for a document laid out as before Word 2013, which hangs a table's edge in the
     /// margin so that its text lines up with the rest.
+    /// The highest comment id in the file's comments part.
+    pub comment_floor: u64 = 0,
+    /// Track Changes: kept in the file's settings, and whose name the changes carry.
+    pub tracking: bool = false,
+    pub reviser: str = "",
+    /// The highest id in the notes parts, separators among them.
+    pub note_floor: u64 = 0,
     pub old_tables: bool = false,
+    /// The distance between default tab stops, in pixels; 0 for half an inch.
+    pub tab_every: f32 = 0.0,
     /// The `w:type` of the body's own section, empty for a new page.
     pub last_start: str = "",
+    /// The body's own `w:sectPr` as it was read, empty for a new document.
+    pub last_section: str = "",
     /// Tells the file the text came from apart from others.
     pub origin: u64 = 0,
     pub ppr_default: str = "",
@@ -261,6 +284,11 @@ pub struct ParaLook {
     /// In a table: the row (one more than its number) and the text area of the cell,
     /// from the left margin. `cell_w` is 0 outside tables.
     pub row: u64 = 0,
+    /// The height the row is to have at least, or exactly; 0 for none.
+    pub row_min: f32 = 0.0,
+    pub row_exact: bool = false,
+    /// How the cell stands in a vertical merge, as `merge_marks` says.
+    pub merged: u8 = 0u8,
     pub cell_x: f32 = 0.0,
     pub cell_w: f32 = 0.0,
     /// How thick the cell's lines above and below are; a row takes that much more room.
@@ -271,6 +299,7 @@ pub struct ParaLook {
     pub color: u32 = 0,
     /// Border and shading.
     pub frame: Frame4 = Frame4 {},
+    pub tabs: Tabs = Tabs {},
 }
 
 priv fn on_off(element: str) -> bool {
@@ -305,6 +334,22 @@ priv fn apply_ind(mut look: ParaLook, element: str) {
     if signed_twips(element, "hanging") is .Some(v) { look.first = 0.0 - v }
 }
 
+/// Applies the stops of a `w:tabs` to those already there.
+priv fn apply_tabs(mut tabs: Tabs, element: str) {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name != "tab" { continue }
+        let tab = element[kids[i].start..kids[i].end].clone()
+        let .Some(at) = signed_twips(tab, "pos") else { continue }
+        let kind = stop_kind(attr_of(tab, "val") ?? "left")
+        if kind == STOP_CLEAR {
+            remove_stop(mut tabs, at)
+        } else {
+            add_stop(mut tabs, Stop { at: at, kind: kind, leader: lead_kind(attr_of(tab, "leader") ?? "none") })
+        }
+    }
+}
+
 /// Applies what a `w:pPr` states.
 pub fn apply_ppr(mut look: ParaLook, ppr: str) {
     let kids = children(ppr)
@@ -325,6 +370,11 @@ pub fn apply_ppr(mut look: ParaLook, ppr: str) {
             }
         }
         if kids[i].name == "ind" { apply_ind(mut look, element) }
+        if kids[i].name == "tabs" {
+            let tabs = look.tabs
+            apply_tabs(mut tabs, element)
+            look.tabs = tabs
+        }
         if kids[i].name == "pBdr" {
             let frame = look.frame
             apply_borders(mut frame, element)
@@ -367,6 +417,11 @@ pub fn style_look(sheet: Sheet, id: str) -> ParaLook { style_look_in(sheet, id, 
 /// that goes over the defaults and under the paragraph's styles.
 pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
     let look = ParaLook {}
+    if sheet.tab_every > 0.0 {
+        let tabs = look.tabs
+        tabs.every = sheet.tab_every
+        look.tabs = tabs
+    }
     apply_ppr(mut look, sheet.ppr_default)
     apply_ppr(mut look, table)
     apply_rpr(mut look, sheet.rpr_default)

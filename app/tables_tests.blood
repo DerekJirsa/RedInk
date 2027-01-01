@@ -207,3 +207,150 @@ test "in the PDF a cell's sides run between its top and bottom edges" {
     let bottom = rects[2].split(" ")
     assert left[1] == bottom[1]
 }
+
+/// A 3 by 3 table with a to i in its cells.
+priv fn nine() -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert_table(3, 3, 9000)
+    for c in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        e.insert(c)
+        e.tab(false)
+    }
+    e.insert("i")
+    e
+}
+
+/// Selects from the start of one paragraph into another.
+priv fn spanning(mut e: Editor, from: u64, to: u64) {
+    e.place(Pos { para: from, off: 0 }, false)
+    e.place(Pos { para: to, off: 0 }, true)
+}
+
+priv fn columns(e: Editor) -> str {
+    let table = e.table_at(0) ?? 0
+    let out = ""
+    for i in 0..e.sheet.tables.list[table].grid.len() {
+        let w = e.sheet.tables.list[table].grid[i]
+        out.push("${w},")
+    }
+    out
+}
+
+priv fn pr_of(e: Editor, p: u64) -> str { e.sheet.tables.cells[e.cell(p) - 1].pr.clone() }
+
+test "cells merged across join their text, and split apart again" {
+    let e = nine()
+    spanning(mut e, 0, 1)
+    e.merge_cells()
+    assert picture(e) == "[a,b|c/d|e|f/g|h|i],"
+    assert pr_of(e, 0) == "<w:tcPr><w:tcW w:w=\"6000\" w:type=\"dxa\"/><w:gridSpan w:val=\"2\"/></w:tcPr>"
+    e.split_cell()
+    assert picture(e) == "[a|b|c/d|e|f/g|h|i],"
+    e.undo()
+    e.undo()
+    assert picture(e) == "[a|b|c/d|e|f/g|h|i],"
+}
+
+test "cells merged down keep their text in the top one, which the last row makes room for" {
+    let e = nine()
+    spanning(mut e, 0, 3)
+    e.merge_cells()
+    assert picture(e) == "[a,d|b|c/|e|f/g|h|i],"
+    assert pr_of(e, 0).contains("<w:vMerge w:val=\"restart\"/>") && pr_of(e, 4).contains("<w:vMerge/>")
+    // Six lines over two rows: the first row stays one line high, the second takes the rest.
+    e.place(Pos { para: 1, off: 1 }, false)
+    for _ in 0..4 {
+        e.enter()
+        e.insert("x")
+    }
+    let (lines, looks) = laid_out(e)
+    let (first, second, third) = (lines[0].y, lines[9].y, lines[11].y)
+    assert second == first + LINE_H + BORDER
+    assert third > first + LINE_H * 5.9 && third < first + LINE_H * 6.0 + BORDER * 3.0
+    let _ = looks
+}
+
+test "a block of cells merges into one, and the selection grows to whole cells" {
+    let e = nine()
+    spanning(mut e, 0, 4)
+    e.merge_cells()
+    assert picture(e) == "[a,b,d,e|c/|f/g|h|i],"
+    // From the merged cell into the one beside its second row: both rows, all columns.
+    spanning(mut e, 0, 6)
+    assert e.cell(0) != e.cell(6)
+    e.merge_cells()
+    assert picture(e) == "[a,b,d,e,c,f//g|h|i],"
+}
+
+test "a row added inside a merged cell is part of it, and deleting its top row hands it down" {
+    let e = nine()
+    spanning(mut e, 0, 3)
+    e.merge_cells()
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.add_row(false)
+    assert pr_of(e, e.caret.para).contains("<w:vMerge/>")
+    e.undo()
+    e.place(Pos { para: 2, off: 0 }, false)
+    e.delete_row()
+    assert pr_of(e, 0).contains("\"restart\"")
+    assert picture(e) == "[|e|f/g|h|i],"
+}
+
+test "rows go in above, and columns left or right keep the table's width" {
+    let e = nine()
+    e.place(Pos { para: 4, off: 0 }, false)
+    e.add_row(true)
+    assert picture(e) == "[a|b|c/||/d|e|f/g|h|i],"
+    e.undo()
+    e.place(Pos { para: 4, off: 0 }, false)
+    e.add_column(true)
+    assert picture(e) == "[a||b|c/d||e|f/g||h|i],"
+    assert columns(e) == "2250,2250,2250,2250,"
+    assert e.paragraphs[e.caret.para] == "e"
+    e.remove_column()
+    assert picture(e) == "[a|b|c/d|f/g|h|i]," || picture(e) == "[a||c/d||f/g||i],"
+}
+
+test "columns are added and removed under a merged cell, which keeps its text" {
+    let e = nine()
+    spanning(mut e, 0, 1)
+    e.merge_cells()
+    e.place(Pos { para: 4, off: 0 }, false)
+    e.add_column(true)
+    assert columns(e) == "2250,2250,2250,2250,"
+    assert pr_of(e, 0).contains("<w:gridSpan w:val=\"3\"/>")
+    e.undo()
+    e.place(Pos { para: 4, off: 0 }, false)
+    e.remove_column()
+    assert picture(e) == "[a,b|c/d|f/g|i],"
+    assert columns(e) == "4500,4500,"
+}
+
+test "one cell splits into two columns, and the others span both" {
+    let e = nine()
+    e.place(Pos { para: 4, off: 0 }, false)
+    e.split_cell()
+    assert picture(e) == "[a|b|c/d|e||f/g|h|i],"
+    assert columns(e) == "3000,1500,1500,3000,"
+    assert pr_of(e, 1).contains("<w:gridSpan w:val=\"2\"/>")
+}
+
+test "dragging a border trades width between two columns, and a row takes a height" {
+    let e = nine()
+    e.move_column_border(0, 1, 0 - 1000)
+    assert columns(e) == "2000,4000,3000,"
+    e.move_column_border(0, 3, 0 - 1000)
+    assert columns(e) == "2000,4000,2000,"
+    e.move_column_border(0, 1, 100000)
+    assert columns(e) == "5760,240,2000,"
+    e.set_row_height(3, 800)
+    let (lines, looks) = laid_out(e)
+    // The border is added to a least height, as in Word.
+    assert lines[6].y - lines[3].y > 53.9 && lines[6].y - lines[3].y < 54.2
+    let _ = looks
+    assert row_height(e.sheet.tables.rows[e.sheet.tables.cells[e.cell(3) - 1].row]).0 == 800
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert same_rich(back.rich(), e.rich())
+}

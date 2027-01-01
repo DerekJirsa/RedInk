@@ -1023,6 +1023,19 @@ priv fn comment_ranges(mut marks: Vec<Marker>, paragraphs: Vec<str>, mut styles:
     found
 }
 
+/// The highest `w:id` of the entries of `part`.
+priv fn highest_id(part: str) -> u64 {
+    let root = data_root(part)
+    let kids = children(root)
+    let top: u64 = 0
+    for i in 0..kids.len() {
+        let id = attr_of(root[kids[i].start..kids[i].end].clone(), "id") ?? ""
+        let found: Option<u64> = try std.num.parse_u64(id)
+        if (found ?? 0) > top { top = found ?? 0 }
+    }
+    top
+}
+
 /// Reads a whole .docx file from its bytes.
 pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
@@ -1047,18 +1060,37 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let changes = doc.sheet.changes.clone()
     let equations = doc.sheet.equations.clone()
     let last_start = doc.sheet.last_start.clone()
+    let all_sections = match try std.text.from_utf8_slice(body.view_of()) {
+        .Ok(text) => sections(text),
+        .Err(_) => [],
+    }
+    let last_section = if all_sections.is_empty() { "" } else { all_sections[all_sections.len() - 1].clone() }
     let origin = hash_of(body.view_of())
     let comments: Vec<CommentText> = []
     for i in 0..doc.sheet.comments.len() { comments.push(CommentText { id: doc.sheet.comments[i].id.clone(), reference: doc.sheet.comments[i].reference.clone() }) }
     let notes: Vec<NoteText> = []
+    let floor: u64 = 0
+    let notes_top: u64 = 0
     if related(archive, path, "/footnotes") is .Some(part) {
-        if part_text(archive, part) is .Some(text) { parse_notes(text, false, mut notes) }
+        if part_text(archive, part) is .Some(text) {
+            parse_notes(text, false, mut notes)
+            if highest_id(text) > notes_top { notes_top = highest_id(text) }
+        }
     }
     if related(archive, path, "/endnotes") is .Some(part) {
-        if part_text(archive, part) is .Some(text) { parse_notes(text, true, mut notes) }
+        if part_text(archive, part) is .Some(text) {
+            parse_notes(text, true, mut notes)
+            if highest_id(text) > notes_top { notes_top = highest_id(text) }
+        }
     }
     if related(archive, path, "/comments") is .Some(part) {
-        if part_text(archive, part) is .Some(text) { parse_comments(text, mut comments) }
+        if part_text(archive, part) is .Some(text) {
+            parse_comments(text, mut comments)
+            floor = highest_id(text)
+        }
+    }
+    if related(archive, path, "/commentsExtended") is .Some(part) {
+        if part_text(archive, part) is .Some(text) { parse_extended(text, mut comments) }
     }
     fill_addresses(mut links, archive, path)
     doc.sheet = sheet_of(archive, path)
@@ -1068,9 +1100,25 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     doc.sheet.changes = move changes
     doc.sheet.equations = move equations
     doc.sheet.last_start = move last_start
+    doc.sheet.last_section = move last_section
     doc.sheet.origin = origin
     doc.sheet.notes = move notes
+    if related(archive, path, "/settings") is .Some(part) {
+        if part_text(archive, part) is .Some(text) {
+            if (try text.find("<w:defaultTabStop ")) is .Ok(at) {
+                let rest = text[at..text.len()]
+                if (try rest.find("/>")) is .Ok(end) {
+                    let value = attr_of(rest[0..end + 2].clone(), "val") ?? ""
+                    let n = std.num.parse_u64(value) catch { _ => 0 }
+                    if n > 0 && n < 31680 { doc.sheet.tab_every = n.to_f64().to_f32() / 15.0 }
+                }
+            }
+            doc.sheet.tracking = text.contains("<w:trackRevisions/>") || text.contains("<w:trackRevisions />") || text.contains("<w:trackRevisions w:val=\"true\"/>")
+        }
+    }
+    doc.sheet.note_floor = notes_top
     doc.sheet.comments = move comments
+    doc.sheet.comment_floor = floor
     doc.sheet.tables = move tables
     doc.sheet.pictures = move pictures
     doc

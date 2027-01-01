@@ -98,10 +98,10 @@ test "centre and right tabs land on the middle and the right margin" {
     let laid = lay_story(text, page, none, 1, w)
     assert laid.lines.len() == 1
     let line = text.paragraphs[0]
-    let end = pen_at(text.paragraphs, laid.inks, 0, 0, line.len(), 0.0, -100000.0, w)
+    let end = pen_at(text.paragraphs, laid.inks, 0, 0, line.len(), 0.0, laid.lines[0].tabs, w)
     assert end > page.text_w - 2.0 && end <= page.text_w
-    let middle = pen_at(text.paragraphs, laid.inks, 0, 0, 5, 0.0, -100000.0, w)
-    let after = pen_at(text.paragraphs, laid.inks, 0, 0, 11, 0.0, -100000.0, w)
+    let middle = pen_at(text.paragraphs, laid.inks, 0, 0, 5, 0.0, laid.lines[0].tabs, w)
+    let after = pen_at(text.paragraphs, laid.inks, 0, 0, 11, 0.0, laid.lines[0].tabs, w)
     let centre = (middle + after) * 0.5
     assert centre > page.text_w * 0.5 - 1.0 && centre < page.text_w * 0.5 + 1.0
 }
@@ -158,4 +158,26 @@ test "headers, footers and page numbers come back with recovered work" {
         restore(mut last)
         assert last.heads.stories[FOOTER].text.paragraphs[0] == PAGE_FIELD
     }
+}
+
+test "a header added after a break was inserted is lent to the first section" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("one")
+    e.enter()
+    e.insert("two")
+    e.place(Pos { para: 1, off: 0 }, false)
+    assert e.insert_section("")
+    let plain = new_docx(e.rich())?
+    let heads = no_heads()
+    heads.stories[HEADER] = Story { used: true, text: header_line("Top", "Header") }
+    let headed = write_heads(plain.view_of(), heads)?
+    let data = write_sections(headed.view_of(), "")?
+    let document = xml_part(data.view_of(), "word/document.xml")
+    let parts = sections(document)
+    assert parts.len() == 2
+    assert parts[0].contains("<w:headerReference") && parts[1].contains("<w:headerReference")
+    // Nothing more to do the second time.
+    let again = write_sections(data.view_of(), "")?
+    assert std.bytes.eq(again.view_of(), data.view_of())
 }

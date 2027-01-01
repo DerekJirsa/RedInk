@@ -1,0 +1,93 @@
+namespace redink
+
+// Resizing and moving pictures.
+
+priv fn near_enough(a: f32, b: f32) -> bool { a - b < 0.6 && b - a < 0.6 }
+
+test "a corner keeps the proportions and a side changes one length" {
+    let area = Area { x: 10.0, y: 20.0, w: 200.0, h: 100.0 }
+    let corner = dragged(area, 5u8, 100.0, 10.0)
+    assert near_enough(corner.w, 300.0) && near_enough(corner.h, 150.0) && corner.x == 10.0 && corner.y == 20.0
+    // From the top left, the bottom right stays where it is.
+    let other = dragged(area, 1u8, 100.0, 0.0)
+    assert near_enough(other.w, 100.0) && near_enough(other.h, 50.0) && near_enough(other.x, 110.0) && near_enough(other.y, 70.0)
+    let side = dragged(area, 4u8, 40.0, 40.0)
+    assert near_enough(side.w, 240.0) && side.h == 100.0
+    let least = dragged(area, 6u8, 0.0, -500.0)
+    assert least.h == 8.0
+    let moved = dragged(area, GRAB_BODY, 5.0, -5.0)
+    assert moved.x == 15.0 && moved.y == 15.0
+    assert grab_at(area, 10.0, 20.0, 3.0) == 1u8 && grab_at(area, 110.0, 120.0, 3.0) == 6u8
+    assert grab_at(area, 100.0, 60.0, 3.0) == GRAB_BODY && grab_at(area, 300.0, 60.0, 3.0) == GRAB_NONE
+}
+
+test "the XML takes the new size and offsets" {
+    let xml_text = "<w:drawing><wp:anchor><wp:positionH relativeFrom=\"column\"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>5</wp:posOffset></wp:positionV><wp:extent cx=\"100\" cy=\"200\"/><a:ext uri=\"x\"/><a:ext cx=\"100\" cy=\"200\"/></wp:anchor></w:drawing>"
+    let sized = resized_xml(xml_text, 100.0, 50.0)
+    assert sized.contains("<wp:extent cx=\"952500\" cy=\"476250\"/>") && sized.contains("<a:ext cx=\"952500\" cy=\"476250\"/>")
+    assert sized.contains("<a:ext uri=\"x\"/>")
+    let placed = moved_xml(xml_text, 10.0, -1.0)
+    assert placed.contains("<wp:positionH relativeFrom=\"column\"><wp:posOffset>95250</wp:posOffset></wp:positionH>")
+    assert placed.contains("<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>-9525</wp:posOffset></wp:positionV>")
+}
+
+priv fn pictured() -> Editor fails { image.Error } {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("ab")
+    e.place(Pos { para: 0, off: 1 }, false)
+    assert e.insert_picture(png(40, 20)?, 601 * EMU_PER_PX, 864 * EMU_PER_PX)
+    e
+}
+
+priv fn size_at(e: Editor, p: u64, off: u64) -> (u64, u64) {
+    let n = e.formats[e.styles[p][off].to_u64()].pic
+    (e.sheet.pictures[n - 1].cx / EMU_PER_PX, e.sheet.pictures[n - 1].cy / EMU_PER_PX)
+}
+
+test "a picture is resized and moved, undone, and saved so" {
+    let e = pictured()?
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.place(Pos { para: 0, off: 4 }, true)
+    assert e.picked_picture() is .Some(_)
+    e.resize_picture(Pos { para: 0, off: 1 }, 80.0, 40.0)
+    let (w, h) = size_at(e, 0, 1)
+    assert w == 80 && h == 40
+    e.undo()
+    let (w0, _) = size_at(e, 0, 1)
+    assert w0 == 40
+    e.resize_picture(Pos { para: 0, off: 1 }, 80.0, 40.0)
+    e.move_picture(Pos { para: 0, off: 1 }, Pos { para: 0, off: 5 })
+    assert e.paragraphs[0] == "ab${PICTURE}" && e.picked_picture() is .Some(_)
+    let first = new_docx(e.rich())?
+    let back = Editor.open_rich(read_docx(first.view_of())?.rich())
+    let (bw, bh) = size_at(back, 0, 2)
+    assert bw == 80 && bh == 40
+    // A picture read from a file carries its XML, which takes the new size.
+    back.resize_picture(Pos { para: 0, off: 2 }, 20.0, 10.0)
+    back.move_picture(Pos { para: 0, off: 2 }, Pos { para: 0, off: 0 })
+    assert back.paragraphs[0] == "${PICTURE}ab"
+    let second = save_docx(first.view_of(), back.rich())?
+    let again = Editor.open_rich(read_docx(second.view_of())?.rich())
+    let (aw, ah) = size_at(again, 0, 0)
+    assert again.paragraphs[0] == "${PICTURE}ab" && aw == 20 && ah == 10
+}
+
+test "a floating picture is resized, moved to another paragraph and taken out" {
+    let run = "<w:r><w:drawing><wp:anchor xmlns:wp=\"x\" distL=\"0\"><wp:positionH relativeFrom=\"column\"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"952500\" cy=\"952500\"/><wp:wrapSquare/></wp:anchor></w:drawing></w:r>"
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("one")
+    e.enter()
+    e.insert("two")
+    e.set_anchors(0, run)
+    assert floats_of(e.rich()).len() == 1
+    let n = e.reshape_float(1, 50.0, 60.0, 30.0, 5.0, 1)
+    assert n == 1 && e.anchors_of(0).is_empty() && !e.anchors_of(1).is_empty()
+    let f = floats_of(e.rich())[0].clone()
+    assert f.para == 1 && near_enough(f.cx, 50.0) && near_enough(f.cy, 60.0) && near_enough(f.h_off, 30.0) && near_enough(f.v_off, 5.0)
+    e.undo()
+    assert !e.anchors_of(0).is_empty() && e.anchors_of(1).is_empty()
+    e.delete_float(1)
+    assert floats_of(e.rich()).is_empty()
+}

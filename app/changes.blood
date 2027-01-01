@@ -20,8 +20,9 @@ pub struct Change {
 /// does not keep either.
 pub fn untracked(mut formats: Vec<Format>, format: u32) -> u32 {
     let old = format.to_u64()
-    if formats[old].change == 0 && formats[old].math == 0 { return format }
-    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: if formats[old].math != 0 { "" } else { formats[old].rpr.clone() }, pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
+    let rpr = without_mark_change(formats[old].rpr)
+    if formats[old].change == 0 && formats[old].math == 0 && rpr == formats[old].rpr { return format }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: if formats[old].math != 0 { "" } else { move rpr }, pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
     intern(mut formats, move next)
 }
 
@@ -272,12 +273,17 @@ pub fn displayed_equation(text: Rich, p: u64) -> bool {
 /// A bar in the margin beside every line that has a tracked change.
 pub fn change_bars(text: Rich, lines: Vec<Line>) -> Vec<Drawn> {
     let out: Vec<Drawn> = []
-    if text.sheet.changes.is_empty() { return out }
     for i in 0..lines.len() {
         let line = lines[i]
         let changed = false
         for k in line.start..line.end {
             if text.formats[text.styles[line.para][k].to_u64()].change != 0 { changed = true }
+        }
+        // A paragraph end that was inserted or deleted counts for its last line.
+        let len = text.paragraphs[line.para].len()
+        if line.end >= len {
+            let rpr = text.formats[text.styles[line.para][len].to_u64()].rpr
+            if without_mark_change(rpr) != rpr { changed = true }
         }
         if changed { out.push(Drawn { look: DRAWN_BAR, page: line.page, x: 0.0 - BAR_OUT, y: line.y, cx: 1.5, cy: line.h }) }
     }

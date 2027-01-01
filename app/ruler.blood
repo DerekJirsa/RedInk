@@ -78,7 +78,8 @@ pub fn mark_from(s: State, mark: u8, x: f32) -> i64 {
     let (origin, span) = column_at_caret(s)
     let from = if mark == MARK_RIGHT { origin + span - x } else { x - origin }
     let low = 0.0 - (if mark == MARK_RIGHT { s.view.page.width - origin - span } else { origin }) * 15.0
-    let high = (span - INCH * 0.25) * 15.0
+    // A tab stop may stand at the margin itself.
+    let high = if mark == MARK_TAB { span * 15.0 } else { (span - INCH * 0.25) * 15.0 }
     let at = from * 15.0
     nearest(if at > high { high } else if at < low { low } else { at })
 }
@@ -151,16 +152,94 @@ pub fn draw_top_ruler(s: State, mut v: ui.View<Msg>, side: f32, width: f32, lead
         marker(mut v, 1001, edge + mark_x(s, MARK_HANGING, left_at) * zoom, 9.0, MARK_HANGING)
         marker(mut v, 1002, edge + mark_x(s, MARK_LEFT, left_at) * zoom, 15.0, MARK_LEFT)
         marker(mut v, 1003, edge + mark_x(s, MARK_RIGHT, right_at) * zoom, 9.0, MARK_HANGING)
+        // The tab stops of the paragraph, the one being dragged where it is.
+        let stops = s.ed.stops()
+        for k in 0..stops.count {
+            let stop = stops.stops[k]
+            let x = edge + (origin + stop.at) * zoom
+            if s.mark == MARK_TAB && near_stop(x, edge + mark_x(s, MARK_TAB, s.tab_from) * zoom) { x = if s.mark_at == TAB_OFF { -100.0 } else { edge + mark_x(s, MARK_TAB, s.mark_at) * zoom } }
+            stop_glyph(mut v, 1100 + k, x, 12.0, stop.kind)
+        }
+        // The kind the next stop gets.
+        if side > 0.0 {
+            spot(mut v, 1200, 3.0, 3.0, 16.0, 16.0, body)
+            stop_glyph(mut v, 1201, 11.0, 7.0, s.tab_kind)
+        }
     }
     let held = s.mark
     let first_x = edge + mark_x(s, MARK_FIRST, left + first) * zoom
     let left_x = edge + mark_x(s, MARK_LEFT, left) * zoom
     let right_x = edge + mark_x(s, MARK_RIGHT, right) * zoom
     let page_id = v.scope_id().child("mid").child("page")
-    v.on_input({ move e => on_ruler(s, held, edge, zoom, first_x, left_x, right_x, page_id, e) })
+    let stops = s.ed.stops()
+    let places: Vec<i64> = []
+    let at_x: Vec<f32> = []
+    for k in 0..stops.count {
+        places.push(nearest_twip(stops.stops[k].at))
+        at_x.push(edge + (origin + stops.stops[k].at) * zoom)
+    }
+    let text_from = edge + origin * zoom
+    let text_to = edge + (origin + span) * zoom
+    v.on_input({ move e => on_ruler_tabs(s, held, edge, zoom, side, places, at_x, text_from, text_to, page_id, e) ?? on_ruler(s, held, edge, zoom, first_x, left_x, right_x, page_id, e) })
 }
 
 priv fn beside(x: f32, to: f32) -> bool { x >= to - 6.0 && x <= to + 6.0 }
+
+priv fn near_stop(x: f32, to: f32) -> bool { x >= to - 0.6 && x <= to + 0.6 }
+
+priv fn nearest_twip(px: f32) -> i64 {
+    let t = px * 15.0
+    (if t < 0.0 { t - 0.5 } else { t + 0.5 }).to_f64().to_i64()
+}
+
+/// The little sign of a kind of tab stop, its foot at (`x`, `y` + 7).
+priv fn stop_glyph(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, kind: u8) {
+    if x < 5.0 { return }
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 9.0 } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x - 5.0 }, h: ui.Sizing.Fixed { pt: 9.0 } })
+            v.canvas("s", ui.Size { w: 10.0, h: 9.0 }) { mut c, _t =>
+                let ink = ui.canvas.StrokeStyle { width: 1.6, ink: ruled_grey(20u8) }
+                let from: f32 = if kind == STOP_LEFT { 5.0 } else if kind == STOP_RIGHT { 0.5 } else if kind == STOP_BAR { 5.0 } else { 1.0 }
+                let to: f32 = if kind == STOP_LEFT { 9.5 } else if kind == STOP_RIGHT { 5.0 } else if kind == STOP_BAR { 5.0 } else { 9.0 }
+                c.line(ui.canvas.Pt.new(5.0, 1.0), ui.canvas.Pt.new(5.0, 7.5), ink)
+                if to > from { c.line(ui.canvas.Pt.new(from, 7.5), ui.canvas.Pt.new(to, 7.5), ink) }
+                if kind == STOP_DECIMAL { c.line(ui.canvas.Pt.new(7.5, 3.5), ui.canvas.Pt.new(8.5, 3.5), ink) }
+            }
+        }
+    }
+}
+
+/// What the pointer does with tab stops: None leaves it to the markers.
+priv fn on_ruler_tabs(s: State, held: u8, edge: f32, zoom: f32, side: f32, places: Vec<i64>, at_x: Vec<f32>, text_from: f32, text_to: f32, page: ui.Id, e: ui.InputEvent) -> Option<ui.Reply<Msg>> {
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .None }
+            if side > 0.0 && e.x < side { return .Some(.Send(Msg.Ruler { mark: MARK_STOP_KIND, at: 0, page: page })) }
+            if e.y < 10.0 { return .None }
+            for k in 0..at_x.len() {
+                if beside(e.x, at_x[k]) { return .Some(.Send(Msg.Ruler { mark: MARK_TAB, at: places[k], page: page })) }
+            }
+            .None
+        }
+        .Move => {
+            if held != MARK_TAB { return .None }
+            // Dragged off the ruler, the stop goes.
+            let at = if e.y > RULER + 10.0 || e.y < -10.0 { TAB_OFF } else { mark_from(s, MARK_TAB, (e.x - edge) / zoom) }
+            if at == s.mark_at { return .Some(.Take) }
+            .Some(.Send(Msg.Ruler { mark: MARK_TAB, at: at, page: page }))
+        }
+        _ => .None,
+    }
+}
+
+/// A click on the ruler's text area away from the markers, which sets a stop.
+priv fn new_stop_at(s: State, edge: f32, zoom: f32, page: ui.Id, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let (origin, span) = column_at_caret(s)
+    if e.y < 10.0 || e.x < edge + origin * zoom + 3.0 || e.x > edge + (origin + span) * zoom + 1.0 { return .Pass }
+    .Send(Msg.Ruler { mark: MARK_NEW_TAB, at: mark_from(s, MARK_TAB, (e.x - edge) / zoom), page: page })
+}
 
 priv fn on_ruler(s: State, held: u8, edge: f32, zoom: f32, first_x: f32, left_x: f32, right_x: f32, page: ui.Id, e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
@@ -176,7 +255,7 @@ priv fn on_ruler(s: State, held: u8, edge: f32, zoom: f32, first_x: f32, left_x:
             } else {
                 0u8
             }
-            if mark == 0u8 { return .Pass }
+            if mark == 0u8 { return new_stop_at(s, edge, zoom, page, e) }
             .Send(Msg.Ruler { mark: mark, at: mark_value(s, mark), page: page })
         }
         .Move => {

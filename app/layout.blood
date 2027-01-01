@@ -18,6 +18,8 @@ pub struct Line {
     pub page: u64 = 0,
     pub y: f32 = 0.0,
     pub h: f32 = 16.866,
+    /// For a line of a table, where its row ends, if that is on the line's page.
+    pub foot: f32 = 0.0,
     /// Where the pen starts, from the left margin.
     pub indent: f32 = 0.0,
     /// How far alignment moves the whole line.
@@ -26,8 +28,8 @@ pub struct Line {
     pub gap: f32 = 0.0,
     pub gap_from: u64 = 0,
     pub gap_to: u64 = 0,
-    /// The extra tab stop of a hanging indent.
-    pub hang: f32 = -100000.0,
+    /// The tab stops, and the one a hanging indent adds.
+    pub tabs: Tabs = Tabs {},
     /// Height that a taller list marker adds, all of it above the baseline.
     pub raise: f32 = 0.0,
     /// The text area the line is in, from the left margin: a cell, or the page's. The
@@ -160,20 +162,14 @@ pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
     x + width_of(w, piece, ink) + spaced
 }
 
-/// `advance`, with a hanging indent: a tab before it goes there, past any other stop.
-pub fn pen_step(x: f32, piece: str, ink: Ink, hang: f32, w: Widths) -> f32 {
-    if piece == "\t" && x < hang - 0.01 { return hang }
-    advance(x, piece, ink, w)
-}
-
 /// Where the pen is after bytes `lo..hi` of paragraph `p`, having started at `x`.
-pub fn pen_at(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, lo: u64, hi: u64, x: f32, hang: f32, w: Widths) -> f32 {
+pub fn pen_at(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, lo: u64, hi: u64, x: f32, tabs: Tabs, w: Widths) -> f32 {
     let text = paragraphs[p]
     let at = x
     let off = lo
     while off < hi {
         let end = next_off(text, off)
-        at = pen_step(at, text[off..end], ink_at(inks, p, off), hang, w)
+        at = step_at(at, text, inks, p, off, end, tabs, w)
         off = end
     }
     at
@@ -199,7 +195,7 @@ priv fn aligned(mut line: Line, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look:
     // Spaces at the end take no part: they hang past the margin.
     let end = line.end
     while end > line.start && text.byte(end - 1) == ' ' { end -= 1 }
-    let room = limit - pen_at(paragraphs, inks, line.para, line.start, end, line.indent, line.hang, w)
+    let room = limit - pen_at(paragraphs, inks, line.para, line.start, end, line.indent, line.tabs, w)
     if room < 0.0 { return }
     if look.align == 1u8 { line.shift = room / 2.0 }
     if look.align == 2u8 { line.shift = room }
@@ -226,6 +222,14 @@ priv fn aligned(mut line: Line, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look:
 priv fn indent_of(look: ParaLook, start: u64) -> f32 { if start == 0 { look.left + look.first } else { look.left } }
 
 priv fn hang_of(look: ParaLook, start: u64) -> f32 { if start == 0 && look.first < 0.0 { look.left } else { -100000.0 } }
+
+/// The stops of the paragraph's line that begins at byte `start`.
+priv fn line_tabs(look: ParaLook, start: u64, margin: f32) -> Tabs {
+    let tabs = look.tabs
+    tabs.hang = hang_of(look, start)
+    tabs.margin = margin
+    tabs
+}
 
 /// A line, as tall as its largest text. The end mark counts on the last line.
 priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u64, end: u64, breaks: bool) -> Line {
@@ -269,19 +273,45 @@ priv fn line_size(ink: Ink) -> u16 { if ink.full != 0u16 { ink.full } else { ink
 
 /// Where the line that starts at `start` ends, where the next one starts, and whether the
 /// paragraph makes it end there: 1 at a line break, 2 at a page break, 0 where it is full.
-priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, limit: f32, w: Widths) -> (u64, u64, u8) {
+priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, limit: f32, margin: f32, w: Widths) -> (u64, u64, u8) {
     let text = paragraphs[p]
     let space: u64 = 0 // the last place this line may break
     let x = indent_of(look, start)
     let off = start
+    let tabs = line_tabs(look, start, margin)
+    let room = limit
+    // After a right, centre or decimal tab, what follows moves back as it grows.
+    let held = false
+    let from: f32 = 0.0
+    let stop = Stop {}
+    let width: f32 = 0.0
+    let lead: f32 = 0.0
+    let point = Point {}
     while off < text.len() {
         let end = next_off(text, off)
         let piece = text[off..end]
         if piece == "\n" { return (off, end, 1u8) }
         if piece == PAGE_BREAK { return (off, end, 2u8) }
-        let next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
+        let next = x
+        let ink = ink_at(inks, p, off)
+        if piece == "\t" && ink.fixed <= 0.0 {
+            stop = next_stop(tabs, x)
+            held = stop.kind != STOP_LEFT
+            from = x
+            width = 0.0
+            point = Point {}
+            next = if held { after_tab_at(from, stop, 0.0, 0.0) } else { stop.at }
+            // A right stop may stand past the right indent.
+            if held && stop.at > room { room = stop.at }
+        } else if held {
+            if point_before(mut point, piece) { lead = width }
+            width = advance(width, piece, ink, w)
+            next = after_tab_at(from, stop, width, if point.found { lead } else { width }) + width
+        } else {
+            next = advance(x, piece, ink, w)
+        }
         // Spaces may hang past the margin, as in Word.
-        if next > limit + 0.01 && off > start && piece != " " {
+        if next > room + 0.01 && off > start && piece != " " {
             // A picture that does not fit goes down alone, not with the word before it.
             let cut = if space > start && piece != PICTURE { space } else { off }
             return (cut, cut, 0u8)
@@ -304,8 +334,8 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
         let limit = (if look.cell_w > 0.0 { look.cell_w } else { max }) - look.right
         let start: u64 = 0
         loop {
-            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, w)
-            lines.push(finished(paragraphs, inks, look, limit, w, p, start, end, hard == 2u8))
+            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, if look.cell_w > 0.0 { look.cell_w } else { max }, w)
+            lines.push(finished(paragraphs, inks, look, limit, if look.cell_w > 0.0 { look.cell_w } else { max }, w, p, start, end, hard == 2u8))
             // A page break at the very end of a paragraph leaves nothing for another line.
             if hard == 0u8 && next >= length { break }
             start = next
@@ -315,10 +345,11 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
     lines
 }
 
-priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limit: f32, w: Widths, p: u64, start: u64, end: u64, breaks: bool) -> Line {
+priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limit: f32, margin: f32, w: Widths, p: u64, start: u64, end: u64, breaks: bool) -> Line {
     let line = line_of_text(paragraphs, inks, p, start, end, breaks)
     line.indent = indent_of(look, start)
-    line.hang = hang_of(look, start)
+    line.tabs = line_tabs(look, start, margin)
+    line.tabs.end = end
     aligned(mut line, paragraphs, inks, look, limit, w)
     line.cell_x = look.cell_x
     line.cell_w = look.cell_w
@@ -408,6 +439,14 @@ priv fn paragraph_end(lines: Vec<Line>, i: u64, to: u64) -> u64 {
     j
 }
 
+/// Where the text of a vertically merged cell ends, until its last row is placed.
+@derive(Copy)
+priv struct Owed {
+    x: f32,
+    page: u64,
+    y: f32,
+}
+
 /// Places the lines `from..to`, which make one table row: each cell's text goes down
 /// from the row's top, over the page's end if need be. Leaves `page` and `y` under the
 /// tallest cell.
@@ -421,7 +460,7 @@ pub fn row_rule(lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, unde
     out
 }
 
-priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut y: f32, text_h: f32) {
+priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut y: f32, text_h: f32, mut owed: Vec<Owed>) {
     // A row that cannot start here starts on the next page.
     let tallest: f32 = 0.0
     for k in from..to {
@@ -436,6 +475,10 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         }
     }
     let rule = row_rule(lines, looks, from, to, false)
+    let set = look_at(looks, lines[from].para)
+    // Word adds the border to a height that is a least one; an exact one holds it.
+    let high: f32 = if set.row_min <= 0.0 { 0.0 } else if set.row_exact { set.row_min - rule } else { set.row_min }
+    tallest = if set.row_exact && high > 0.0 { high } else { larger(tallest, high) }
     if y > 0.0 && y + rule + tallest > text_h + 0.05 {
         page += 1
         y = 0.0
@@ -476,7 +519,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
                 lines[k].h = height_of(lines[k], look)
                 down += lines[k].h
             }
-            if take > 0 && (on > end_page || (on == end_page && down > end_y)) {
+            if take > 0 && look.merged != 1u8 && (on > end_page || (on == end_page && down > end_y)) {
                 end_page = on
                 end_y = down
             }
@@ -489,10 +532,36 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         after = look.after
         let under = room_under(looks, p)
         down += under
-        if under > 0.0 && on == end_page && down > end_y { end_y = down }
-        // The space after a cell's last paragraph is part of the row.
-        if (j == to || look_at(looks, lines[j].para).cell_x != look.cell_x) && on == end_page && down + after > end_y { end_y = down + after }
+        let last = j == to || look_at(looks, lines[j].para).cell_x != look.cell_x
+        // The text of a cell merged downwards makes its last row higher, not this one.
+        if look.merged == 1u8 {
+            if last { owed.push(Owed { x: look.cell_x, page: on, y: down + after }) }
+        } else {
+            if under > 0.0 && on == end_page && down > end_y { end_y = down }
+            // The space after a cell's last paragraph is part of the row.
+            if last && on == end_page && down + after > end_y { end_y = down + after }
+        }
+        if look.merged == 2u8 {
+            let keep: Vec<Owed> = []
+            for k in 0..owed.len() {
+                if owed[k].x != look.cell_x {
+                    keep.push(owed[k])
+                    continue
+                }
+                if owed[k].page > end_page || (owed[k].page == end_page && owed[k].y > end_y) {
+                    end_page = owed[k].page
+                    end_y = owed[k].y
+                }
+            }
+            owed = move keep
+        }
         i = j
+    }
+    if high > 0.0 && end_page == page && (set.row_exact || top + high > end_y) { end_y = top + high }
+    for k in from..to {
+        // A cell that only goes on from above takes no room of its own.
+        if look_at(looks, lines[k].para).merged >= 2u8 { lines[k].h = 0.0 }
+        lines[k].foot = if lines[k].page == end_page { end_y } else { 0.0 }
     }
     page = end_page
     y = end_y
@@ -541,6 +610,7 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
     let after: f32 = 0.0
     // Set at the top of a new section: the space that was left behind on the page before.
     let left_behind: Option<f32> = .None
+    let owed: Vec<Owed> = []
     let i: u64 = 0
     while i < lines.len() {
         let p = lines[i].para
@@ -550,7 +620,7 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             let end = i + 1
             while end < lines.len() && look_at(looks, lines[end].para).row == look.row { end += 1 }
             if i > 0 && look_at(looks, lines[i - 1].para).row == 0 { y += after }
-            place_row(mut lines, looks, i, end, mut page, mut y, text_h)
+            place_row(mut lines, looks, i, end, mut page, mut y, text_h, mut owed)
             for k in i..end { hold(around, lines[k], mut held, mut held_page) }
             // In a table the text does not move out of an object's way.
             for k in i..end {
@@ -725,13 +795,13 @@ priv fn flow(around: Around, look: ParaLook, p: u64, first: Line, end: u64, zone
                 narrowed.cell_w = b - a
             }
             let limit = if a <= lo + 0.01 { b } else { b - a }
-            let (to, next, hard) = line_break(around.paragraphs, around.inks, narrowed, p, start, limit, around.widths)
+            let (to, next, hard) = line_break(around.paragraphs, around.inks, narrowed, p, start, limit, limit, around.widths)
             // A word that does not fit beside an object goes further down.
             if hard == 0u8 && next < length && to > start && b - a < hi - lo - 0.5 {
                 let last = around.paragraphs[p].byte(to - 1)
                 if last != ' ' && last != '\t' { continue }
             }
-            let line = finished(around.paragraphs, around.inks, narrowed, limit, around.widths, p, start, to, hard == 2u8)
+            let line = finished(around.paragraphs, around.inks, narrowed, limit, limit, around.widths, p, start, to, hard == 2u8)
             line.page = page
             line.y = y
             line.h = height_of(line, look)
@@ -943,6 +1013,7 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
     }
 
     let cells = cell_styles(text)
+    let merges = merge_marks(text)
     let looks: Vec<ParaLook> = []
     let inks: Vec<Vec<Ink>> = []
     let feet: u64 = 0
@@ -960,6 +1031,10 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             look.cell_x += cells[cell - 1].shift
             look.rule_over = line_room(cells[cell - 1].top)
             look.rule_under = line_room(cells[cell - 1].bottom)
+            let (height, exact) = row_height(text.sheet.tables.rows[text.sheet.tables.cells[cell - 1].row])
+            look.row_min = height.to_f64().to_f32() / 15.0
+            look.row_exact = exact
+            look.merged = merges[cell - 1]
         }
         looks.push(look)
         let row: Vec<Ink> = []
@@ -1089,7 +1164,7 @@ pub fn pos_at(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, lines: Vec<Line>, i: u6
     let left = drawn_x(line, text, line.indent, off)
     while off < last {
         let end = next_off(text, off)
-        pen = pen_step(pen, text[off..end], ink_at(inks, line.para, off), line.hang, w)
+        pen = step_at(pen, text, inks, line.para, off, end, line.tabs, w)
         // `pen` is in table units; `scale` turns its distance into what is drawn.
         let right = drawn_x(line, text, line.indent + (pen - line.indent) * scale, end)
         if x < (left + right) / 2.0 { break }

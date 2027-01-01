@@ -252,6 +252,17 @@ pub fn replacement(with: str, found: str, match_case: bool) -> str {
 /// Puts `text` over the hit, in the formatting of its first character, as Word does.
 /// A paragraph mark that ends the hit goes, and what follows it keeps its own settings.
 priv fn Editor.put_over(mut e: Editor, hit: Hit, text: str) {
+    if e.sheet.tracking {
+        // The match stays as deleted text, and the new text goes after it.
+        e.anchor = hit.from
+        e.caret = hit.to
+        e.drop_selection()
+        let start = e.caret
+        let format = e.typing_format()
+        e.splice(text.replace("\r", " "), format)
+        e.track_new(start, e.caret)
+        return
+    }
     let from = hit.from
     let to = hit.to
     let head = e.paragraphs[from.para][0..from.off].clone()

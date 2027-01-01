@@ -58,9 +58,9 @@ test "a hanging indent is a tab stop on the first line, others count from the ma
     let hanging = ParaLook { left: 72.0, first: -48.0 }
     let lines = wrap(one("a\tb"), [], looking(hanging), 400.0, even())
     assert lines[0].indent == 24.0
-    assert pen_at(one("a\tb"), [], 0, 0, 2, lines[0].indent, lines[0].hang, even()) == 72.0
+    assert pen_at(one("a\tb"), [], 0, 0, 2, lines[0].indent, lines[0].tabs, even()) == 72.0
     let plain = wrap(one("\tb"), [], looking(ParaLook { left: 24.0 }), 400.0, even())
-    assert pen_at(one("\tb"), [], 0, 0, 1, plain[0].indent, plain[0].hang, even()) == 48.0
+    assert pen_at(one("\tb"), [], 0, 0, 1, plain[0].indent, plain[0].tabs, even()) == 48.0
 }
 
 test "a click lands on the character under it when the line is aligned" {

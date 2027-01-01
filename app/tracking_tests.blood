@@ -1,0 +1,196 @@
+namespace redink
+
+// Track Changes: what is recorded, and what accepting and rejecting leave. The cases are
+// the ones measured in Word (docs/evidence/experiment_tracking.ps1).
+
+/// "one two three", with recording then switched on.
+priv fn recording(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e.sheet.tracking = true
+    e.sheet.reviser = "Tester"
+    e
+}
+
+priv fn pick(mut e: Editor, p: u64, from: u64, to_p: u64, to: u64) {
+    e.place(Pos { para: p, off: from }, false)
+    e.place(Pos { para: to_p, off: to }, true)
+}
+
+/// The paragraphs with [+inserted] and [-deleted], ¶ standing for a changed paragraph end.
+priv fn shown(e: Editor) -> str {
+    let out = ""
+    for p in 0..e.paragraphs.len() {
+        let open: u8 = 0
+        let len = e.paragraphs[p].len()
+        let k: u64 = 0
+        while k <= len {
+            let kind = e.kind_at(p, k)
+            if kind != open {
+                if open != 0u8 { out.push("]") }
+                if kind == INSERTED { out.push("[+") }
+                if kind == DELETED { out.push("[-") }
+                open = kind
+            }
+            if k == len {
+                if kind != 0u8 { out.push("¶") }
+                k += 1
+            } else {
+                let next = next_off(e.paragraphs[p], k)
+                out.push(e.paragraphs[p][k..next])
+                k = next
+            }
+        }
+        if open != 0u8 { out.push("]") }
+        out.push("|")
+    }
+    out
+}
+
+test "typing and deleting are recorded" {
+    let e = recording("one two three")
+    e.place(Pos { para: 0, off: 4 }, false)
+    e.insert("new ")
+    e.insert("er ")
+    assert shown(e) == "one [+new er ]two three|"
+    // Own insertion leaves nothing behind.
+    e.erase(false, false)
+    assert shown(e) == "one [+new er]two three|"
+    e.place(Pos { para: 0, off: e.paragraphs[0].len() }, false)
+    e.erase(false, false)
+    assert shown(e) == "one [+new er]two thre[-e]|"
+    assert e.caret.off == e.paragraphs[0].len() - 1
+    // Again, over what is already deleted.
+    e.erase(false, false)
+    assert shown(e) == "one [+new er]two thr[-ee]|"
+    assert e.sheet.changes.len() >= 2
+}
+
+test "typing over a selection, and Enter, are recorded" {
+    let e = recording("one two three")
+    pick(mut e, 0, 4, 0, 7)
+    e.insert("2")
+    assert shown(e) == "one [-two][+2] three|"
+    let n = recording("ab")
+    n.place(Pos { para: 0, off: 1 }, false)
+    n.enter()
+    assert shown(n) == "a[+¶]|b|"
+    n.erase(false, false)
+    assert shown(n) == "ab|"
+    // A paragraph end that was there already.
+    let m = recording("ab")
+    m.sheet.tracking = false
+    m.place(Pos { para: 0, off: 1 }, false)
+    m.enter()
+    m.sheet.tracking = true
+    m.erase(false, false)
+    assert shown(m) == "a[-¶]|b|"
+    assert m.resolve_changes(true, true)
+    assert shown(m) == "ab|"
+}
+
+test "accepting and rejecting, all and one" {
+    let e = recording("one two three")
+    pick(mut e, 0, 0, 0, 4)
+    e.erase(false, false)
+    e.place(Pos { para: 0, off: e.paragraphs[0].len() }, false)
+    e.insert(" four")
+    e.enter()
+    e.insert("five")
+    assert shown(e) == "[-one ]two three[+ four¶]|[+five]|"
+    assert e.resolve_changes(true, true)
+    assert shown(e) == "two three four|five|"
+    assert e.change_spans().is_empty() && !e.resolve_changes(true, true)
+    e.undo()
+    assert e.resolve_changes(false, true)
+    assert shown(e) == "one two three|"
+    e.undo()
+    // The one at the caret.
+    e.place(Pos { para: 0, off: 1 }, false)
+    assert e.resolve_changes(false, false)
+    assert shown(e) == "one two three[+ four¶]|[+five]|"
+    assert e.go_change(true)
+    let (from, _) = e.ordered()
+    assert from.para == 0 && from.off == 13
+    assert e.resolve_changes(true, false)
+    assert shown(e) == "one two three four|five|"
+    assert !e.go_change(true)
+}
+
+test "the end of the last paragraph loses its mark" {
+    let e = recording("ab")
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.enter()
+    e.erase(false, false)
+    assert shown(e) == "ab|"
+}
+
+test "recorded changes are saved, in a new file and over an opened one" {
+    let e = recording("one two three")
+    pick(mut e, 0, 0, 0, 4)
+    e.erase(false, false)
+    e.place(Pos { para: 0, off: e.paragraphs[0].len() }, false)
+    e.enter()
+    e.insert("four")
+    let first = new_docx(e.rich())?
+    let doc = read_docx(first.view_of())?
+    assert doc.sheet.tracking
+    let back = Editor.open_rich(doc.rich())
+    assert shown(back) == "[-one ]two three[+¶]|[+four]|"
+    // Recording goes on in the opened file, and is switched off again.
+    back.sheet.reviser = "Other"
+    back.place(Pos { para: 1, off: 0 }, false)
+    back.insert("and ")
+    let second = save_docx(first.view_of(), back.rich())?
+    let again = read_docx(second.view_of())?
+    assert shown(Editor.open_rich(again.rich())) == "[-one ]two three[+¶]|[+and four]|"
+    back.sheet.tracking = false
+    let third = save_docx(second.view_of(), back.rich())?
+    assert !read_docx(third.view_of())?.sheet.tracking
+    // Accepted and saved, nothing of the changes is left.
+    assert back.resolve_changes(true, true)
+    let fourth = save_docx(second.view_of(), back.rich())?
+    assert shown(Editor.open_rich(read_docx(fourth.view_of())?.rich())) == "two three|and four|"
+}
+
+test "the Review tab's commands" {
+    let s = blank()
+    s.ed.insert("one two")
+    review_command(mut s, REVIEW_TRACK)
+    assert s.ed.sheet.tracking && s.ed.sheet.reviser == s.author && s.modified()
+    review_command(mut s, REVIEW_NEXT_CHANGE)
+    assert s.status == "The document has no changes"
+    s.ed.insert(" three")
+    review_command(mut s, REVIEW_PREVIOUS_CHANGE)
+    assert s.ed.has_selection()
+    review_command(mut s, REVIEW_REJECT)
+    assert s.ed.paragraphs[0] == "one two"
+    review_command(mut s, REVIEW_NEXT_COMMENT)
+    assert s.status == "The document has no comments"
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    s.ed.place(Pos { para: 0, off: 3 }, true)
+    assert s.ed.add_comment("First.", "Tester")
+    s.ed.place(Pos { para: 0, off: 4 }, false)
+    s.ed.place(Pos { para: 0, off: 7 }, true)
+    assert s.ed.add_comment("Second.", "Tester")
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    review_command(mut s, REVIEW_NEXT_COMMENT)
+    let first = s.chosen.clone()
+    review_command(mut s, REVIEW_NEXT_COMMENT)
+    assert !first.is_empty() && s.chosen != first
+    review_command(mut s, REVIEW_PREVIOUS_COMMENT)
+    assert s.chosen == first
+    review_command(mut s, REVIEW_SHOW_COMMENTS)
+    assert s.hide_comments
+    s.spelled = [Checked { text: "one two", misses: [Miss { start: 4, end: 7 }] }]
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    review_command(mut s, REVIEW_SPELLING)
+    assert s.ed.selected_text() == "two"
+    review_command(mut s, REVIEW_SPELLING)
+    assert s.ed.selected_text() == "two"
+    let (units, _) = wide_text("a${NOTE_MARK}b")
+    assert units[1] == 32u16
+    review_command(mut s, REVIEW_WORD_COUNT)
+    assert s.status.contains("words 2, characters 6 (7 with spaces), paragraphs 1")
+}

@@ -111,6 +111,10 @@ pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.s
 
 priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom } {
     let s = blank()
+    // As Word does, new comments carry the Windows user's name.
+    if std.sys.Env.var("USERNAME") is .Some(name) {
+        if !name.is_empty() { s.author = name.clone() }
+    }
     if recovery.is_empty() {
         s.status = "No recovery copies this time: save often"
     } else {

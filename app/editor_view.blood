@@ -10,6 +10,10 @@ pub enum TableAct {
     AddColumn,
     RemoveRow,
     RemoveColumn,
+    RowAbove,
+    ColumnLeft,
+    Merge,
+    Split,
 }
 
 /// The dark space above each page.
@@ -26,6 +30,8 @@ pub enum Act {
     Enter,
     LineBreak,
     PageBreak,
+    /// End a section here; what follows starts as `kind` says (`w:type`).
+    SectionBreak { kind: str },
     Erase { forward: bool, word: bool },
     Arrow { forward: bool, word: bool, extend: bool },
     /// Up, Down, Page Up, Page Down: `goal` is the x the caret tries to keep.
@@ -167,6 +173,22 @@ pub enum Msg {
     LinkOk { page: ui.Id },
     LinkRemove { page: ui.Id },
     LinkCancel { page: ui.Id },
+    /// Open the comment bar and put the keyboard in its box; see `COMMENT_NEW`.
+    CommentOpen { mode: u8, field: ui.Id },
+    CommentTyped { text: str },
+    CommentOk { page: ui.Id },
+    CommentCancel { page: ui.Id },
+    CommentResolve { page: ui.Id },
+    CommentDelete { page: ui.Id },
+    /// A click on a comment's card.
+    PickComment { id: str },
+    /// Open the bar for a footnote or endnote; see `FOOTNOTE_NEW`.
+    NoteOpen { mode: u8, field: ui.Id },
+    /// A click on a note at the foot of a page or after the text.
+    PickNote { key: str, field: ui.Id },
+    NextFootnote { page: ui.Id },
+    /// A button of the Review tab; see `REVIEW_TRACK`.
+    Review { what: u8, page: ui.Id },
     /// Ctrl+click on a link.
     Follow { url: str },
     /// Open the Custom Margins bar and put the keyboard in its first box.
@@ -174,6 +196,11 @@ pub enum Msg {
     MarginText { which: u64, text: str },
     MarginsOk { page: ui.Id },
     MarginsCancel { page: ui.Id },
+    /// The pointer on a picture; see `shape_pointer`.
+    Shape { grab: u8, stage: u8, x: f32, y: f32, float: u64, at: Pos },
+    /// The Tabs bar: what is typed into it, and its buttons; see `TABS_OPEN`.
+    TabText { text: str },
+    Tabs { what: u8, page: ui.Id },
     /// Right-click on a misspelled word: where on the window, and the word's bytes.
     SpellMenu { x: f32, y: f32, from: Pos, to: Pos, doubled: bool },
     /// Put a suggestion in place of the word.
@@ -267,6 +294,8 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let fills = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { fills.push(shaded[i]) }
+    let tabbed = tab_marks(looks, text.paragraphs, inks, lines, widths)
+    for i in 0..tabbed.len() { fills.push(tabbed[i]) }
     PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(without_deletions(text)), modified: false, stories: move stories }
 }
 
@@ -281,6 +310,13 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
     let page = geometry(body_setup(s.page(), heads, s.fonts))
     let text = s.body_rich()
     let body = page_view(mut v, text, s.fonts, page)
+    if s.hide_comments {
+        let shown: Vec<Drawn> = []
+        for i in 0..body.floats.len() {
+            if body.floats[i].look != DRAWN_CARD { shown.push(copy_drawn(body.floats[i])) }
+        }
+        body.floats = move shown
+    }
     let pages = pages_used(body.lines, body.floats)
     let digits = "${heads.start + pages}".len()
     let stories: Vec<Laid> = []
@@ -344,6 +380,8 @@ struct Frame {
     visible: u64,
     caret_line: u64,
     caret_x: f32,
+    /// The box that notes are typed into.
+    bar: ui.Id,
 }
 
 /// The window's number for a face: Arial's four, then the library's from `LIBRARY_FACE`.
@@ -418,7 +456,7 @@ priv fn exact_pen(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>
     while from < hi {
         let to = stretch_end(paragraphs, inks, line.para, from, hi, line.gap > 0.0)
         let piece = paragraphs[line.para][from..to].clone()
-        let after_tab = if piece == "\t" { pen_at(paragraphs, inks, line.para, line.start, to, line.indent, line.hang, w) } else { 0.0 }
+        let after_tab = if piece == "\t" { pen_at(paragraphs, inks, line.para, line.start, to, line.indent, line.tabs, w) } else { 0.0 }
         x = stretch_right(mut v, x, after_tab, piece, ink_at(inks, line.para, from))
         from = to
     }
@@ -444,7 +482,7 @@ priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<
 priv fn copy_drawn(d: Drawn) -> Drawn {
     let marks: Vec<Mark> = []
     for m in 0..d.marks.len() { marks.push(d.marks[m].clone()) }
-    Drawn { look: d.look, page: d.page, x: d.x, y: d.y, cx: d.cx, cy: d.cy, behind: d.behind, pic: d.pic, paragraphs: d.paragraphs.clone(), lines: d.lines.clone(), inks: d.inks.clone(), marks: move marks }
+    Drawn { look: d.look, page: d.page, x: d.x, y: d.y, cx: d.cx, cy: d.cy, behind: d.behind, pic: d.pic, paragraphs: d.paragraphs.clone(), lines: d.lines.clone(), inks: d.inks.clone(), marks: move marks, comment: d.comment.clone(), shape: d.shape }
 }
 
 priv fn same_widths(w: Widths) -> Widths { Widths { advance: w.advance.clone(), other: w.other } }
@@ -554,10 +592,26 @@ priv fn link_under(s: State, f: Frame, x: f32, y: f32) -> str {
         let top = line_y(line, s.view.page)
         if line.para != at.para || down < top || down >= top + line.h || at.off < line.start || at.off > line.end { continue }
         // The character the pointer is on is after the nearest boundary, or before it.
-        let edge = drawn_x(line, s.ed.paragraphs[line.para], pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, at.off, line.indent, line.hang, s.view.widths), at.off)
+        let edge = drawn_x(line, s.ed.paragraphs[line.para], pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, at.off, line.indent, line.tabs, s.view.widths), at.off)
         let off = if across >= edge || at.off <= line.start { at.off } else { prev_off(s.ed.paragraphs[line.para], at.off) }
         if off >= line.end { return "" }
         return s.ed.address(s.ed.link_at(line.para, off))
+    }
+    ""
+}
+
+/// What is drawn under the point of one kind, a comment's card or a note, as its `comment`;
+/// empty for none.
+fn drawn_under(s: State, f: Frame, x: f32, y: f32, kind: u8) -> str {
+    if s.part != 0 { return "" }
+    let page = s.view.page
+    let down = (y + f.scroll) / f.zoom
+    let across = (x - f.lead) / f.zoom
+    for i in 0..s.view.floats.len() {
+        if s.view.floats[i].look != kind { continue }
+        let left = page.left + s.view.floats[i].x
+        let top = VIEW_GAP + s.view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.view.floats[i].y
+        if across >= left && across < left + s.view.floats[i].cx && down >= top && down < top + s.view.floats[i].cy { return s.view.floats[i].comment.clone() }
     }
     ""
 }
@@ -640,7 +694,7 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
             // Word's shortcut for bullets.
             if shift && (ch == 'l' || ch == 'L') { return .Some(Act.List { kind: BULLETS }) }
             if ch == 'l' || ch == 'L' { return .Some(Act.Align { to: LEFT }) }
-            if ch == 'e' || ch == 'E' { return .Some(Act.Align { to: CENTER }) }
+            if !shift && (ch == 'e' || ch == 'E') { return .Some(Act.Align { to: CENTER }) }
             if ch == 'r' || ch == 'R' { return .Some(Act.Align { to: RIGHT }) }
             if ch == 'j' || ch == 'J' { return .Some(Act.Align { to: JUSTIFY }) }
             if ch == 'm' || ch == 'M' { return .Some(Act.Indent { more: !shift }) }
@@ -686,6 +740,118 @@ fn clip_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ClipKind> {
 
 priv fn whole(x: f32) -> u64 { if x > 0.0 { (x + 0.5).to_f64().to_u64() } else { 0 } }
 
+/// The pointer on the pages, from the left margin and from the top of the view's contents.
+priv fn on_sheet(s: State, f: Frame, x: f32, y: f32) -> (f32, f32) {
+    ((x - f.lead) / f.zoom - s.view.page.left, (y + f.scroll) / f.zoom)
+}
+
+priv fn shape_message(s: State, f: Frame, stage: u8, x: f32, y: f32) -> Msg {
+    let (across, down) = on_sheet(s, f, x, y)
+    let at = if stage == 3u8 { hit(s, f, x, y) } else { Pos { para: 0, off: 0 } }
+    Msg.Shape { grab: s.shaping, stage: stage, x: across, y: down, float: s.picked, at: at }
+}
+
+/// Taking hold of a picture: a square of the picked one, or any picture under the point.
+priv fn picture_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
+    let (across, down) = on_sheet(s, f, x, y)
+    let near = 5.0 / f.zoom
+    if shape_area(s) is .Some(area) {
+        let grab = grab_at(area, across, down, near)
+        if grab != GRAB_NONE && grab != GRAB_BODY {
+            let at = s.ed.picked_picture() ?? Pos { para: 0, off: 0 }
+            return .Some(Msg.Shape { grab: grab, stage: 1u8, x: across, y: down, float: s.picked, at: at })
+        }
+    }
+    let page = s.view.page
+    for k in 0..s.view.floats.len() {
+        let i = s.view.floats.len() - 1 - k
+        if s.view.floats[i].look != DRAWN_FLOAT || s.view.floats[i].shape == 0 { continue }
+        let top = VIEW_GAP + s.view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.view.floats[i].y
+        if across >= s.view.floats[i].x && across < s.view.floats[i].x + s.view.floats[i].cx && down >= top && down < top + s.view.floats[i].cy {
+            return .Some(Msg.Shape { grab: GRAB_BODY, stage: 1u8, x: across, y: down, float: s.view.floats[i].shape, at: Pos { para: 0, off: 0 } })
+        }
+    }
+    // The picture may start at the position under the point or just before it.
+    let near_at = hit(s, f, x, y)
+    let text = s.ed.paragraphs[near_at.para]
+    let tried: Vec<Pos> = [near_at]
+    if near_at.off >= PICTURE.len() { tried.push(Pos { para: near_at.para, off: near_at.off - PICTURE.len() }) }
+    for i in 0..tried.len() {
+        if !is_picture_at(text, tried[i].off) { continue }
+        let .Some(area) = inline_area(s, tried[i]) else { continue }
+        if grab_at(area, across, down, 0.0) == GRAB_BODY {
+            return .Some(Msg.Shape { grab: GRAB_BODY, stage: 1u8, x: across, y: down, float: 0, at: tried[i] })
+        }
+    }
+    .None
+}
+
+/// Taking hold of a table's border: a cell's right one to size columns, its bottom one to
+/// size the row.
+priv fn border_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
+    let (across, down) = on_sheet(s, f, x, y)
+    let near = 4.0 / f.zoom
+    let page = s.view.page
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = VIEW_GAP + cell.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + cell.y
+        let right = cell.x + cell.w
+        let bottom = top + cell.h
+        let at = Pos { para: cell.para, off: 0 }
+        if across >= right - near && across <= right + near && down >= top && down < bottom {
+            return .Some(Msg.Shape { grab: GRAB_COLUMN, stage: 1u8, x: across, y: down, float: cell.col_end, at: at })
+        }
+        if down >= bottom - near && down <= bottom + near && across >= cell.x && across < right {
+            return .Some(Msg.Shape { grab: GRAB_ROW, stage: 1u8, x: across, y: down, float: i, at: at })
+        }
+    }
+    .None
+}
+
+/// A filled rectangle over the pages.
+priv fn overlay_box(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: onto(y) } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(x) }, h: ui.Sizing.Fixed { pt: h } })
+            v.rect("it", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: h }, style: style })
+        }
+    }
+}
+
+/// The frame and the eight squares of the picked picture, and where a drag would put it.
+priv fn draw_handles(s: State, mut v: ui.View<Msg>, f: Frame) {
+    // The line a dragged table border would move to.
+    if s.shaping == GRAB_COLUMN || s.shaping == GRAB_ROW {
+        let dash = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 90u8, 1.0)) })
+        if s.shaping == GRAB_COLUMN {
+            overlay_box(mut v, 0, (s.view.page.left + s.shape_to.x) * f.zoom, f.scroll, 1.0, f.room, dash)
+        } else {
+            overlay_box(mut v, 0, 0.0, s.shape_to.y * f.zoom, (s.view.page.left * 2.0 + s.view.page.text_w) * f.zoom, 1.0, dash)
+        }
+        return
+    }
+    let .Some(area) = shape_area(s) else { return }
+    let z = f.zoom
+    let dragging = s.shaping != GRAB_NONE
+    let shown = if dragging { dragged(area, s.shaping, s.shape_to.x - s.shape_from.x, s.shape_to.y - s.shape_from.y) } else { area }
+    let left = (s.view.page.left + shown.x) * z
+    let top = shown.y * z
+    let w = shown.w * z
+    let h = shown.h * z
+    let line = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 90u8, 1.0)) })
+    overlay_box(mut v, 0, left, top, w, 1.0, line)
+    overlay_box(mut v, 1, left, top + h, w + 1.0, 1.0, line)
+    overlay_box(mut v, 2, left, top, 1.0, h, line)
+    overlay_box(mut v, 3, left + w, top, 1.0, h, line)
+    let face = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), border: .Some(ui.Color.srgb(70u8, 70u8, 70u8, 1.0)), border_w: 1.0 })
+    let xs: [f32; 8] = [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+    let ys: [f32; 8] = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5]
+    for i in 0..8u64 {
+        overlay_box(mut v, 4 + i, left + w * xs[i] - 4.0, top + h * ys[i] - 4.0, 8.0, 8.0, face)
+    }
+}
+
 priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
     let top = f.top
     match e.kind {
@@ -700,6 +866,10 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                 return .Pass
             }
             if !(button is .Left) { return .Pass }
+            let card = drawn_under(s, f, e.x, e.y, DRAWN_CARD)
+            if !card.is_empty() { return .Send(Msg.PickComment { id: move card }) }
+            let note = drawn_under(s, f, e.x, e.y, DRAWN_NOTE)
+            if !note.is_empty() { return .Send(Msg.PickNote { key: move note, field: f.bar }) }
             // Which page the pointer is on, and whether in its top or bottom margin.
             let page = s.view.page
             let down = (e.y + f.scroll) / f.zoom - VIEW_GAP
@@ -717,6 +887,10 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                 if clicks == 2u32 && !margin { return .Send(Msg.Edit { top: top, act: Act.Body }) }
                 return .Take
             }
+            if s.part == 0 && clicks == 1u32 {
+                if picture_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
+                if border_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
+            }
             if clicks == 1u32 && (e.mods.ctrl || e.mods.cmd) {
                 let url = link_under(s, f, e.x, e.y)
                 if !url.is_empty() { return .Send(Msg.Follow { url: move url }) }
@@ -732,6 +906,7 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: move act })
         }
         .Move => {
+            if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 2u8, e.x, e.y)) }
             if !s.dragging {
                 let url = link_under(s, f, e.x, e.y)
                 return if url == s.over { .Pass } else { .Send(Msg.Over { url: move url }) }
@@ -741,6 +916,7 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: Act.Drag { at: at } })
         }
         .Up | .Cancel => {
+            if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 3u8, e.x, e.y)) }
             if !s.dragging { return .Pass }
             .Send(Msg.Edit { top: top, act: Act.Release })
         }
@@ -918,7 +1094,19 @@ priv fn draw_fill(mut v: ui.View<Msg>, ix: u64, p: Patch, page: Geometry, down: 
         v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (down + p.y) * z } })
         v.row("fill", ui.Box { h: ui.Sizing.Fixed { pt: p.h * z } }) { mut v =>
             v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(page.left + p.x) * z }, h: ui.Sizing.Fixed { pt: p.h * z } })
-            v.rect("patch", ui.Box { w: ui.Sizing.Fixed { pt: p.w * z }, h: ui.Sizing.Fixed { pt: p.h * z }, style: paint })
+            if p.every <= 0.0 {
+                v.rect("patch", ui.Box { w: ui.Sizing.Fixed { pt: p.w * z }, h: ui.Sizing.Fixed { pt: p.h * z }, style: paint })
+            } else {
+                let ink = ink_color(p.color, dark)
+                v.canvas("lead", ui.Size { w: p.w * z, h: p.h * z }) { mut c, _t =>
+                    let middle = p.h * z * 0.5
+                    let x: f32 = p.every * 0.5
+                    while x + p.piece <= p.w {
+                        c.line(ui.canvas.Pt.new(x * z, middle), ui.canvas.Pt.new((x + p.piece) * z, middle), ui.canvas.StrokeStyle { width: p.h * z, ink: ink })
+                        x += p.every
+                    }
+                }
+            }
         }
     }
 }
@@ -986,7 +1174,7 @@ priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, te
         let end = stretch_end(paragraphs, view.inks, line.para, start, line.end, line.gap > 0.0)
         let look = ink_at(view.inks, line.para, start)
         let piece = text[start..end].clone()
-        let after_tab = if piece == "\t" { pen_at(paragraphs, view.inks, line.para, line.start, end, line.indent, line.hang, view.widths) } else { 0.0 }
+        let after_tab = if piece == "\t" { pen_at(paragraphs, view.inks, line.para, line.start, end, line.indent, line.tabs, view.widths) } else { 0.0 }
         let next = stretch_right(mut v, pen, after_tab, piece, look)
         let x = onto(view.page.left + drawn_x(line, text, pen, start))
         // A stretched space is wider than the pen's step.
@@ -1167,11 +1355,13 @@ priv fn draw_floats_of(s: State, view: PageView, mut v: ui.View<Msg>, f: Frame, 
             if boxed {
                 let edge = if kind == DRAWN_CARD { ui.Color.srgb(196u8, 60u8, 70u8, 1.0) } else { ink_color(0u32, s.dark_page) }
                 let ruled = v.style(ui.Style { bg: .Some(edge) })
+                // The chosen comment's card has a heavier edge.
+                let thick: f32 = if kind == DRAWN_CARD && view.floats[i].comment == s.chosen { 2.5 } else { 1.0 }
                 for side in 0..4u64 {
                     let x = if side == 1 { left + cx } else { left }
                     let y = if side == 2 { top + cy } else { top }
-                    let w = if side < 2 { 1.0 } else { cx + 1.0 }
-                    let h = if side < 2 { cy } else { 1.0 }
+                    let w = if side < 2 { thick } else { cx + thick }
+                    let h = if side < 2 { cy } else { thick }
                     v.col_ix(side, ui.Box {}) { mut v =>
                         v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
                         v.row("edge", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
@@ -1290,7 +1480,7 @@ priv fn draw_edges(s: State, mut v: ui.View<Msg>, f: Frame, pages: u64) {
 
 /// The pages with their rulers and scroll bars. `tall_room` and `across` are what they
 /// have, the ruler and scroll bars included.
-pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32) {
+pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32, bar: ui.Id) {
     if s.stale || s.view.lines.is_empty() { relayout(mut s, mut v) }
     let page = s.view.page
     let z = s.zoom.to_u64().to_f64().to_f32() / 100.0
@@ -1327,7 +1517,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
         let line = s.view.lines[i]
         let y = line_y(line, page)
         if (y + line.h) * z < scroll || y * z > scroll + room { continue }
-        let table = pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, line.end, line.indent, line.hang, s.view.widths) - line.indent
+        let table = pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, line.end, line.indent, line.tabs, s.view.widths) - line.indent
         let drawn = exact_pen(mut v, s.ed.paragraphs, s.view.inks, line, line.end, s.view.widths) - line.indent
         scales.push(if table > 0.0 { drawn / table } else { 1.0 })
         shown.push(i)
@@ -1343,6 +1533,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
     s.left = whole(left)
     let lead = if widest > 0.0 { VIEW_GAP - left } else { (width - sheet_w) * 0.5 }
     let frame = Frame {
+        bar: bar,
         shown: move shown,
         scales: move scales,
         top: whole(target),
@@ -1449,6 +1640,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
             }
         }
         v.stack("floats", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, false, wide) }
+        v.stack("handles", ui.Box { w: wide, h: inside }) { mut v => draw_handles(s, mut v, frame) }
         // Where a ruler marker being dragged would put its indent.
         if s.mark != 0u8 {
             let edge = v.style(ui.Style { bg: .Some(ui.Color.srgb(110u8, 170u8, 240u8, 1.0)) })

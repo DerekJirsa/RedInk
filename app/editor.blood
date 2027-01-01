@@ -16,6 +16,7 @@ pub struct Snapshot {
     caret: Pos,
     anchor: Pos,
     page: PageSetup,
+    last_start: str,
 }
 
 pub const UNDO_LIMIT: u64 = 200
@@ -180,7 +181,7 @@ priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
 /// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link, field: e.formats[i].field, section: e.formats[i].section.clone(), anchors: e.formats[i].anchors.clone(), note: e.formats[i].note.clone(), comments: e.formats[i].comments.clone(), change: e.formats[i].change, math: e.formats[i].math }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: new_file_rpr(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link, field: e.formats[i].field, section: e.formats[i].section.clone(), anchors: e.formats[i].anchors.clone(), note: e.formats[i].note.clone(), comments: e.formats[i].comments.clone(), change: e.formats[i].change, math: e.formats[i].math }) }
     let kinds: Vec<ParaFormat> = []
     for i in 0..e.paras.len() {
         let id = e.sheet.builtin_id(e.paras[i].style)
@@ -195,7 +196,20 @@ pub fn Editor.forget_other_formatting(mut e: Editor) {
     let pictures = e.sheet.pictures.clone()
     for i in 0..pictures.len() { pictures[i].xml = "" }
     let links = e.sheet.links.clone()
+    let comments = e.sheet.comments.clone()
+    for i in 0..comments.len() { comments[i].fresh = true }
+    let notes = e.sheet.notes.clone()
+    let note_floor = e.sheet.note_floor
+    let changes = e.sheet.changes.clone()
+    let tracking = e.sheet.tracking
+    let reviser = e.sheet.reviser.clone()
     e.sheet = builtin_sheet()
+    e.sheet.changes = move changes
+    e.sheet.tracking = tracking
+    e.sheet.reviser = move reviser
+    e.sheet.notes = move notes
+    e.sheet.note_floor = note_floor
+    e.sheet.comments = move comments
     e.sheet.links = move links
     e.sheet.pictures = move pictures
     e.sheet.tables = move tables
@@ -400,7 +414,7 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
 }
 
 priv fn Editor.snapshot(e: Editor) -> Snapshot {
-    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page }
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone() }
 }
 
 priv fn Editor.restore(mut e: Editor, s: Snapshot) {
@@ -411,6 +425,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.caret = s.caret
     e.anchor = s.anchor
     e.page = s.page
+    e.sheet.last_start = s.last_start.clone()
     e.typing = false
 }
 
@@ -566,6 +581,17 @@ priv fn Editor.cut_across(mut e: Editor, from: Pos, to: Pos) {
 fn Editor.drop_selection(mut e: Editor) {
     if !e.has_selection() { return }
     let (from, to) = e.ordered()
+    if e.sheet.tracking {
+        if e.holds_field(from, to) {
+            e.anchor = e.caret
+            return
+        }
+        // The deleted text stays, and what is typed next goes after it.
+        let end = e.strike(from, to)
+        e.caret = end
+        e.anchor = end
+        return
+    }
     // The edges of a content control stay.
     if e.control(from.para) != e.control(to.para) {
         e.anchor = e.caret
@@ -633,7 +659,9 @@ pub fn Editor.insert(mut e: Editor, raw: str) {
     e.keep_anchored()
     e.drop_selection()
     e.pending = .None
+    let start = e.caret
     e.splice(text, format)
+    e.track_new(start, e.caret)
 }
 
 /// Puts a picture at the caret, replacing the selection, scaled to fit `max_cx` by
@@ -656,7 +684,9 @@ pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max
     e.sheet.pictures.push(move picture)
     let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len(), link: e.formats[base].link, field: e.formats[base].field }
     let id = intern(mut e.formats, move format)
+    let start = e.caret
     e.splice(PICTURE, id)
+    e.track_new(start, e.caret)
     true
 }
 
@@ -729,6 +759,7 @@ pub fn Editor.paste(mut e: Editor, raw: str) {
     e.props = move props
     e.caret = caret
     e.anchor = caret
+    e.track_new(at, caret)
 }
 
 /// What Cut and Copy keep for a paste inside RedInk: the text with its formatting and
@@ -950,6 +981,7 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     e.props = move props
     e.caret = caret
     e.anchor = caret
+    e.track_new(at, caret)
 }
 
 /// Removes the selection, as Cut does after copying it.
@@ -1028,6 +1060,7 @@ pub fn Editor.enter(mut e: Editor) {
     }
     e.caret = Pos { para: at.para + 1, off: 0 }
     e.anchor = e.caret
+    e.track_new(at, e.caret)
     e.pending = .Some(carried)
 }
 
@@ -1050,6 +1083,7 @@ pub fn Editor.page_break(mut e: Editor) {
     row.push(bare(mut e.formats, format))
     row.push(format)
     e.styles[before] = move row
+    e.track_new(Pos { para: before, off: 0 }, Pos { para: before, off: PAGE_BREAK.len() })
 }
 
 /// Another paragraph break at the caret, part of the same undo step.
@@ -1091,9 +1125,23 @@ pub fn Editor.step(e: Editor, from: Pos, forward: bool, word: bool) -> Pos {
 pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
     e.pending = .None
     if e.has_selection() {
+        let (from, _) = e.ordered()
         e.checkpoint(false)
         e.drop_selection()
+        // Backspace and Delete leave the caret before what is now marked deleted.
+        if e.sheet.tracking {
+            e.caret = from
+            e.anchor = from
+        }
         return
+    }
+    // Text already deleted is stepped over.
+    while e.sheet.tracking {
+        let next = e.step(e.caret, forward, false)
+        if same(next, e.caret) { break }
+        let at = if forward { e.caret } else { next }
+        if e.kind_at(at.para, at.off) != DELETED { break }
+        e.place(next, false)
     }
     // Backspace before an item's text takes its marker away first.
     if !forward && e.caret.off == 0 && e.list_kind(e.caret.para) != NO_LIST {
@@ -1118,7 +1166,18 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
     if !word && other.para == e.caret.para && (e.select_equation(forward) || e.select_field(forward)) { return }
     e.checkpoint(false)
     let here = e.caret
-    if forward { e.cut(here, other) } else { e.cut(other, here) }
+    let (from, to): (Pos, Pos) = if forward { (here, other) } else { (other, here) }
+    if e.sheet.tracking {
+        if e.holds_field(from, to) { return }
+        let end = e.strike(from, to)
+        // Delete goes on past what it marked.
+        if forward {
+            e.caret = end
+            e.anchor = end
+        }
+        return
+    }
+    e.cut(from, to)
 }
 
 /// Moves the caret; `extend` keeps the other end of the selection where it is.

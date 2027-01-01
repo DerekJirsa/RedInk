@@ -315,6 +315,10 @@ pub struct Drawn {
     pub lines: Vec<Line> = [],
     pub inks: Vec<Vec<Ink>> = [],
     pub marks: Vec<Mark> = [],
+    /// For a comment's card the comment's id, for a note its `note_key`.
+    pub comment: str = "",
+    /// For a floating object of the body, one more than its place among them.
+    pub shape: u64 = 0,
 }
 
 /// The text of a text box, with the document's styles.
@@ -338,7 +342,7 @@ pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: 
     for i in 0..placed.len() {
         let at = placed[i]
         let n = at.float
-        let d = Drawn { page: at.page, x: at.x, y: at.y, cx: floats[n].cx, cy: floats[n].cy, behind: floats[n].behind, pic: floats[n].pic }
+        let d = Drawn { page: at.page, x: at.x, y: at.y, cx: floats[n].cx, cy: floats[n].cy, behind: floats[n].behind, pic: floats[n].pic, shape: n + 1 }
         if !floats[n].words.is_empty() {
             let words = box_text(floats[n], text.sheet)
             let inside = sheet

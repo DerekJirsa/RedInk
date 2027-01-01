@@ -1,0 +1,530 @@
+namespace redink
+
+// Adding, editing, replying to, resolving and deleting comments, and writing their parts.
+// What Word 16.0 writes and covers is in docs/evidence/experiment_comments.ps1.
+//
+// A comment is the id its text carries. Every change is made to the text, so that Undo
+// reaches it: an edited or resolved comment is a new copy under a new id, and a deleted one
+// is an id no text has. The list of comments only grows until the file is written.
+
+priv const W14: str = "http://schemas.microsoft.com/office/word/2010/wordml"
+priv const W15: str = "http://schemas.microsoft.com/office/word/2012/wordml"
+priv const COMMENTS_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+priv const COMMENTS_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+priv const EXTENDED_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"
+priv const EXTENDED_LINK: str = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
+
+priv fn whole_number(text: str) -> u64 {
+    let found: Option<u64> = try std.num.parse_u64(text)
+    found ?? 0
+}
+
+priv fn next_comment(sheet: Sheet) -> u64 {
+    let top = sheet.comment_floor
+    for i in 0..sheet.comments.len() {
+        let n = whole_number(sheet.comments[i].id)
+        if n > top { top = n }
+    }
+    top + 1
+}
+
+/// A paragraph id: eight hex digits, below the limit Word sets.
+priv fn paragraph_id(n: u64) -> str {
+    let digits = "0123456789ABCDEF"
+    let v = 0x52000000u64 + n % 0x1000000u64
+    let out = ""
+    let place: u64 = 0x10000000
+    while place > 0 {
+        let d = (v / place) % 16
+        out.push(digits[d..d + 1])
+        place = place / 16
+    }
+    out
+}
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv fn comment_xml(text: str, para_id: str) -> str {
+    "<w:p w14:paraId=\"${para_id}\"><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:annotationRef/></w:r><w:r><w:rPr><w:sz w:val=\"20\"/></w:rPr><w:t xml:space=\"preserve\">${escaped(text)}</w:t></w:r></w:p>"
+}
+
+priv fn initials_of(author: str) -> str {
+    let out = ""
+    let words = author.split(" ")
+    for i in 0..words.len() {
+        for c in words[i].chars() {
+            let u: u32 = c
+            out.push(std.text.from_scalar(u))
+            break
+        }
+    }
+    out
+}
+
+/// The words of a comment, its paragraphs apart by a space.
+pub fn comment_text(body: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let n = body.len()
+    while at < n {
+        if body.byte(at) != '<' {
+            at += 1
+            continue
+        }
+        let end = at + 1
+        while end < n && body.byte(end) != '>' { end += 1 }
+        let tag = body[at..end].clone()
+        if (tag == "<w:t" || tag.starts_with("<w:t ")) && !tag.ends_with("/") {
+            let to = end + 1
+            while to < n && body.byte(to) != '<' { to += 1 }
+            out.push(body[end + 1..to])
+            at = to
+            continue
+        }
+        if tag == "</w:p" && end + 1 < n { out.push(" ") }
+        at = end + 1
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The place of the comment `id` in the sheet.
+pub fn comment_at(sheet: Sheet, id: str) -> Option<u64> {
+    for i in 0..sheet.comments.len() {
+        if sheet.comments[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// `held` without `old`, and with `new` in its place unless it is empty.
+priv fn relabelled(held: str, old: str, new: str) -> str {
+    let ids = held.split(" ")
+    let out = ""
+    for i in 0..ids.len() {
+        let id: str = if ids[i] == old { new.clone() } else { ids[i].clone() }
+        if id.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(id)
+    }
+    out
+}
+
+/// Gives every character that `old` covers to `new`, or to no comment when it is empty.
+priv fn Editor.relabel(mut e: Editor, old: str, new: str) {
+    for p in 0..e.paragraphs.len() {
+        let row = e.styles[p].clone()
+        for k in 0..row.len() {
+            let held = e.formats[row[k].to_u64()].comments.clone()
+            if !has_id(held, old) { continue }
+            row[k] = with_comments(mut e.formats, row[k], relabelled(held, old, new))
+        }
+        e.styles[p] = move row
+    }
+}
+
+/// What a new comment covers: the selection, or the word the caret touches, the one before
+/// it when it is past a word's end or between spaces. Empty when there is none.
+pub fn Editor.comment_span(e: Editor) -> Vec<Span> {
+    if e.has_selection() { return e.spans() }
+    let out: Vec<Span> = []
+    let p = e.caret.para
+    let text = e.paragraphs[p].clone()
+    let n = text.len()
+    let at = e.caret.off
+    // A byte of a word: the one before the caret, else the one after, else the last before.
+    let on: u64 = n
+    if at > 0 && letter(text.byte(at - 1)) {
+        on = at - 1
+    } else if at < n && letter(text.byte(at)) {
+        on = at
+    } else {
+        let k = at
+        while k > 0 {
+            k -= 1
+            if letter(text.byte(k)) {
+                on = k
+                break
+            }
+        }
+    }
+    if on == n { return out }
+    let lo = on
+    while lo > 0 && letter(text.byte(lo - 1)) { lo -= 1 }
+    let hi = on
+    while hi < n && letter(text.byte(hi)) { hi += 1 }
+    out.push(Span { para: p, lo: lo, hi: hi })
+    out
+}
+
+/// Puts `id` on the characters of `spans`.
+priv fn Editor.cover(mut e: Editor, id: str, spans: Vec<Span>) {
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let row = e.styles[s.para].clone()
+        for k in s.lo..s.hi {
+            if k >= e.paragraphs[s.para].len() { continue }
+            let held = e.formats[row[k].to_u64()].comments.clone()
+            row[k] = with_comments(mut e.formats, row[k], if held.is_empty() { id.clone() } else { "${held} ${id}" })
+        }
+        e.styles[s.para] = move row
+    }
+}
+
+/// A new comment saying `text`. False when there is nothing for it to be about.
+pub fn Editor.add_comment(mut e: Editor, text: str, author: str) -> bool {
+    let spans = e.comment_span()
+    let any = false
+    for i in 0..spans.len() {
+        if spans[i].lo < spans[i].hi && spans[i].lo < e.paragraphs[spans[i].para].len() { any = true }
+    }
+    if !any { return false }
+    let n = next_comment(e.sheet)
+    let id = "${n}"
+    let para = paragraph_id(n)
+    e.sheet.comments.push(CommentText { id: id.clone(), author: author.clone(), initials: initials_of(author), body: comment_xml(text, para), para_id: para, reference: "<w:r><w:commentReference w:id=\"${id}\"/></w:r>", fresh: true })
+    e.checkpoint(false)
+    e.cover(id, spans)
+    true
+}
+
+/// A copy of the comment at `i` under a new id, which takes over its text.
+priv fn Editor.recopy(mut e: Editor, i: u64, move body: str, move para_id: str, move parent: str, done: bool) {
+    let c = e.sheet.comments[i].clone()
+    let n = next_comment(e.sheet)
+    let id = "${n}"
+    let old = c.id.clone()
+    e.sheet.comments.push(CommentText { id: id.clone(), author: c.author.clone(), initials: c.initials.clone(), body: move body, para_id: move para_id, parent: move parent, done: done, reference: "<w:r><w:commentReference w:id=\"${id}\"/></w:r>", fresh: true })
+    e.relabel(old, id)
+}
+
+/// Changes what the comment `id` says.
+pub fn Editor.edit_comment(mut e: Editor, id: str, text: str) {
+    let .Some(i) = comment_at(e.sheet, id) else { return }
+    let c = e.sheet.comments[i].clone()
+    // Replies are tied to the paragraph id, so it stays.
+    let para: str = if c.para_id.is_empty() { paragraph_id(next_comment(e.sheet)) } else { c.para_id.clone() }
+    e.checkpoint(false)
+    e.recopy(i, comment_xml(text, para), para.clone(), c.parent.clone(), c.done)
+}
+
+/// The first comment of the thread that `id` is in.
+priv fn thread_of(sheet: Sheet, id: str) -> Option<u64> {
+    let .Some(i) = comment_at(sheet, id) else { return .None }
+    let parent = sheet.comments[i].parent.clone()
+    if parent.is_empty() { return .Some(i) }
+    // The newest copy of the comment with that paragraph id.
+    let found: Option<u64> = .Some(i)
+    for k in 0..sheet.comments.len() {
+        if sheet.comments[k].para_id == parent { found = .Some(k) }
+    }
+    found
+}
+
+/// The ids of the replies to the comment at `root` that the text still has.
+priv fn Editor.replies(e: Editor, root: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let para = e.sheet.comments[root].para_id.clone()
+    if para.is_empty() { return out }
+    let held = comments_in(e.paragraphs, e.styles, e.formats)
+    for k in 0..e.sheet.comments.len() {
+        if e.sheet.comments[k].parent == para && held.contains(e.sheet.comments[k].id) { out.push(e.sheet.comments[k].id.clone()) }
+    }
+    out
+}
+
+/// A reply to the comment `id`, on the same text.
+pub fn Editor.reply_comment(mut e: Editor, id: str, text: str, author: str) {
+    let .Some(root) = thread_of(e.sheet, id) else { return }
+    e.checkpoint(false)
+    let top = e.sheet.comments[root].clone()
+    let parent: str = top.para_id.clone()
+    let about = top.id.clone()
+    if parent.is_empty() {
+        // A comment from a file without paragraph ids is given one to hang replies on.
+        parent = paragraph_id(next_comment(e.sheet))
+        let body = top.body.replace("<w:p>", "<w:p w14:paraId=\"${parent}\">")
+        e.recopy(root, move body, parent.clone(), "", top.done)
+        about = e.sheet.comments[e.sheet.comments.len() - 1].id.clone()
+    }
+    let n = next_comment(e.sheet)
+    let fresh_id = "${n}"
+    let para = paragraph_id(n)
+    e.sheet.comments.push(CommentText { id: fresh_id.clone(), author: author.clone(), initials: initials_of(author), body: comment_xml(text, para), para_id: para, parent: parent, done: top.done, reference: "<w:r><w:commentReference w:id=\"${fresh_id}\"/></w:r>", fresh: true })
+    // On every character the comment covers.
+    for p in 0..e.paragraphs.len() {
+        let row = e.styles[p].clone()
+        for k in 0..e.paragraphs[p].len() {
+            let held = e.formats[row[k].to_u64()].comments.clone()
+            if has_id(held, about) && !has_id(held, fresh_id) { row[k] = with_comments(mut e.formats, row[k], "${held} ${fresh_id}") }
+        }
+        e.styles[p] = move row
+    }
+}
+
+/// Marks the thread of `id` resolved, or opens it again.
+pub fn Editor.resolve_comment(mut e: Editor, id: str) {
+    let .Some(root) = thread_of(e.sheet, id) else { return }
+    let done = !e.sheet.comments[root].done
+    let replies = e.replies(root)
+    let ids: Vec<str> = [e.sheet.comments[root].id.clone()]
+    for i in 0..replies.len() { ids.push(replies[i].clone()) }
+    e.checkpoint(false)
+    for i in 0..ids.len() {
+        let .Some(k) = comment_at(e.sheet, ids[i]) else { continue }
+        let c = e.sheet.comments[k].clone()
+        e.recopy(k, c.body.clone(), c.para_id.clone(), c.parent.clone(), done)
+    }
+}
+
+/// Deletes the comment `id`, and with the first of a thread its replies.
+pub fn Editor.delete_comment(mut e: Editor, id: str) {
+    let .Some(i) = comment_at(e.sheet, id) else { return }
+    let gone: Vec<str> = [id.clone()]
+    if e.sheet.comments[i].parent.is_empty() {
+        let replies = e.replies(i)
+        for k in 0..replies.len() { gone.push(replies[k].clone()) }
+    }
+    e.checkpoint(false)
+    for k in 0..gone.len() { e.relabel(gone[k], "") }
+}
+
+/// The comment the buttons act on: `chosen` when the caret is in it, else the first of the
+/// thread at the caret. Empty when there is none.
+pub fn Editor.comment_here(e: Editor, chosen: str) -> str {
+    let (from, _) = e.ordered()
+    let row = e.styles[from.para].clone()
+    let held = e.formats[row[from.off].to_u64()].comments.clone()
+    if held.is_empty() && from.off > 0 && !e.has_selection() { held = e.formats[row[from.off - 1].to_u64()].comments.clone() }
+    if held.is_empty() { return "" }
+    if !chosen.is_empty() && has_id(held, chosen) { return chosen.clone() }
+    let ids = held.split(" ")
+    for i in 0..ids.len() {
+        if comment_at(e.sheet, ids[i]) is .Some(k) {
+            if e.sheet.comments[k].parent.is_empty() { return ids[i].clone() }
+        }
+    }
+    ids[0].clone()
+}
+
+/// The first and the last position that the comment `id` covers.
+pub fn Editor.comment_range(e: Editor, id: str) -> Option<(Pos, Pos)> {
+    let found: Option<(Pos, Pos)> = .None
+    let first = Pos { para: 0, off: 0 }
+    for p in 0..e.paragraphs.len() {
+        let line = e.paragraphs[p].clone()
+        let off: u64 = 0
+        while off < line.len() {
+            let to = next_off(line, off)
+            if has_id(e.formats[e.styles[p][off].to_u64()].comments, id) {
+                if found is .None { first = Pos { para: p, off: off } }
+                found = .Some((first, Pos { para: p, off: to }))
+            }
+            off = to
+        }
+    }
+    found
+}
+
+// ---------- the parts of the file
+
+/// The ids of the comments that some character of the text has.
+priv fn comments_in(paragraphs: Vec<str>, styles: Vec<Vec<u32>>, formats: Vec<Format>) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ""
+    for p in 0..paragraphs.len() {
+        for k in 0..paragraphs[p].len() {
+            let held = formats[styles[p][k].to_u64()].comments.clone()
+            if held.is_empty() || held == last { continue }
+            last = held.clone()
+            let ids = held.split(" ")
+            for i in 0..ids.len() {
+                if !out.contains(ids[i]) { out.push(ids[i].clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Takes from `comments` what `commentsExtended` says of the threads.
+pub fn parse_extended(part: str, mut comments: Vec<CommentText>) {
+    let root = data_root(part)
+    let kids = children(root)
+    for i in 0..kids.len() {
+        let element = root[kids[i].start..kids[i].end].clone()
+        let para = attr_of(element, "paraId") ?? ""
+        if para.is_empty() { continue }
+        for k in 0..comments.len() {
+            if comments[k].para_id != para { continue }
+            let parent = attr_of(element, "paraIdParent") ?? ""
+            comments[k].parent = parent.clone()
+            comments[k].done = (attr_of(element, "done") ?? "0") == "1"
+        }
+    }
+}
+
+/// `part` taken apart: up to the end of the root's opening tag, its children, and the rest.
+fn taken_apart(part: str) -> (str, Vec<str>, str) {
+    let root: str = data_root(part)
+    let kids: Vec<str> = []
+    let none: Vec<str> = []
+    let .Ok(start) = try part.find(root) else { return ("", none, "") }
+    let .Ok(open) = try root.find(">") else { return ("", kids, "") }
+    let head = part[0..start].clone()
+    if root[0..open].ends_with("/") {
+        // An empty root: give it a closing tag.
+        let name_end: u64 = 1
+        while name_end < open && root.byte(name_end) != ' ' && root.byte(name_end) != '/' { name_end += 1 }
+        head.push(root[0..open - 1])
+        head.push(">")
+        return (head, kids, "</${root[1..name_end]}>")
+    }
+    head.push(root[0..open + 1])
+    let found = children(root)
+    for i in 0..found.len() { kids.push(root[found[i].start..found[i].end].clone()) }
+    let close = root.len()
+    while close > 0 && root.byte(close - 1) != '<' { close -= 1 }
+    (head, kids, root[close - 1..root.len()].clone())
+}
+
+/// `head` with the namespace `prefix` declared.
+priv fn declared(head: str, prefix: str, uri: str) -> str {
+    if head.contains("xmlns:${prefix}=") || !head.ends_with(">") { return head.clone() }
+    "${head[0..head.len() - 1]} xmlns:${prefix}=\"${uri}\">"
+}
+
+priv fn comment_element(c: CommentText) -> str {
+    let initials = if c.initials.is_empty() { "" } else { " w:initials=\"${escaped(c.initials)}\"" }
+    "<w:comment w:id=\"${c.id}\" w:author=\"${escaped(c.author)}\"${initials}>${c.body}</w:comment>"
+}
+
+priv fn extended_element(c: CommentText) -> str {
+    let parent = if c.parent.is_empty() { "" } else { " w15:paraIdParent=\"${c.parent}\"" }
+    let done = if c.done { "1" } else { "0" }
+    "<w15:commentEx w15:paraId=\"${c.para_id}\"${parent} w15:done=\"${done}\"/>"
+}
+
+/// Rewrites the part that lists comments by paragraph id without those of `gone`.
+priv fn without_paragraphs(mut archive: zip.Archive, path: str, gone: Vec<str>) fails { DocxError } {
+    let .Some(part) = part_text(archive, path) else { return }
+    let (head, kids, tail) = taken_apart(part)
+    let body = head.clone()
+    let changed = false
+    for i in 0..kids.len() {
+        let para = attr_of(kids[i], "paraId") ?? ""
+        if gone.contains(para) { changed = true } else { body.push(kids[i]) }
+    }
+    body.push(tail)
+    if changed { add_part(mut archive, path, body)? }
+}
+
+/// Brings the comment parts in line with `text`: comments that no character has are taken
+/// out, and the new ones are added. The rest stay as they were.
+pub fn sync_comments(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+    if text.sheet.comments.is_empty() { return }
+    let used = comments_in(text.paragraphs, text.styles, text.formats)
+    // Those the file has: one taken out by an earlier save comes back with Undo.
+    let listed: Vec<str> = []
+    if related(archive, body_path, "/comments") is .Some(path) {
+        if part_text(archive, path) is .Some(part) {
+            let (_, kids, _) = taken_apart(part)
+            for i in 0..kids.len() { listed.push(attr_of(kids[i], "id") ?? "") }
+        }
+    }
+    let gone: Vec<str> = []
+    let fresh: Vec<CommentText> = []
+    let kept_paras: Vec<str> = []
+    for i in 0..text.sheet.comments.len() {
+        let c = text.sheet.comments[i].clone()
+        if !used.contains(c.id) {
+            gone.push(c.id.clone())
+            continue
+        }
+        kept_paras.push(c.para_id.clone())
+        if c.fresh || !listed.contains(c.id) { fresh.push(move c) }
+    }
+    let gone_paras: Vec<str> = []
+    for i in 0..text.sheet.comments.len() {
+        let para = text.sheet.comments[i].para_id.clone()
+        if !para.is_empty() && !kept_paras.contains(para) { gone_paras.push(para.clone()) }
+    }
+
+    let existing = related(archive, body_path, "/comments")
+    if existing is .Some(path) {
+        let .Some(part) = part_text(archive, path) else { return }
+        let (head, kids, tail) = taken_apart(part)
+        let body = declared(head, "w14", W14)
+        let changed = !fresh.is_empty()
+        for i in 0..kids.len() {
+            let id = attr_of(kids[i], "id") ?? ""
+            let again = false
+            for k in 0..fresh.len() {
+                if fresh[k].id == id { again = true }
+            }
+            if gone.contains(id) { changed = true } else if !again { body.push(kids[i]) }
+        }
+        for i in 0..fresh.len() { body.push(comment_element(fresh[i])) }
+        body.push(tail)
+        if changed { add_part(mut archive, path, body)? }
+    } else if !fresh.is_empty() {
+        let body = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"${WORD_NS}\" xmlns:w14=\"${W14}\">"
+        for i in 0..fresh.len() { body.push(comment_element(fresh[i])) }
+        body.push("</w:comments>")
+        add_linked_part(mut archive, body_path, "comments.xml", COMMENTS_TYPE, COMMENTS_LINK, "rIdRedInkComments", body)?
+    }
+
+    if related(archive, body_path, "/commentsExtended") is .Some(path) {
+        let .Some(part) = part_text(archive, path) else { return }
+        let (head, kids, tail) = taken_apart(part)
+        let body = head.clone()
+        let changed = !fresh.is_empty()
+        for i in 0..kids.len() {
+            let para = attr_of(kids[i], "paraId") ?? ""
+            let again = false
+            for k in 0..fresh.len() {
+                if fresh[k].para_id == para { again = true }
+            }
+            if gone_paras.contains(para) { changed = true } else if !again { body.push(kids[i]) }
+        }
+        for i in 0..fresh.len() { body.push(extended_element(fresh[i])) }
+        body.push(tail)
+        if changed { add_part(mut archive, path, body)? }
+    } else if !fresh.is_empty() {
+        let body = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w15:commentsEx xmlns:w15=\"${W15}\">"
+        for i in 0..fresh.len() { body.push(extended_element(fresh[i])) }
+        body.push("</w15:commentsEx>")
+        add_linked_part(mut archive, body_path, "commentsExtended.xml", EXTENDED_TYPE, EXTENDED_LINK, "rIdRedInkCommentsEx", body)?
+    }
+    if related(archive, body_path, "/commentsIds") is .Some(path) { without_paragraphs(mut archive, path, gone_paras)? }
+}
+
+/// The first comment of the thread after the one `chosen`, or else after the caret, or with
+/// `forward` false before; going round. None when there are no comments.
+pub fn Editor.comment_after(e: Editor, chosen: str, forward: bool) -> Option<str> {
+    // By where they start.
+    let ids: Vec<str> = []
+    let starts: Vec<Pos> = []
+    for i in 0..e.sheet.comments.len() {
+        if !e.sheet.comments[i].parent.is_empty() { continue }
+        let .Some((from, _)) = e.comment_range(e.sheet.comments[i].id) else { continue }
+        let at: u64 = 0
+        while at < starts.len() && (starts[at].para < from.para || (starts[at].para == from.para && starts[at].off <= from.off)) { at += 1 }
+        starts.insert(at, from) catch { _ => {} }
+        ids.insert(at, e.sheet.comments[i].id.clone()) catch { _ => {} }
+    }
+    let n = ids.len()
+    if n == 0 { return .None }
+    for i in 0..n {
+        if ids[i] == chosen { return .Some(ids[if forward { (i + 1) % n } else { (i + n - 1) % n }].clone()) }
+    }
+    let c = e.caret
+    if forward {
+        for i in 0..n {
+            if starts[i].para > c.para || (starts[i].para == c.para && starts[i].off >= c.off) { return .Some(ids[i].clone()) }
+        }
+        return .Some(ids[0].clone())
+    }
+    for i in 0..n {
+        let k = n - 1 - i
+        if starts[k].para < c.para || (starts[k].para == c.para && starts[k].off < c.off) { return .Some(ids[k].clone()) }
+    }
+    .Some(ids[n - 1].clone())
+}

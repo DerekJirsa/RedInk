@@ -19,6 +19,8 @@ pub const TAB_LAYOUT: u8 = 3
 pub const TAB_VIEW: u8 = 4
 /// Shown only while the caret is in a table, like Word's Table Layout.
 pub const TAB_TABLE: u8 = 5
+pub const TAB_REVIEW: u8 = 6
+pub const TAB_REFERENCES: u8 = 7
 
 pub const MENU_FONT: u8 = 1
 pub const MENU_SIZE: u8 = 2
@@ -47,8 +49,11 @@ priv enum Icon {
     AlignLeft, AlignCenter, AlignRight, Justify,
     Bullets, Numbers, Outdent, Indent,
     Table, Picture, PageBreak, Mode,
-    RowAdd, RowRemove, ColumnAdd, ColumnRemove,
+    RowAdd, RowRemove, ColumnAdd, ColumnRemove, RowAbove, ColumnLeft, Merge, Split,
     Header, Footer, PageNumber, Link, Margins, Orientation, Paper,
+    Footnote, Endnote, NoteEdit, NoteNext,
+    CommentNew, CommentDelete, CommentEdit, CommentReply, CommentResolve,
+    TabStops, Spelling, WordCount, Track, Accept, Reject,
 }
 
 priv fn grey(level: u8) -> ui.Color { ui.Color.srgb(level, level, level, 1.0) }
@@ -204,6 +209,91 @@ priv fn paint(mut c: ui.canvas.Ctx, icon: Icon) {
             frame(mut c, 1.5, 6.0, 8.0, 5.0, ink)
             frame(mut c, 6.5, 6.0, 8.0, 5.0, blue)
         }
+        .Footnote => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.0, 10.0, 8.0, 10.0, mark)
+            stroke(mut c, 5.0, 12.5, 11.0, 12.5, blue)
+        }
+        .Endnote => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.0, 5.0, 11.0, 5.0, blue)
+            stroke(mut c, 5.0, 7.5, 8.0, 7.5, mark)
+        }
+        .NoteEdit => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.0, 11.0, 11.0, 5.0, blue)
+        }
+        .NoteNext => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 8.0, 5.0, 8.0, 12.0, blue)
+            stroke(mut c, 8.0, 12.0, 5.5, 9.5, blue)
+            stroke(mut c, 8.0, 12.0, 10.5, 9.5, blue)
+        }
+        .TabStops => {
+            stroke(mut c, 2.0, 2.0, 2.0, 14.0, ink)
+            stroke(mut c, 6.0, 5.0, 6.0, 11.0, blue)
+            stroke(mut c, 6.0, 11.0, 10.0, 11.0, blue)
+            stroke(mut c, 14.0, 2.0, 14.0, 14.0, ink)
+        }
+        .Spelling => {
+            stroke(mut c, 2.0, 11.0, 5.0, 3.0, ink)
+            stroke(mut c, 5.0, 3.0, 8.0, 11.0, ink)
+            stroke(mut c, 3.5, 8.0, 6.5, 8.0, ink)
+            stroke(mut c, 7.0, 11.0, 9.5, 13.5, blue)
+            stroke(mut c, 9.5, 13.5, 14.0, 7.0, blue)
+        }
+        .WordCount => {
+            frame(mut c, 2.0, 2.0, 12.0, 13.0, ink)
+            stroke(mut c, 5.0, 6.0, 11.0, 6.0, blue)
+            stroke(mut c, 5.0, 9.0, 11.0, 9.0, blue)
+            stroke(mut c, 5.0, 12.0, 8.0, 12.0, blue)
+        }
+        .Track => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.0, 6.0, 11.0, 6.0, mark)
+            stroke(mut c, 5.0, 9.0, 9.0, 9.0, mark)
+            stroke(mut c, 8.0, 13.5, 14.0, 7.5, blue)
+        }
+        .Accept => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.0, 9.0, 7.5, 11.5, blue)
+            stroke(mut c, 7.5, 11.5, 11.0, 6.0, blue)
+        }
+        .Reject => {
+            frame(mut c, 3.0, 2.0, 10.0, 13.0, ink)
+            stroke(mut c, 5.5, 6.0, 10.5, 11.0, mark)
+            stroke(mut c, 10.5, 6.0, 5.5, 11.0, mark)
+        }
+        .CommentNew => {
+            frame(mut c, 2.0, 3.0, 12.0, 9.0, ink)
+            stroke(mut c, 5.0, 12.0, 5.0, 15.0, ink)
+            stroke(mut c, 5.5, 7.5, 10.5, 7.5, blue)
+            stroke(mut c, 8.0, 5.0, 8.0, 10.0, blue)
+        }
+        .CommentDelete => {
+            frame(mut c, 2.0, 3.0, 12.0, 9.0, ink)
+            stroke(mut c, 5.0, 12.0, 5.0, 15.0, ink)
+            stroke(mut c, 5.5, 5.0, 10.5, 10.0, mark)
+            stroke(mut c, 10.5, 5.0, 5.5, 10.0, mark)
+        }
+        .CommentEdit => {
+            frame(mut c, 2.0, 3.0, 12.0, 9.0, ink)
+            stroke(mut c, 5.0, 12.0, 5.0, 15.0, ink)
+            stroke(mut c, 5.5, 9.5, 11.5, 4.5, blue)
+        }
+        .CommentReply => {
+            frame(mut c, 2.0, 3.0, 12.0, 9.0, ink)
+            stroke(mut c, 5.0, 12.0, 5.0, 15.0, ink)
+            stroke(mut c, 5.0, 7.5, 11.0, 7.5, blue)
+            stroke(mut c, 5.0, 7.5, 7.5, 5.0, blue)
+            stroke(mut c, 5.0, 7.5, 7.5, 10.0, blue)
+        }
+        .CommentResolve => {
+            frame(mut c, 2.0, 3.0, 12.0, 9.0, ink)
+            stroke(mut c, 5.0, 12.0, 5.0, 15.0, ink)
+            stroke(mut c, 5.0, 7.5, 7.5, 10.0, blue)
+            stroke(mut c, 7.5, 10.0, 11.5, 5.0, blue)
+        }
         .Margins => {
             frame(mut c, 3.0, 2.0, 11.0, 14.0, ink)
             frame(mut c, 5.0, 4.0, 7.0, 10.0, blue)
@@ -235,6 +325,31 @@ priv fn paint(mut c: ui.canvas.Ctx, icon: Icon) {
                 let x = 8.5 + k.to_f64().to_f32()
                 stroke(mut c, x, 3.0, x, 13.0, ink)
             }
+        }
+        .RowAbove => {
+            frame(mut c, 1.5, 6.0, 9.0, 9.0, ink)
+            stroke(mut c, 1.5, 10.5, 10.5, 10.5, ink)
+            stroke(mut c, 9.0, 3.0, 15.0, 3.0, blue)
+            stroke(mut c, 12.0, 0.5, 12.0, 5.5, blue)
+        }
+        .ColumnLeft => {
+            frame(mut c, 6.0, 1.5, 9.0, 9.0, ink)
+            stroke(mut c, 10.5, 1.5, 10.5, 10.5, ink)
+            stroke(mut c, 0.5, 12.5, 5.5, 12.5, blue)
+            stroke(mut c, 3.0, 10.0, 3.0, 15.0, blue)
+        }
+        .Merge => {
+            frame(mut c, 1.5, 3.0, 13.0, 10.0, ink)
+            stroke(mut c, 3.0, 8.0, 6.5, 8.0, blue)
+            stroke(mut c, 13.0, 8.0, 9.5, 8.0, blue)
+            stroke(mut c, 5.0, 6.0, 7.0, 8.0, blue)
+            stroke(mut c, 5.0, 10.0, 7.0, 8.0, blue)
+            stroke(mut c, 11.0, 6.0, 9.0, 8.0, blue)
+            stroke(mut c, 11.0, 10.0, 9.0, 8.0, blue)
+        }
+        .Split => {
+            frame(mut c, 1.5, 3.0, 13.0, 10.0, ink)
+            stroke(mut c, 8.0, 3.0, 8.0, 13.0, blue)
         }
         .RowAdd | .RowRemove | .ColumnAdd | .ColumnRemove => {
             let across = icon is .RowAdd || icon is .RowRemove
@@ -425,6 +540,48 @@ priv fn layout_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
             large(mut v, mut hint, "paper", "Size", .Paper, 56.0, Msg.Menu { which: MENU_PAPER, page: page })
         }
     }
+    divider(mut v, "d1")
+    group(mut v, "breaks", "Section Breaks", 300.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "next", "Next Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "" }, page: page })
+            large(mut v, mut hint, "same", "Continuous", .Split, 74.0, Msg.Command { act: Act.SectionBreak { kind: "continuous" }, page: page })
+            large(mut v, mut hint, "even", "Even Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "evenPage" }, page: page })
+            large(mut v, mut hint, "odd", "Odd Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "oddPage" }, page: page })
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "paragraph", "Paragraph", 70.0) { mut v =>
+        large(mut v, mut hint, "tabs", "Tabs", .TabStops, 60.0, Msg.Tabs { what: TABS_OPEN, page: page })
+    }
+}
+
+/// Word's Tabs dialog as a bar above the pages.
+priv fn tabs_bar(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let font = ui.Font.sized(12.0, VIEW_FACE)
+    v.row("tabbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 3.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("l", "Stop at:", ui.Sizing.Fixed { pt: 50.0 }, ui.Sizing.Hug, ink)
+        v.field("at", "inches", s.tab_text.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 48.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.TabText { text: text } })
+        let kinds: [str; 5] = ["Left", "Center", "Right", "Decimal", "Bar"]
+        let kind_keys: [str; 5] = ["k0", "k1", "k2", "k3", "k4"]
+        v.rect("gap1", sized_box(8.0, 1.0))
+        for i in 0..5u64 {
+            let n = i.to_u32().to_u8()
+            worded(mut v, mut hint, kind_keys[i].clone(), "Alignment", kinds[i].clone(), if i == 3 { 58.0 } else { 46.0 }, s.tab_kind == n, font, Msg.Tabs { what: TABS_KIND + n, page: page })
+        }
+        v.text_box("le", "Leader:", ui.Sizing.Fixed { pt: 52.0 }, ui.Sizing.Hug, ink)
+        let leads: [str; 6] = ["None", "....", "----", "____", "Heavy", "\u{b7}\u{b7}\u{b7}"]
+        let lead_keys: [str; 6] = ["e0", "e1", "e2", "e3", "e4", "e5"]
+        for i in 0..6u64 {
+            let n = i.to_u32().to_u8()
+            worded(mut v, mut hint, lead_keys[i].clone(), "Leader", leads[i].clone(), if i == 4 { 46.0 } else { 38.0 }, s.tab_lead == n, font, Msg.Tabs { what: TABS_LEAD + n, page: page })
+        }
+        v.rect("gap2", sized_box(8.0, 1.0))
+        v.button("set", "Set", Msg.Tabs { what: TABS_SET, page: page })
+        v.button("clear", "Clear", Msg.Tabs { what: TABS_CLEAR, page: page })
+        v.button("all", "Clear All", Msg.Tabs { what: TABS_CLEAR_ALL, page: page })
+        v.button("close", "Close", Msg.Tabs { what: TABS_CLOSE, page: page })
+    }
 }
 
 /// What the three Page Setup buttons offer. The choice in use is marked.
@@ -546,6 +703,79 @@ priv fn link_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     }
 }
 
+/// Where a comment or a note is typed, above the pages.
+priv fn comment_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let name: str = match s.commenting {
+        2u8 => "Edit comment:",
+        3u8 => "Reply:",
+        4u8 => "Footnote:",
+        5u8 => "Endnote:",
+        6u8 => "Edit note:",
+        _ => "New comment:",
+    }
+    let hint_text: str = if s.commenting >= FOOTNOTE_NEW { "Note" } else { "Comment" }
+    v.row("commentbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("l", name, ui.Sizing.Fixed { pt: 100.0 }, ui.Sizing.Hug, ink)
+        v.field("comment", hint_text, s.comment_draft.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 520.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.CommentTyped { text: text } })
+        v.button("ok", "OK", Msg.CommentOk { page: page })
+        v.button("cancel", "Cancel", Msg.CommentCancel { page: page })
+    }
+}
+
+priv fn references_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id, field: ui.Id) {
+    group(mut v, "footnotes", "Footnotes", 400.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "foot", "Insert Footnote", .Footnote, 104.0, Msg.NoteOpen { mode: FOOTNOTE_NEW, field: field })
+            large(mut v, mut hint, "endn", "Insert Endnote", .Endnote, 104.0, Msg.NoteOpen { mode: ENDNOTE_NEW, field: field })
+            large(mut v, mut hint, "edit", "Edit Note", .NoteEdit, 72.0, Msg.NoteOpen { mode: NOTE_EDIT, field: field })
+            large(mut v, mut hint, "next", "Next Footnote", .NoteNext, 96.0, Msg.NextFootnote { page: page })
+        }
+    }
+    divider(mut v, "d1")
+}
+
+/// Two small buttons above each other.
+priv fn pair(mut v: ui.View<Msg>, mut hint: str, key: str, w: f32, first: str, first_hint: str, first_on: bool, move one: Msg, second: str, second_hint: str, second_on: bool, move two: Msg) {
+    v.col(key, ui.Box { gap: 6.0, align: ui.Align.Center }) { mut v =>
+        worded(mut v, mut hint, "a", first_hint, first, w, first_on, ui.Font.sized(12.0, VIEW_FACE), move one)
+        worded(mut v, mut hint, "b", second_hint, second, w, second_on, ui.Font.sized(12.0, VIEW_FACE), move two)
+    }
+}
+
+priv fn review_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, comment: ui.Id) {
+    group(mut v, "proofing", "Proofing", 148.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "spelling", "Spelling", .Spelling, 62.0, Msg.Review { what: REVIEW_SPELLING, page: page })
+            large(mut v, mut hint, "count", "Word Count", .WordCount, 80.0, Msg.Review { what: REVIEW_WORD_COUNT, page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "comments", "Comments", 350.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "new", "New Comment", .CommentNew, 90.0, Msg.CommentOpen { mode: COMMENT_NEW, field: comment })
+            large(mut v, mut hint, "delete", "Delete", .CommentDelete, 52.0, Msg.CommentDelete { page: page })
+            pair(mut v, mut hint, "write", 58.0, "Edit", "Change the comment", false, Msg.CommentOpen { mode: COMMENT_EDIT, field: comment }, "Reply", "Answer the comment", false, Msg.CommentOpen { mode: COMMENT_REPLY, field: comment })
+            pair(mut v, mut hint, "state", 58.0, "Resolve", "Resolve or reopen the thread", false, Msg.CommentResolve { page: page }, "Show", "Show Comments", !s.hide_comments, Msg.Review { what: REVIEW_SHOW_COMMENTS, page: page })
+            pair(mut v, mut hint, "move", 68.0, "Previous", "Previous comment", false, Msg.Review { what: REVIEW_PREVIOUS_COMMENT, page: page }, "Next", "Next comment", false, Msg.Review { what: REVIEW_NEXT_COMMENT, page: page })
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "tracking", "Tracking", 104.0) { mut v =>
+        large(mut v, mut hint, "track", if s.ed.sheet.tracking { "Tracking: On" } else { "Track Changes" }, .Track, 100.0, Msg.Review { what: REVIEW_TRACK, page: page })
+    }
+    divider(mut v, "d3")
+    group(mut v, "changes", "Changes", 290.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "accept", "Accept", .Accept, 56.0, Msg.Review { what: REVIEW_ACCEPT, page: page })
+            large(mut v, mut hint, "reject", "Reject", .Reject, 56.0, Msg.Review { what: REVIEW_REJECT, page: page })
+            pair(mut v, mut hint, "all", 80.0, "Accept All", "Accept all changes", false, Msg.Review { what: REVIEW_ACCEPT_ALL, page: page }, "Reject All", "Reject all changes", false, Msg.Review { what: REVIEW_REJECT_ALL, page: page })
+            pair(mut v, mut hint, "move", 68.0, "Previous", "Previous change", false, Msg.Review { what: REVIEW_PREVIOUS_CHANGE, page: page }, "Next", "Next change", false, Msg.Review { what: REVIEW_NEXT_CHANGE, page: page })
+        }
+    }
+    divider(mut v, "d4")
+}
+
 /// A box that opens a list, showing what is chosen now.
 priv fn combo(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, text: str, w: f32, move msg: Msg) {
     if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
@@ -585,15 +815,17 @@ priv fn tabs(s: State, mut v: ui.View<Msg>, mut hint: str, tab: u8, page: ui.Id)
         tool(mut v, mut hint, "qundo", "Undo (Ctrl+Z)", .Undo, false, Msg.Command { act: Act.Undo, page: page })
         tool(mut v, mut hint, "qredo", "Redo (Ctrl+Y)", .Redo, false, Msg.Command { act: Act.Redo, page: page })
         v.rect("space", sized_box(18.0, 1.0))
-        let names: [str; 6] = ["File", "Home", "Insert", "Layout", "View", "Table Layout"]
-        let count: u64 = if s.ed.in_table() { 6 } else { 5 }
+        // By tab number; `order` is how they stand, Review before View as in Word.
+        let names: [str; 8] = ["File", "Home", "Insert", "Layout", "View", "Table Layout", "Review", "References"]
+        let order: [u8; 8] = [TAB_FILE, TAB_HOME, TAB_INSERT, TAB_LAYOUT, TAB_REFERENCES, TAB_REVIEW, TAB_VIEW, TAB_TABLE]
+        let count: u64 = if s.ed.in_table() { 8 } else { 7 }
         for i in 0..count {
-            let id = i.to_u32().to_u8()
+            let id = order[i]
             let shown = id == tab
             let look = v.style(ui.Style { bg: if shown { .Some(grey(51u8)) } else { .None }, hover_bg: .Some(grey(if shown { 51u8 } else { 60u8 })) })
-            let w: f32 = if i == 5 { 100.0 } else { 62.0 }
+            let w: f32 = if id == TAB_TABLE { 100.0 } else if id == TAB_REFERENCES { 82.0 } else { 62.0 }
             v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: TAB_H }, align: ui.Align.Center, justify: ui.Justify.Center, gap: 2.0, style: look }) { mut v =>
-                label(mut v, "name", names[i].clone(), w - 4.0, 18.0, grey(if shown { 255u8 } else { 205u8 }), ui.Font.sized(13.0, if shown { VIEW_FACE + 1u8 } else { VIEW_FACE }))
+                label(mut v, "name", names[id.to_u64()].clone(), w - 4.0, 18.0, grey(if shown { 255u8 } else { 205u8 }), ui.Font.sized(13.0, if shown { VIEW_FACE + 1u8 } else { VIEW_FACE }))
                 let under = v.style(ui.Style { bg: if shown { .Some(accent()) } else { .None } })
                 v.rect("under", ui.Box { w: ui.Sizing.Fixed { pt: 28.0 }, h: ui.Sizing.Fixed { pt: 2.0 }, style: under })
             }
@@ -774,20 +1006,29 @@ priv fn view_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
 }
 
 priv fn table_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
-    group(mut v, "rows", "Rows", 150.0) { mut v =>
+    group(mut v, "rows", "Rows", 246.0) { mut v =>
         v.row("row", ui.Box { gap: 4.0 }) { mut v =>
-            large(mut v, mut hint, "addrow", "Insert Row", .RowAdd, 70.0, Msg.Command { act: Act.Table { what: TableAct.AddRow }, page: page })
+            large(mut v, mut hint, "above", "Insert Above", .RowAbove, 80.0, Msg.Command { act: Act.Table { what: TableAct.RowAbove }, page: page })
+            large(mut v, mut hint, "addrow", "Insert Below", .RowAdd, 80.0, Msg.Command { act: Act.Table { what: TableAct.AddRow }, page: page })
             large(mut v, mut hint, "droprow", "Delete Row", .RowRemove, 70.0, Msg.Command { act: Act.Table { what: TableAct.RemoveRow }, page: page })
         }
     }
     divider(mut v, "d1")
-    group(mut v, "columns", "Columns", 180.0) { mut v =>
+    group(mut v, "columns", "Columns", 250.0) { mut v =>
         v.row("row", ui.Box { gap: 4.0 }) { mut v =>
-            large(mut v, mut hint, "addcol", "Insert Column", .ColumnAdd, 86.0, Msg.Command { act: Act.Table { what: TableAct.AddColumn }, page: page })
+            large(mut v, mut hint, "left", "Insert Left", .ColumnLeft, 72.0, Msg.Command { act: Act.Table { what: TableAct.ColumnLeft }, page: page })
+            large(mut v, mut hint, "addcol", "Insert Right", .ColumnAdd, 76.0, Msg.Command { act: Act.Table { what: TableAct.AddColumn }, page: page })
             large(mut v, mut hint, "dropcol", "Delete Column", .ColumnRemove, 86.0, Msg.Command { act: Act.Table { what: TableAct.RemoveColumn }, page: page })
         }
     }
     divider(mut v, "d2")
+    group(mut v, "cells", "Merge", 150.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "merge", "Merge Cells", .Merge, 72.0, Msg.Command { act: Act.Table { what: TableAct.Merge }, page: page })
+            large(mut v, mut hint, "split", "Split Cells", .Split, 72.0, Msg.Command { act: Act.Table { what: TableAct.Split }, page: page })
+        }
+    }
+    divider(mut v, "d3")
 }
 
 priv fn status_bar(s: State, mut v: ui.View<Msg>, hint: str, page: ui.Id) {
@@ -1003,6 +1244,7 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
     let search = center.child("nav").child("search")
     let put_with = center.child("nav").child("with")
     let address = v.scope_id().child("window").child("root").child("linkbar").child("address")
+    let comment = v.scope_id().child("window").child("root").child("commentbar").child("comment")
     // The first box of the margins bar.
     let margin = v.scope_id().child("window").child("root").child("marginbar").child("m0")
 
@@ -1014,12 +1256,16 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
     // Ctrl+H, Word's Replace: to the box still to be filled in.
     v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods { cmd: true }, Msg.Find { page: page, field: if s.query.is_empty() { search } else { put_with } })
     v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.LinkOpen { field: address })
+    v.key(ui.KeyIn.Char { ch: 'm' }, ui.Mods { cmd: true, opt: true }, Msg.CommentOpen { mode: COMMENT_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, Msg.NoteOpen { mode: FOOTNOTE_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, opt: true }, Msg.NoteOpen { mode: ENDNOTE_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, Msg.Review { what: REVIEW_TRACK, page: page })
     v.key(ui.KeyIn.PageDown, ui.Mods { cmd: true }, Msg.FindStep { forward: true, page: page })
     v.key(ui.KeyIn.PageUp, ui.Mods { cmd: true }, Msg.FindStep { forward: false, page: page })
     if s.stale || s.nav == NAV_RESULTS || !s.found.is_empty() { refresh_found(mut s) }
 
     let asking = !(s.pending is .Nothing)
-    let height = v.vp().h - TAB_H - RIBBON_H - STATUS_H - (if asking { ASK_H } else { 0.0 }) - (if s.linking { ASK_H } else { 0.0 }) - (if s.setting { ASK_H } else { 0.0 })
+    let height = v.vp().h - TAB_H - RIBBON_H - STATUS_H - (if asking { ASK_H } else { 0.0 }) - (if s.linking { ASK_H } else { 0.0 }) - (if s.setting { ASK_H } else { 0.0 }) - (if s.tabbing { ASK_H } else { 0.0 }) - (if s.commenting != 0 { ASK_H } else { 0.0 })
     let room = if height > LINE_H * 2.0 { height } else { LINE_H * 2.0 }
     // A table's tab goes when the caret leaves the table.
     let tab = if s.tab == TAB_TABLE && !s.ed.in_table() { TAB_HOME } else { s.tab }
@@ -1034,11 +1280,15 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
                 if tab == TAB_HOME { home(s, mut v, mut hint, page, search, put_with) }
                 if tab == TAB_INSERT { insert_tab(s, mut v, mut hint, page, address) }
                 if tab == TAB_LAYOUT { layout_tab(mut v, mut hint, page) }
+                if tab == TAB_REFERENCES { references_tab(mut v, mut hint, page, comment) }
+                if tab == TAB_REVIEW { review_tab(s, mut v, mut hint, page, comment) }
                 if tab == TAB_VIEW { view_tab(s, mut v, mut hint, page) }
                 if tab == TAB_TABLE { table_tab(mut v, mut hint, page) }
             }
             if s.linking { link_bar(s, mut v, page) }
             if s.setting { margins_bar(s, mut v, page) }
+            if s.tabbing { tabs_bar(s, mut v, mut hint, page) }
+            if s.commenting != 0 { comment_bar(s, mut v, page) }
             if asking {
                 v.row("ask", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
                     v.text_box("q", "Save changes first?", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Hug, ui.StyleId.none())
@@ -1051,7 +1301,7 @@ pub fn draw(mut s: State, mut v: ui.View<Msg>) {
                 let pane = if s.nav != 0u8 { NAV_W } else { 0.0 }
                 if s.nav != 0u8 { draw_nav(s, mut v, room, page) }
                 let across = v.vp().w - pane
-                draw_page(mut s, mut v, room, across)
+                draw_page(mut s, mut v, room, across, comment)
             }
             status_bar(s, mut v, hint, page)
         }

@@ -222,7 +222,7 @@ priv fn draw_marking(mut page: std.bytes.Bytes, whole: str, inks: Vec<Vec<Ink>>,
     while off < line.end {
         let end = next_off(whole, off)
         let now = ink_at(inks, line.para, off)
-        let next = pen_step(pen, whole[off..end], now, line.hang, w)
+        let next = step_at(pen, whole, inks, line.para, off, end, line.tabs, w)
         if now.mark != 0u32 {
             let from = drawn_x(line, whole, pen, off)
             let wide = drawn_x(line, whole, next, end) - from
@@ -280,7 +280,7 @@ priv fn outline_text(mut page: std.bytes.Bytes, whole: str, inks: Vec<Vec<Ink>>,
             current = boxed
         }
         if done { break }
-        pen = pen_step(pen, whole[off..end], ink_at(inks, line.para, off), line.hang, w)
+        pen = step_at(pen, whole, inks, line.para, off, end, line.tabs, w)
         off = end
     }
 }
@@ -324,7 +324,7 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
         }
         if done { break }
         if now.pic_w > 0.0 && now.pic == 0 {
-            pen = pen_step(pen, piece, now, line.hang, w)
+            pen = step_at(pen, whole, inks, line.para, off, end, line.tabs, w)
             off = end
             continue
         }
@@ -339,11 +339,11 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
             page.push_byte(' ')
             push_length(mut page, y)
             page.push_str(" cm /Im${now.pic} Do Q\n")
-            pen = pen_step(pen, piece, now, line.hang, w)
+            pen = step_at(pen, whole, inks, line.para, off, end, line.tabs, w)
             off = end
             continue
         }
-        let next = pen_step(pen, piece, now, line.hang, w)
+        let next = step_at(pen, whole, inks, line.para, off, end, line.tabs, w)
         let x = drawn_x(line, whole, pen, off)
         if boxed != 0u8 {
             draw_check_box(mut page, boxed, left + x, y, now)
@@ -423,7 +423,15 @@ priv fn draw_box(mut page: std.bytes.Bytes, cell: CellBox, sheet: Geometry, heig
 priv fn draw_patch(mut page: std.bytes.Bytes, p: Patch, left: f32, top: f32, height: u64) {
     if p.color != 0u32 { color(mut page, p.color) }
     let x = left + p.x
-    rectangle(mut page, points(if x > 0.0 { x } else { 0.0 }), height - points(top + p.y + p.h), points(p.w), points(p.h))
+    if p.every <= 0.0 {
+        rectangle(mut page, points(if x > 0.0 { x } else { 0.0 }), height - points(top + p.y + p.h), points(p.w), points(p.h))
+    } else {
+        let at: f32 = p.every * 0.5
+        while at + p.piece <= p.w {
+            rectangle(mut page, points(if x + at > 0.0 { x + at } else { 0.0 }), height - points(top + p.y + p.h), points(p.piece), points(p.h))
+            at += p.every
+        }
+    }
     if p.color != 0u32 { color(mut page, 0u32) }
 }
 
@@ -747,6 +755,8 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let behind = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { behind.push(shaded[i]) }
+    let tabbed = tab_marks(looks, text.paragraphs, inks, lines, w)
+    for i in 0..tabbed.len() { behind.push(tabbed[i]) }
 
     let pages: Vec<Vec<u8>> = []
     let current = std.bytes.Bytes.new()

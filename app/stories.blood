@@ -14,9 +14,8 @@ pub struct Laid {
     pub height: f32,
 }
 
-/// Puts centre and right tabs where Word's Header and Footer styles have them, and
-/// gives a page number the width of its `digits`.
-priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, text_w: f32, digits: u64, w: Widths) {
+/// Gives a page number the width of its `digits`.
+priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, digits: u64) {
     for p in 0..text.paragraphs.len() {
         let line = text.paragraphs[p]
         let off: u64 = 0
@@ -30,41 +29,6 @@ priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, text_w: f32, digits: u64
             }
             off = to
         }
-        let style = text.paras[text.props[p].to_u64()].style
-        if !(style == "Header" || style == "Footer") { continue }
-        let x: f32 = 0.0
-        let tabs: u64 = 0
-        off = 0
-        while off < line.len() {
-            let to = next_off(line, off)
-            let piece = line[off..to]
-            if piece == "\n" {
-                x = 0.0
-                tabs = 0
-            } else if piece == "\t" && tabs < 2 {
-                // What follows, up to the next tab, is centred on the stop or ends at it.
-                let after: f32 = 0.0
-                let at = to
-                while at < line.len() {
-                    let end = next_off(line, at)
-                    let next = line[at..end]
-                    if next == "\t" || next == "\n" { break }
-                    after = advance(after, next, ink_at(inks, p, at), w)
-                    at = end
-                }
-                let target = if tabs == 0 { (text_w - after) * 0.5 } else { text_w - after - 0.5 }
-                if target > x + 1.0 {
-                    inks[p][off].fixed = target - x
-                    x = target
-                } else {
-                    x = advance(x, piece, ink_at(inks, p, off), w)
-                }
-                tabs += 1
-            } else {
-                x = advance(x, piece, ink_at(inks, p, off), w)
-            }
-            off = to
-        }
     }
 }
 
@@ -72,7 +36,7 @@ priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, text_w: f32, digits: u64
 pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, w: Widths) -> Laid {
     let (looks, inks) = rich_looks_in(text, library)
     let marks = list_marks(text, mut looks, inks, w)
-    set_widths(text, mut inks, page.text_w, digits, w)
+    set_widths(text, mut inks, digits)
     let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
     make_room(mut lines, marks)
     paginate(mut lines, looks, 1000000.0)
@@ -85,6 +49,8 @@ pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, 
     let fills = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { fills.push(shaded[i]) }
+    let tabbed = tab_marks(looks, text.paragraphs, inks, lines, w)
+    for i in 0..tabbed.len() { fills.push(tabbed[i]) }
     let height = last.y + last.h + room_under(looks, last.para)
     Laid { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, height: height }
 }
@@ -188,6 +154,8 @@ pub fn enter_story(mut s: State, kind: u64, page: u64) {
         return
     }
     let story = Editor.open_rich(story_text(s, at))
+    // Changes are recorded in the body only.
+    story.sheet.tracking = false
     let last = story.paragraphs.len() - 1
     story.caret = Pos { para: last, off: story.paragraphs[last].len() }
     story.anchor = story.caret
@@ -207,6 +175,8 @@ pub fn enter_story(mut s: State, kind: u64, page: u64) {
 /// of every kind of page that shows a number.
 priv fn add_line(mut s: State, at: u64, line: str) {
     let story = Editor.open_rich(story_text(s, at))
+    // Changes are recorded in the body only.
+    story.sheet.tracking = false
     let last = story.paragraphs.len() - 1
     story.caret = Pos { para: last, off: story.paragraphs[last].len() }
     story.anchor = story.caret

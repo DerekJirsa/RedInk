@@ -173,3 +173,58 @@ test "breaks survive a file being written and read as a whole" {
     assert read.sheet.last_start == "continuous"
     assert ends(Editor.open_rich(read.rich())) == ".|."
 }
+
+// ---------- inserting (docs/evidence/experiment_section_insert.ps1)
+
+priv fn three_parts() -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("first")
+    e.enter()
+    e.insert("second")
+    e.enter()
+    e.insert("third")
+    e
+}
+
+test "a break splits the paragraph, copies the section and says how the next one starts" {
+    let e = three_parts()
+    e.place(Pos { para: 1, off: 3 }, false)
+    assert e.insert_section("continuous")
+    assert e.paragraphs.len() == 4 && e.paragraphs[1] == "sec" && e.paragraphs[2] == "ond"
+    assert e.caret.para == 2 && e.caret.off == 0
+    assert e.break_of(1).contains("<w:pgSz") && start_kind(e.break_of(1)) == ""
+    assert e.sheet.last_start == "continuous"
+    // A second one before it takes what the caret's section had, and turns that one.
+    e.place(Pos { para: 1, off: 0 }, false)
+    assert e.insert_section("oddPage")
+    assert e.paragraphs[1] == "" && start_kind(e.break_of(1)) == ""
+    assert start_kind(e.break_of(2)) == "oddPage" && e.sheet.last_start == "continuous"
+    e.undo()
+    e.undo()
+    assert e.paragraphs.len() == 3 && e.sheet.last_start == ""
+}
+
+test "an inserted break is saved with how the last section starts" {
+    let e = three_parts()
+    e.place(Pos { para: 1, off: 0 }, false)
+    assert e.insert_section("evenPage")
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert back.sheet.last_start == "evenPage"
+    assert back.rich().paragraphs.len() == 4
+    // Into the file it came from, with another kind for the last section.
+    let open = Editor.open_rich(back.rich())
+    open.place(Pos { para: 2, off: 0 }, false)
+    assert open.insert_section("continuous")
+    let saved = save_docx(data.view_of(), open.rich())?
+    let made = write_sections(saved.view_of(), open.sheet.last_start)?
+    let again = read_docx(made.view_of())?
+    assert again.sheet.last_start == "continuous" && again.rich().paragraphs.len() == 5
+}
+
+test "no section break goes into a table" {
+    let e = three_parts()
+    e.insert_table(2, 2, 9000)
+    assert !e.insert_section("")
+}

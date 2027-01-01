@@ -1,0 +1,180 @@
+namespace redink
+
+// The cases Word's comments were measured on in docs/evidence/experiment_comments.ps1.
+
+priv fn remarked(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e
+}
+
+/// What a comment added with the caret at `off` of `text` covers.
+priv fn covered(text: str, off: u64) -> str {
+    let e = remarked(text)
+    e.place(Pos { para: 0, off: off }, false)
+    let spans = e.comment_span()
+    if spans.is_empty() { return "" }
+    text[spans[0].lo..spans[0].hi].clone()
+}
+
+/// The comments the text has, as "what@covered" with replies and resolved ones marked.
+priv fn threads(e: Editor) -> str {
+    let out = ""
+    for i in 0..e.sheet.comments.len() {
+        let c = e.sheet.comments[i].clone()
+        if e.comment_range(c.id) is .Some(range) {
+            let (from, to) = range
+            let reply = if c.parent.is_empty() { "" } else { ">" }
+            let done = if c.done { "!" } else { "" }
+            out.push("${reply}${comment_text(c.body)}${done}@${e.paragraphs[from.para][from.off..to.off]};")
+        }
+    }
+    out
+}
+
+/// `e` saved as a new document and read back.
+priv fn reopened(e: Editor) -> Editor fails { DocxError } {
+    let data = new_docx(e.rich())?
+    let doc = read_docx(data.view_of())?
+    Editor.open_rich(doc.rich())
+}
+
+/// The id of the comment that says `text`.
+priv fn saying(e: Editor, text: str) -> str {
+    let out = ""
+    for i in 0..e.sheet.comments.len() {
+        if comment_text(e.sheet.comments[i].body) == text && e.comment_range(e.sheet.comments[i].id) is .Some(_) { out = e.sheet.comments[i].id.clone() }
+    }
+    out
+}
+
+test "with nothing selected a comment covers the word the caret touches" {
+    assert covered("abcdef ghij", 2) == "abcdef"
+    assert covered("abcdef ghij", 6) == "abcdef"
+    assert covered("abcdef ghij", 7) == "ghij"
+    assert covered("abcdef ghij", 11) == "ghij"
+    assert covered("ab  cd", 3) == "ab"
+    assert covered("ab, cd", 3) == "ab"
+    assert covered("", 0) == ""
+    let e = remarked("")
+    assert !e.add_comment("nothing there", "A B")
+}
+
+test "a comment is added, answered, resolved and deleted, and Undo reaches each" {
+    let e = remarked("one two three")
+    e.place(Pos { para: 0, off: 5 }, false)
+    assert e.add_comment("Why?", "Ann Reader")
+    assert threads(e) == "Why?@two;"
+    let first = e.comment_here("")
+    e.reply_comment(first, "Because.", "Bo")
+    assert threads(e) == "Why?@two;>Because.@two;"
+    e.resolve_comment(e.comment_here(""))
+    assert threads(e) == "Why?!@two;>Because.!@two;"
+    e.undo()
+    assert threads(e) == "Why?@two;>Because.@two;"
+    e.edit_comment(saying(e, "Why?"), "How so?")
+    assert threads(e) == ">Because.@two;How so?@two;"
+    // Deleting the first of a thread takes its replies.
+    e.delete_comment(saying(e, "How so?"))
+    assert threads(e) == "" && e.comment_here("") == ""
+    e.undo()
+    assert threads(e) == ">Because.@two;How so?@two;"
+    e.delete_comment(saying(e, "Because."))
+    assert threads(e) == "How so?@two;"
+}
+
+test "comments go into a new file and come back with their threads" {
+    let e = remarked("one two three")
+    e.place(Pos { para: 0, off: 1 }, false)
+    assert e.add_comment("A <b> & \"c\"", "Ann")
+    e.reply_comment(e.comment_here(""), "Yes", "Bo")
+    e.resolve_comment(e.comment_here(""))
+    let back = match try reopened(e) {
+        .Ok(b) => move b,
+        .Err(_) => remarked(""),
+    }
+    assert threads(back) == "A <b> & \"c\"!@one;>Yes!@one;"
+    assert back.sheet.comments[0].author == "Ann"
+}
+
+/// A file with two comments, then saved again with one deleted and one changed.
+priv fn commented_again() -> Editor fails { DocxError } {
+    let e = remarked("one two three")
+    e.place(Pos { para: 0, off: 1 }, false)
+    let _ = e.add_comment("stays", "Ann")
+    e.place(Pos { para: 0, off: 5 }, false)
+    let _ = e.add_comment("goes", "Ann")
+    let first = new_docx(e.rich())?
+    let doc = read_docx(first.view_of())?
+    let again = Editor.open_rich(doc.rich())
+    again.delete_comment(saying(again, "goes"))
+    again.edit_comment(saying(again, "stays"), "changed")
+    again.place(Pos { para: 0, off: 10 }, false)
+    let _ = again.add_comment("added", "Bo")
+    let second = save_docx(first.view_of(), again.rich())?
+    // Saving over the saved copy adds nothing twice.
+    let third = save_docx(second.view_of(), again.rich())?
+    let last = read_docx(third.view_of())?
+    Editor.open_rich(last.rich())
+}
+
+test "saving into a file that has comments adds, changes and removes them in its part" {
+    let back = match try commented_again() {
+        .Ok(b) => move b,
+        .Err(_) => remarked(""),
+    }
+    assert threads(back) == "changed@one;added@three;"
+    assert back.sheet.comments.len() == 2
+}
+
+test "the comment bar and buttons act on the comment at the caret" {
+    let s = blank()
+    assert !open_comment_bar(mut s, COMMENT_NEW)
+    assert s.status == "Select some text to comment on"
+    s.ed.insert("one two")
+    assert !open_comment_bar(mut s, COMMENT_REPLY)
+    assert s.status == "Click a comment or its text first"
+    assert open_comment_bar(mut s, COMMENT_NEW)
+    apply_comment(mut s)
+    assert s.commenting == COMMENT_NEW && s.status == "Type the comment"
+    s.comment_draft = "Why?"
+    apply_comment(mut s)
+    assert s.commenting == 0u8 && !s.chosen.is_empty() && s.modified()
+    assert open_comment_bar(mut s, COMMENT_EDIT)
+    assert s.comment_draft == "Why?"
+    s.comment_draft = "Why not?"
+    apply_comment(mut s)
+    assert open_comment_bar(mut s, COMMENT_REPLY)
+    assert s.comment_draft.is_empty()
+    s.comment_draft = "Because"
+    apply_comment(mut s)
+    let root = s.ed.comment_here("")
+    pick_comment(mut s, root)
+    assert s.chosen == root && s.ed.selected_text() == "two"
+    change_comment(mut s, false)
+    let now = s.ed.comment_here("")
+    let .Some(i) = comment_at(s.ed.sheet, now) else { assert false
+        return }
+    assert s.ed.sheet.comments[i].done && comment_text(s.ed.sheet.comments[i].body) == "Why not?"
+    change_comment(mut s, true)
+    assert s.ed.comment_here("").is_empty()
+    // Not in a header or footer.
+    s.part = 1
+    assert !open_comment_bar(mut s, COMMENT_NEW)
+    assert s.status == "Comments go in the body"
+}
+
+test "an edited comment's card stays above its replies" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("one two")
+    assert e.add_comment("Root", "Tester")
+    e.reply_comment(e.comment_here(""), "Answer", "Tester")
+    e.edit_comment(e.comment_here(""), "Root again")
+    // The edited copy is last in the sheet's list, after the reply.
+    let last = e.sheet.comments.len() - 1
+    let found: Vec<u64> = [last - 1, last]
+    let order = in_threads(e.sheet, found)
+    assert order[0] == last && order[1] == last - 1
+}

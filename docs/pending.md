@@ -14,9 +14,18 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Text colour, highlight and hyperlinks (25)
 - [x] Page layout: margins, paper size, orientation (26)
 - [x] Spell check (27)
-- [ ] Footnotes
-- [ ] Comments
-- [ ] Track changes (last, since it affects every kind of edit)
+- [x] Footnotes and endnotes: insert, edit, delete (39)
+- [x] Comments: insert, edit, reply, resolve, delete (38)
+- [x] Track changes: record insertions and deletions, accept and reject (40)
+- [x] Review tab: Spelling, Word Count, comment and change navigation (40)
+- [ ] Track changes, the rest: formatting, paragraph settings, table rows and columns, headers and
+  footers; a deletion inside another person's insertion keeps only the deletion (40)
+- [ ] Review tab, the rest: Display for Review, Reviewing pane, Compare, Restrict Editing, Thesaurus,
+  Translate, Language, Read Aloud, Accessibility (40)
+
+- [x] Tab stops: shown, set on the ruler and in the Tabs bar, with leaders (41)
+- [ ] Tabs, the rest: `w:ptab`, a selection that covers a leader hides it, Decimal with a comma as
+  the separator, dialog for the default stop distance (41)
 
 ## Real Word documents (28), worst first
 
@@ -29,17 +38,24 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Edit around fields (a table of contents, a date) (30)
 - [ ] Insert and update fields; shade them as Word does
 - [x] Next-page section breaks: show them and edit the paragraph that holds one (31)
-- [ ] Insert section breaks; each section's own paper, margins and headers
+- [x] Insert section breaks (44)
+- [ ] Each section's own paper, margins and headers (44)
 - [x] Edit the paragraph a floating picture or text box hangs from; show them (32)
-- [ ] Move, resize, insert and delete floating objects; edit a text box's text
+- [x] Resize, move and delete pictures, inline and floating (42)
+- [ ] Insert floating objects and change wrapping; edit a text box's text
 - [ ] Floating objects: wrap earlier paragraphs and table cells, tight wrap by outline, widow control,
   other shapes, text box fill and line, objects in headers and footers
 - [x] Show footnote numbers and notes, and comments (33)
-- [ ] Insert, edit and delete notes and comments; replies and resolved comments
+- [x] Insert, edit and delete comments; replies and resolved comments (38)
+- [x] Insert, edit and delete footnotes and endnotes (39)
+- [ ] Notes: type in place at the foot of the page, keep formatting when editing, Note options,
+  Previous Footnote and endnote navigation (39)
+- [ ] Comments: dates, formatted text and paragraphs when editing, one card for a thread, comments in
+  headers and footers (38)
 - [ ] Notes: number formats and restarts, splitting a long footnote over pages, footnotes in table cells
   or beside floating objects, spelling of a word with a note number inside it
 - [x] Show tracked changes and equations and edit around them; Enter in content controls; the check box in PDF (34)
-- [ ] Accept and reject changes; a colour for each author; moved text and formatting changes
+- [ ] Changes: a colour for each author; show moved text and formatting changes (34, 40)
 - [ ] Typeset, insert and edit equations
 - [ ] Content controls inside a line; tick a check box; tables inside a control
 - [x] Try sample documents, one of 36 pages (35)
@@ -53,8 +69,10 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+- [ ] Track changes (40): paste and replace while tracking, deleting across table cells, a document
+  with another person's changes
 - [ ] Notes and comments (33): footnotes at the foot of a page by eye in the window, typing beside a note
-  number and inside commented text, Cut and Paste, comments at other zoom levels
+  number and inside commented text, Cut and Paste, clicking a card at other zoom levels
 - [ ] Floating objects (32): Enter, Backspace and deleting beside one by eye, a picture on page 2, the
   exported PDF, a text box while a header is edited
 - [ ] Section breaks (31): Delete before a break, Enter beside one, even, odd and continuous breaks by eye,
@@ -121,7 +139,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Text and paragraphs (15 to 17)
 
-- [ ] Tab stops set in the file, character-based indents, right-to-left text, distributed alignment
+- [ ] Character-based indents, right-to-left text, distributed alignment
 - [ ] Columns, page settings of earlier sections
 - [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
 
@@ -133,8 +151,10 @@ These have automated tests or were built, but were not confirmed in a real windo
 ### Tables and pictures (18, 19)
 
 - [ ] Resize columns to their contents; row height, shading, cell margins and alignment
-- [ ] Merge and split cells; add and remove columns in merged tables; tables inside tables
-- [ ] Resize, crop and wrap text around pictures; GIF, BMP and EMF
+- [x] Merge and split cells; add and remove columns in merged tables (43)
+- [ ] Tables (43): split into rows, drag the left edge, resize pointer over borders, clip exact-height rows,
+  keep the caret out of merged-over cells, tables inside tables
+- [ ] Crop, rotate and change the wrapping of pictures; nudge with the arrow keys; GIF, BMP and EMF (42)
 
 ### Clipboard and safety (11, 19)
 

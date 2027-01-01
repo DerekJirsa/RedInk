@@ -1,0 +1,232 @@
+namespace redink
+
+// Inserting and editing footnotes and endnotes, and writing their parts. What Word 16.0
+// writes is in docs/evidence/experiment_footnote_edit.ps1.
+//
+// A note is the run its number in the text carries. Every change is made to the text, so
+// that Undo reaches it: an edited note is a new copy under a new id, and a deleted one is
+// an id no number has. The list of notes only grows until the file is written.
+
+priv const NOTE_TYPES: str = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+priv const NOTE_LINKS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+pub fn kind_word(end: bool) -> str { if end { "endnote" } else { "footnote" } }
+
+priv fn reference_style(end: bool) -> str { if end { "EndnoteReference" } else { "FootnoteReference" } }
+
+/// What names a note wherever one string has to.
+pub fn note_key(end: bool, id: str) -> str { "${if end { "e" } else { "f" }}:${id}" }
+
+priv fn next_note(sheet: Sheet) -> u64 {
+    let top = sheet.note_floor
+    for i in 0..sheet.notes.len() {
+        let found: Option<u64> = try std.num.parse_u64(sheet.notes[i].id)
+        let n = found ?? 0
+        if n > top { top = n }
+    }
+    top + 1
+}
+
+priv fn reference_run(end: bool, id: str) -> str {
+    "<w:r><w:rPr><w:rStyle w:val=\"${reference_style(end)}\"/></w:rPr><w:${kind_word(end)}Reference w:id=\"${id}\"/></w:r>"
+}
+
+/// A note saying `text`, as Word writes one: its number, a space, the words.
+pub fn note_xml(end: bool, text: str) -> str {
+    let style = if end { "EndnoteText" } else { "FootnoteText" }
+    let safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    "<w:p><w:pPr><w:pStyle w:val=\"${style}\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"${reference_style(end)}\"/></w:rPr><w:${kind_word(end)}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> ${safe}</w:t></w:r></w:p>"
+}
+
+/// The words of a note, without the space after its number.
+pub fn note_words(sheet: Sheet, end: bool, id: str) -> str {
+    for i in 0..sheet.notes.len() {
+        if sheet.notes[i].end != end || sheet.notes[i].id != id { continue }
+        let words = comment_text(sheet.notes[i].body)
+        let from: u64 = 0
+        while from < words.len() && words.byte(from) == ' ' { from += 1 }
+        return words[from..words.len()].clone()
+    }
+    ""
+}
+
+/// The note whose number is selected or beside the caret.
+pub fn Editor.note_here(e: Editor) -> Option<NoteRef> {
+    let refs = note_refs(e.rich())
+    let (from, to) = e.ordered()
+    for i in 0..refs.len() {
+        let after = refs[i].off + NOTE_MARK.len()
+        let starts_in = refs[i].para > from.para || (refs[i].para == from.para && after >= from.off)
+        let ends_in = refs[i].para < to.para || (refs[i].para == to.para && refs[i].off <= to.off)
+        if starts_in && ends_in { return .Some(NoteRef { para: refs[i].para, off: refs[i].off, end: refs[i].end, number: refs[i].number, id: refs[i].id.clone() }) }
+    }
+    .None
+}
+
+/// Gives the document Word's two styles for a kind of note, where it lacks them.
+priv fn Editor.define_note_styles(mut e: Editor, end: bool) {
+    let both = "<w:styles xmlns:w=\"${WORD_NS}\">${note_text_style(end)}${note_reference_style(end)}</w:styles>"
+    let made = parse_sheet(both)
+    for i in 0..made.list.len() {
+        if e.sheet.find(made.list[i].id) is .None { e.sheet.list.push(made.list[i].clone()) }
+    }
+}
+
+/// A new footnote, or with `end` endnote, saying `text`: its number goes after the
+/// selection, as in Word.
+pub fn Editor.add_note(mut e: Editor, end: bool, text: str) {
+    let (_, to) = e.ordered()
+    e.place(to, false)
+    let typed = e.typing_format()
+    let outside = e.outside_links(typed)
+    let at = e.outside_fields(outside)
+    let id = "${next_note(e.sheet)}"
+    e.sheet.notes.push(NoteText { id: id.clone(), end: end, body: note_xml(end, text), fresh: true })
+    e.checkpoint(false)
+    e.keep_anchored()
+    e.pending = .None
+    let start = e.caret
+    e.splice(NOTE_MARK, at)
+    // Typed text never carries a note, so the mark is given it afterwards.
+    let row = e.styles[start.para].clone()
+    let comments = e.formats[row[start.off].to_u64()].comments.clone()
+    // The number is raised by its style, which the document may not have yet.
+    e.define_note_styles(end)
+    let mark = intern(mut e.formats, Format { rpr: "<w:rPr><w:rStyle w:val=\"${reference_style(end)}\"/></w:rPr>", note: reference_run(end, id), comments: move comments })
+    for k in start.off..start.off + NOTE_MARK.len() { row[k] = mark }
+    e.styles[start.para] = move row
+    e.track_new(start, e.caret)
+}
+
+/// Changes what a note says. Its words lose their formatting.
+pub fn Editor.edit_note(mut e: Editor, end: bool, old: str, text: str) {
+    if note_words(e.sheet, end, old) == text { return }
+    let id = "${next_note(e.sheet)}"
+    e.sheet.notes.push(NoteText { id: id.clone(), end: end, body: note_xml(end, text), fresh: true })
+    e.checkpoint(false)
+    let run = reference_run(end, id)
+    for p in 0..e.paragraphs.len() {
+        let row = e.styles[p].clone()
+        for k in 0..e.paragraphs[p].len() {
+            let n = row[k].to_u64()
+            if e.formats[n].note.is_empty() { continue }
+            let .Some((was_end, was)) = note_of(e.formats[n].note) else { continue }
+            if was_end != end || was != old { continue }
+            let next = Format { flags: e.formats[n].flags, set: e.formats[n].set, size: e.formats[n].size, rpr: e.formats[n].rpr.clone(), link: e.formats[n].link, field: e.formats[n].field, note: run.clone(), comments: e.formats[n].comments.clone(), change: e.formats[n].change }
+            row[k] = intern(mut e.formats, move next)
+        }
+        e.styles[p] = move row
+    }
+}
+
+/// Puts the caret after the next footnote's number, going round to the first.
+pub fn Editor.next_footnote(mut e: Editor) -> bool {
+    let refs = note_refs(e.rich())
+    let first: Option<Pos> = .None
+    for i in 0..refs.len() {
+        if refs[i].end { continue }
+        let after = Pos { para: refs[i].para, off: refs[i].off + NOTE_MARK.len() }
+        if first is .None { first = .Some(after) }
+        if after.para > e.caret.para || (after.para == e.caret.para && after.off > e.caret.off) {
+            e.place(after, false)
+            return true
+        }
+    }
+    let .Some(to) = first else { return false }
+    e.place(to, false)
+    true
+}
+
+// ---------- the parts of the file
+
+/// The ids that `element` elements of `xml` give, whatever their prefix.
+pub fn ids_referred(xml: str, element: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pieces = xml.split("${element} ")
+    for i in 1..pieces.len() {
+        let piece = pieces[i]
+        let .Ok(close) = try piece.find(">") else { continue }
+        let tag = "<a ${piece[0..close]}>"
+        if attr_of(tag, "id") is .Some(id) { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn note_element(n: NoteText) -> str { "<w:${kind_word(n.end)} w:id=\"${n.id}\">${n.body}</w:${kind_word(n.end)}>" }
+
+/// A new notes part, with the two lines Word's separators are.
+priv fn new_part(end: bool, notes: str) -> str {
+    let word = kind_word(end)
+    let lines = ""
+    for kind in ["separator", "continuationSeparator"] {
+        let id = if kind == "separator" { "-1" } else { "0" }
+        lines.push("<w:${word} w:type=\"${kind}\" w:id=\"${id}\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:${kind}/></w:r></w:p></w:${word}>")
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:${word}s xmlns:w=\"${WORD_NS}\">${lines}${notes}</w:${word}s>"
+}
+
+/// Adds Word's two styles for a kind of note, unless the document has them.
+priv fn add_note_styles(mut archive: zip.Archive, body_path: str, end: bool) fails { DocxError } {
+    let .Some(path) = related(archive, body_path, "/styles") else { return }
+    let .Some(part) = part_text(archive, path) else { return }
+    let sheet = parse_sheet(part)
+    let (head, kids, tail) = taken_apart(part)
+    let body = head.clone()
+    for i in 0..kids.len() { body.push(kids[i]) }
+    let more = ""
+    if sheet.find(if end { "EndnoteText" } else { "FootnoteText" }) is .None { more.push(note_text_style(end)) }
+    if sheet.find(reference_style(end)) is .None { more.push(note_reference_style(end)) }
+    if more.is_empty() { return }
+    body.push(more)
+    body.push(tail)
+    add_part(mut archive, path, body)?
+}
+
+priv fn sync_kind(mut archive: zip.Archive, body_path: str, sheet: Sheet, used: Vec<str>, end: bool) fails { DocxError } {
+    let word = kind_word(end)
+    let existing = related(archive, body_path, "/${word}s")
+    let part = ""
+    if existing is .Some(path) {
+        let .Some(found) = part_text(archive, path) else { fail DocxError.Unsupported }
+        part = found.clone()
+    }
+    let (head, kids, tail) = taken_apart(part)
+    let have: Vec<str> = []
+    for i in 0..kids.len() { have.push(attr_of(kids[i], "id") ?? "") }
+
+    // Those the text uses that the part lacks: new ones, and any an earlier save took out
+    // before an Undo brought it back. And those no longer used.
+    let more = ""
+    let gone: Vec<str> = []
+    for i in 0..sheet.notes.len() {
+        if sheet.notes[i].end != end { continue }
+        let id = sheet.notes[i].id.clone()
+        if !used.contains(id) {
+            gone.push(id.clone())
+        } else if !have.contains(id) {
+            more.push(note_element(sheet.notes[i]))
+        }
+    }
+
+    if existing is .Some(path) {
+        let body = head.clone()
+        let changed = !more.is_empty()
+        for i in 0..kids.len() {
+            if attr_of(kids[i], "type") is .None && gone.contains(attr_of(kids[i], "id") ?? "") { changed = true } else { body.push(kids[i]) }
+        }
+        body.push(more)
+        body.push(tail)
+        if changed { add_part(mut archive, path, body)? }
+    } else if !more.is_empty() {
+        add_linked_part(mut archive, body_path, "${word}s.xml", "${NOTE_TYPES}${word}s+xml", "${NOTE_LINKS}${word}s", "rIdRedInk${word}s", new_part(end, more))?
+    }
+    if !more.is_empty() { add_note_styles(mut archive, body_path, end)? }
+}
+
+/// Brings the notes parts in line with the body as it is now written.
+pub fn sync_notes(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+    if text.sheet.notes.is_empty() { return }
+    let .Some(body) = part_text(archive, body_path) else { fail DocxError.Unsupported }
+    sync_kind(mut archive, body_path, text.sheet, ids_referred(body, "footnoteReference"), false)?
+    sync_kind(mut archive, body_path, text.sheet, ids_referred(body, "endnoteReference"), true)?
+}

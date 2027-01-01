@@ -174,3 +174,93 @@ pub fn turned_page(on: u64, turn: u8) -> u64 {
     if (turn == 2u8 && next % 2 == 0) || (turn == 3u8 && next % 2 == 1) { return next + 1 }
     next
 }
+
+// ---------- inserting (docs/evidence/experiment_section_insert.ps1)
+
+/// `section` starting the way `kind` says: "continuous", "evenPage", "oddPage", or empty
+/// for a new page.
+pub fn with_start(section: str, kind: str) -> str {
+    let kids = children(section)
+    // What a section lists before its type.
+    let lead = ""
+    let rest = ""
+    for i in 0..kids.len() {
+        let name = kids[i].name.clone()
+        if name == "type" { continue }
+        let element = section[kids[i].start..kids[i].end].clone()
+        if name == "headerReference" || name == "footerReference" || name == "footnotePr" || name == "endnotePr" {
+            lead.push(element)
+        } else {
+            rest.push(element)
+        }
+    }
+    let own = if kind.is_empty() { "" } else { "<w:type w:val=\"${kind}\"/>" }
+    "<w:sectPr>${lead}${own}${rest}</w:sectPr>"
+}
+
+/// Ends a section at the caret: the paragraph splits there, the first half takes a copy
+/// of the settings of the section the caret was in, and what follows the break starts
+/// as `kind` says. False in a table or a content control.
+pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
+    if e.in_table() || e.control(e.caret.para) != 0 { return false }
+    let typed = e.typing_format()
+    let format = bare(mut e.formats, typed)
+    e.checkpoint(false)
+    e.drop_selection()
+    let at = e.caret
+    // The section the caret is in ends at the next break, or with the body.
+    let ends: Option<u64> = .None
+    for p in at.para..e.paragraphs.len() {
+        if !e.break_of(p).is_empty() {
+            ends = .Some(p)
+            break
+        }
+    }
+    let copied = ""
+    if ends is .Some(p) {
+        copied = e.break_of(p)
+        let end = e.paragraphs[p].len()
+        let row = e.styles[p].clone()
+        let turned = with_start(copied, kind)
+        row[end] = with_section(mut e.formats, row[end], turned)
+        e.styles[p] = move row
+    } else {
+        let body = if e.sheet.last_section.is_empty() { "<w:sectPr>${page_elements(e.page)}</w:sectPr>" } else { e.sheet.last_section.clone() }
+        copied = with_start(body, e.sheet.last_start)
+        e.sheet.last_start = kind.clone()
+    }
+    let anchors = e.anchors_of(at.para)
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..e.paragraphs.len() {
+        if i != at.para {
+            paragraphs.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            props.push(e.props[i])
+            continue
+        }
+        let text = e.paragraphs[i].clone()
+        paragraphs.push(text[0..at.off].clone())
+        paragraphs.push(text[at.off..text.len()].clone())
+        let first: Vec<u32> = []
+        for k in 0..at.off { first.push(e.styles[i][k]) }
+        first.push(with_section(mut e.formats, format, copied))
+        styles.push(move first)
+        let second: Vec<u32> = []
+        for k in at.off..text.len() + 1 { second.push(e.styles[i][k]) }
+        styles.push(move second)
+        props.push(e.props[i])
+        props.push(e.props[i])
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    // Objects stay with the first half, unless the split is before everything.
+    if at.off > 0 && !anchors.is_empty() {
+        e.set_anchors(at.para, anchors)
+        e.set_anchors(at.para + 1, "")
+    }
+    e.go(Pos { para: at.para + 1, off: 0 })
+    true
+}

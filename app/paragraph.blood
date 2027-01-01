@@ -62,6 +62,7 @@ pub fn kept_settings(rest: str) -> str {
     // Borders and shading stand by themselves.
     out.push(setting(rest, "pBdr"))
     out.push(setting(rest, "shd"))
+    out.push(setting(rest, "tabs"))
     let ind = setting(rest, "ind")
     if !ind.is_empty() {
         let attrs = ""
@@ -204,6 +205,14 @@ pub const MARK_HANGING: u8 = 2
 pub const MARK_LEFT: u8 = 3
 pub const MARK_RIGHT: u8 = 4
 
+/// A tab stop being dragged, a click where one is to be set, and the button that picks
+/// the kind of the next one.
+pub const MARK_TAB: u8 = 5
+pub const MARK_NEW_TAB: u8 = 6
+pub const MARK_STOP_KIND: u8 = 7
+/// Where a stop dragged off the ruler is.
+pub const TAB_OFF: i64 = -1000000
+
 /// A ruler marker let go at `at`: twentieths of a point from the left edge of the text,
 /// or for the right indent from the right edge. As in Word, the first-line marker moves
 /// the first line alone, the hanging marker the other lines alone, and the box under
@@ -238,4 +247,146 @@ priv fn Editor.right_to(mut e: Editor, p: u64, right: i64) {
     element.push("/>")
     let next = with_child(rest, "ind", element)
     e.keep(p, move next)
+}
+
+// ---------- tab stops
+
+priv fn stop_name(kind: u8) -> str {
+    if kind == STOP_CENTER { "center" } else if kind == STOP_RIGHT { "right" } else if kind == STOP_DECIMAL { "decimal" } else if kind == STOP_BAR { "bar" } else if kind == STOP_CLEAR { "clear" } else { "left" }
+}
+
+priv fn lead_name(lead: u8) -> str {
+    if lead == LEAD_DOT { "dot" } else if lead == LEAD_HYPHEN { "hyphen" } else if lead == LEAD_UNDERSCORE { "underscore" } else if lead == LEAD_HEAVY { "heavy" } else if lead == LEAD_MIDDLE_DOT { "middleDot" } else { "" }
+}
+
+/// A stop as it is written: where, in twentieths of a point, and what.
+@derive(Copy)
+struct StopEntry {
+    at: i64,
+    kind: u8,
+    lead: u8,
+}
+
+/// What the paragraph itself says about stops.
+priv fn own_stops(rest: str) -> Vec<StopEntry> {
+    let out: Vec<StopEntry> = []
+    let element = setting(rest, "tabs")
+    if element.is_empty() { return out }
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name != "tab" { continue }
+        let tab = element[kids[i].start..kids[i].end].clone()
+        let pos = value_of(tab, "pos")
+        let below = pos.starts_with("-")
+        let digits = if below { pos[1..pos.len()].clone() } else { pos.clone() }
+        let n = std.num.parse_u64(digits) catch { _ => continue }
+        if n > 31680 { continue }
+        let at = n.to_u32().to_i64()
+        out.push(StopEntry { at: if below { 0 - at } else { at }, kind: stop_kind(value_of(tab, "val")), lead: lead_kind(value_of(tab, "leader")) })
+    }
+    out
+}
+
+/// Writes `stops` as the paragraph's own, in order of place.
+priv fn Editor.write_stops(mut e: Editor, p: u64, stops: Vec<StopEntry>) {
+    let element = ""
+    let done: Vec<u64> = []
+    for _ in 0..stops.len() {
+        let low: u64 = stops.len()
+        for i in 0..stops.len() {
+            let used = false
+            for k in 0..done.len() {
+                if done[k] == i { used = true }
+            }
+            if !used && (low == stops.len() || stops[i].at < stops[low].at) { low = i }
+        }
+        done.push(low)
+        let s = stops[low]
+        let lead = lead_name(s.lead)
+        let leader = if lead.is_empty() { "" } else { " w:leader=\"${lead}\"" }
+        element.push("<w:tab w:val=\"${stop_name(s.kind)}\"${leader} w:pos=\"${s.at}\"/>")
+    }
+    if !element.is_empty() { element = "<w:tabs>${element}</w:tabs>" }
+    let rest = with_child(e.paras[e.props[p].to_u64()].rest, "tabs", element)
+    e.keep(p, move rest)
+}
+
+/// True when the paragraph's style or list puts a stop at `at`.
+priv fn Editor.inherits_stop(e: Editor, p: u64, at: i64) -> bool {
+    let rest = with_child(e.paras[e.props[p].to_u64()].rest, "tabs", "")
+    let look = para_look(e.sheet, e.style_of(p), rest)
+    for i in 0..look.tabs.count {
+        let there = twips_of(look.tabs.stops[i].at)
+        if there - at < 3 && at - there < 3 { return true }
+    }
+    false
+}
+
+priv fn Editor.set_stops_at(mut e: Editor, p: u64, at: i64, move stop: Option<StopEntry>) {
+    let own = own_stops(e.paras[e.props[p].to_u64()].rest)
+    let kept: Vec<StopEntry> = []
+    for i in 0..own.len() {
+        if own[i].at - at < 3 && at - own[i].at < 3 { continue }
+        kept.push(own[i])
+    }
+    if stop is .Some(s) {
+        kept.push(s)
+    } else if e.inherits_stop(p, at) {
+        kept.push(StopEntry { at: at, kind: STOP_CLEAR, lead: 0u8 })
+    }
+    e.write_stops(p, kept)
+}
+
+/// Puts a stop into the selected paragraphs, in place of one at the same distance.
+pub fn Editor.put_stop(mut e: Editor, at: i64, kind: u8, lead: u8) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, at, .Some(StopEntry { at: at, kind: kind, lead: lead }))
+    }
+}
+
+/// Takes the stop at `at` out of the selected paragraphs.
+pub fn Editor.take_stop(mut e: Editor, at: i64) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, at, .None)
+    }
+}
+
+/// Moves a stop of the selected paragraphs, keeping its kind and leader.
+pub fn Editor.move_stop(mut e: Editor, from_at: i64, to_at: i64) {
+    let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
+    let moved = StopEntry { at: to_at, kind: STOP_LEFT, lead: LEAD_NONE }
+    for i in 0..look.tabs.count {
+        let s = look.tabs.stops[i]
+        let there = twips_of(s.at)
+        if there - from_at < 3 && from_at - there < 3 { moved = StopEntry { at: to_at, kind: s.kind, lead: s.leader } }
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, from_at, .None)
+        e.set_stops_at(p, to_at, .Some(moved))
+    }
+}
+
+/// Takes every stop out of the selected paragraphs, those of their style too.
+pub fn Editor.clear_stops(mut e: Editor) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let none: Vec<StopEntry> = []
+        e.write_stops(p, none)
+        let look = para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest)
+        let cleared: Vec<StopEntry> = []
+        for i in 0..look.tabs.count { cleared.push(StopEntry { at: twips_of(look.tabs.stops[i].at), kind: STOP_CLEAR, lead: 0u8 }) }
+        if !cleared.is_empty() { e.write_stops(p, cleared) }
+    }
+}
+
+/// The stops of the caret's paragraph.
+pub fn Editor.stops(e: Editor) -> Tabs {
+    para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest).tabs
 }

@@ -335,7 +335,7 @@ priv fn rewrite_story(part: str, text: Rich) -> str fails { DocxError } {
 }
 
 /// The `w:sectPr` elements of the body, in order.
-priv fn sections(body: str) -> Vec<str> {
+pub fn sections(body: str) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
     loop {
@@ -637,6 +637,55 @@ priv fn set_even_odd(mut archive: zip.Archive, body_path: str, on: bool) fails {
     if !on { return }
     let root = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:settings xmlns:w=\"${WORD_NS}\">${element}</w:settings>"
     add_linked_part(mut archive, body_path, "settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml", "${RELATIONS}/settings", "rIdRedInkSettings", root)?
+}
+
+/// A copy of the .docx `data` whose body's own section starts as `last_start` says. When
+/// breaks were put in front of it, the first section is given its headers and footers,
+/// which the ones between then show too.
+pub fn write_sections(data: [u8], last_start: str) -> Vec<u8> fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let path = main_part(archive)?
+    let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
+    let all = sections(body)
+    if all.is_empty() { return data.to_vec() }
+    let last = all[all.len() - 1].clone()
+    let first = all[0].clone()
+    let changed = last.clone()
+    if start_kind(last) != last_start && !(last_start.is_empty() && start_kind(last) == "nextPage") {
+        changed = with_start(last, last_start)
+    }
+    let lent = ""
+    if all.len() > 1 {
+        let none = true
+        for i in 0..all.len() - 1 {
+            if all[i].contains("headerReference") || all[i].contains("footerReference") { none = false }
+        }
+        let kids = children(last)
+        if none {
+            for i in 0..kids.len() {
+                if kids[i].name == "headerReference" || kids[i].name == "footerReference" { lent.push(last[kids[i].start..kids[i].end]) }
+            }
+        }
+    }
+    if changed == last && lent.is_empty() { return data.to_vec() }
+    if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
+    let text = body.clone()
+    let .Some(at) = find_last(text, last, text.len()) else { fail DocxError.Unsupported }
+    text = "${text[0..at]}${changed}${text[at + last.len()..text.len()]}"
+    if !lent.is_empty() {
+        let .Some(from) = find_from(text, first, 0) else { fail DocxError.Unsupported }
+        let .Some(gt) = find_from(first, ">", 0) else { fail DocxError.BadXml }
+        let whole = if first[0..gt].ends_with("/") { "${first[0..gt - 1]}></w:sectPr>" } else { first.clone() }
+        let .Some(open) = find_from(whole, ">", 0) else { fail DocxError.BadXml }
+        let made = "${whole[0..open + 1]}${lent}${whole[open + 1..whole.len()]}"
+        if last.contains("<w:titlePg") && !made.contains("<w:titlePg") {
+            let marks: Vec<str> = ["<w:textDirection", "<w:bidi", "<w:rtlGutter", "<w:docGrid", "<w:printerSettings", "</w:sectPr>"]
+            made = put_before(made, marks, "<w:titlePg/>")
+        }
+        text = "${text[0..from]}${made}${text[from + first.len()..text.len()]}"
+    }
+    add_part(mut archive, path, text)?
+    zip.Archive.to_bytes(archive)
 }
 
 /// A copy of the .docx `data` with the headers and footers in `heads`. Parts whose

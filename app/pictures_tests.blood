@@ -4,7 +4,7 @@ namespace redink
 // docs/evidence/experiment_images.ps1.
 
 /// A one-colour PNG, which states no resolution.
-priv fn png(w: u64, h: u64) -> Vec<u8> fails { image.Error } {
+pub fn png(w: u64, h: u64) -> Vec<u8> fails { image.Error } {
     let pixels: Vec<u8> = []
     for _ in 0..w * h {
         pixels.push(70u8)

@@ -88,6 +88,23 @@ pub struct State {
     /// The ruler marker being dragged (0 for none) and where it is, in twentieths of a point.
     pub mark: u8 = 0u8,
     pub mark_at: i64 = 0,
+    /// Where the tab stop being dragged was, and the kind the next one gets.
+    pub tab_from: i64 = 0,
+    pub tab_kind: u8 = 0u8,
+    /// The Tabs bar: whether it is open, and what is chosen in it.
+    pub tabbing: bool = false,
+    pub tab_text: str = "",
+    pub tab_lead: u8 = 0u8,
+    /// The floating picture that is picked, from 1, and the square or body being dragged
+    /// with where that started and is now.
+    pub picked: u64 = 0,
+    pub shaping: u8 = 0u8,
+    pub shape_from: Area = Area {},
+    pub shape_to: Area = Area {},
+    /// The table border being dragged: the grid column it follows, or the cell's box, and
+    /// a paragraph of the table.
+    pub sized: u64 = 0,
+    pub sized_at: Pos = Pos { para: 0, off: 0 },
     /// The navigation pane's tab, 0 while it is closed, and what is searched for.
     pub nav: u8 = 0u8,
     pub query: str = "",
@@ -122,6 +139,15 @@ pub struct State {
     pub link_text: str = "",
     /// The address of the link under the pointer.
     pub over: str = "",
+    /// What the bar for comments and notes is for, 0 while it is closed, and what is typed into it.
+    pub commenting: u8 = 0,
+    pub comment_draft: str = "",
+    /// The comment last clicked, or the one the bar is about.
+    pub chosen: str = "",
+    /// Whose name new comments carry.
+    pub author: str = "Author",
+    /// Show Comments switched off.
+    pub hide_comments: bool = false,
 }
 
 pub fn blank() -> State {
@@ -130,13 +156,15 @@ pub fn blank() -> State {
     State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
 }
 
-pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || !s.heads_now().same(s.saved_heads) || s.page() != s.saved_page }
+pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || s.body_rich().sheet.tracking != s.saved.sheet.tracking || !s.heads_now().same(s.saved_heads) || s.page() != s.saved_page }
 
 /// The paper and margins of the body, whatever is being edited.
 pub fn State.page(s: State) -> PageSetup { if s.part == 0 { s.ed.page } else { s.body.page } }
 
 priv fn State.show(mut s: State, text: Rich) {
     s.part = 0
+    s.commenting = 0u8
+    s.chosen = ""
     s.body = Editor {}
     s.heads = no_heads()
     s.saved_heads = no_heads()
@@ -145,6 +173,7 @@ priv fn State.show(mut s: State, text: Rich) {
     s.saved_page = PageSetup {}
     s.opened_page = PageSetup {}
     s.setting = false
+    s.tabbing = false
     s.top = 0
     s.stale = true
     s.follow = true
@@ -237,7 +266,8 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     let heads = s.heads_now()
     let headed = write_heads(body.view_of(), heads)?
     // A break paragraph written from memory has the paper it was opened with.
-    let data = if s.page() == s.opened_page { write_page(headed.view_of(), s.page())? } else { apply_page(headed.view_of(), s.page())? }
+    let paged = if s.page() == s.opened_page { write_page(headed.view_of(), s.page())? } else { apply_page(headed.view_of(), s.page())? }
+    let data = write_sections(paged.view_of(), text.sheet.last_start)?
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
     let written = read_heads(data.view_of())
@@ -289,7 +319,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 s.status = "Not saved: the headers and footers could not be written"
                 return
             }
-            data = with_heads.clone()
+            data = write_sections(with_heads.view_of(), s.body_rich().sheet.last_start) catch { _ => with_heads.clone() }
             note = " with text, bold, italic, underline, size, font, headings, alignment, indents, lists and tables and pictures only: other formatting is not in this copy"
         }
     }
@@ -406,6 +436,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
     // A header or footer holds text only: no page breaks or tables.
     let body_only = match act {
         .PageBreak => true,
+        .SectionBreak { .. } => true,
         .Table { .. } => true,
         _ => false,
     }
@@ -443,6 +474,9 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         }
         .LineBreak => s.ed.insert("\n"),
         .PageBreak => s.ed.page_break(),
+        .SectionBreak { kind } => {
+            if s.part != 0 || !s.ed.insert_section(kind) { s.status = "A section break cannot be put in a table, a header or a control" }
+        }
         .Erase { forward, word } => s.ed.erase(forward, word),
         .Arrow { forward, word, extend } => s.ed.arrow(forward, word, extend),
         .Vertical { at, extend, goal: x } => {
@@ -499,6 +533,10 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
                 .AddColumn => s.ed.change_columns(true),
                 .RemoveRow => s.ed.delete_row(),
                 .RemoveColumn => s.ed.change_columns(false),
+                .RowAbove => s.ed.add_row(true),
+                .ColumnLeft => s.ed.add_column(true),
+                .Merge => s.ed.merge_cells(),
+                .Split => s.ed.split_cell(),
             }
         }
         .Undo => s.ed.undo(),
@@ -664,7 +702,9 @@ pub fn open_margins_bar(mut s: State) {
     let p = s.page()
     s.margin_text = [inches_text(p.top), inches_text(p.bottom), inches_text(p.left), inches_text(p.right), inches_text(p.header_at), inches_text(p.footer_at)]
     s.setting = true
+    s.tabbing = false
     s.linking = false
+    s.commenting = 0u8
 }
 
 /// Takes what is typed into the margins bar. The bar stays when it cannot be used.
@@ -703,6 +743,50 @@ pub fn apply_margins(mut s: State) {
     s.setting = false
 }
 
+// ---------- the Tabs bar
+
+pub const TABS_OPEN: u8 = 0
+/// One more than a kind of stop: 1 to 5. A leader is ten more than its number.
+pub const TABS_KIND: u8 = 1
+pub const TABS_LEAD: u8 = 10
+pub const TABS_SET: u8 = 20
+pub const TABS_CLEAR: u8 = 21
+pub const TABS_CLEAR_ALL: u8 = 22
+pub const TABS_CLOSE: u8 = 23
+
+pub fn kind_text(kind: u8) -> str {
+    let name = if kind == STOP_CENTER { "Center" } else if kind == STOP_RIGHT { "Right" } else if kind == STOP_DECIMAL { "Decimal" } else if kind == STOP_BAR { "Bar" } else { "Left" }
+    "${name} tab: click the ruler to set one"
+}
+
+/// What the Tabs bar's buttons do.
+pub fn tabs_command(mut s: State, what: u8) {
+    if what == TABS_OPEN {
+        s.menu = 0u8
+        s.tabbing = true
+        s.linking = false
+        s.setting = false
+        s.commenting = 0u8
+    } else if what >= TABS_KIND && what < TABS_KIND + 5u8 {
+        s.tab_kind = what - TABS_KIND
+    } else if what >= TABS_LEAD && what < TABS_LEAD + 6u8 {
+        s.tab_lead = what - TABS_LEAD
+    } else if what == TABS_CLOSE {
+        s.tabbing = false
+    } else if what == TABS_CLEAR_ALL {
+        s.ed.clear_stops()
+        s.stale = true
+    } else {
+        let .Some(length) = parse_inches(s.tab_text) else {
+            s.status = "Type where the stop is in inches, such as 1.5"
+            return
+        }
+        let at = length.to_u32().to_i64()
+        if what == TABS_SET { s.ed.put_stop(at, s.tab_kind, s.tab_lead) } else { s.ed.take_stop(at) }
+        s.stale = true
+    }
+}
+
 /// Fills the Link bar from the link at the caret, or from the selected text.
 fn open_link_bar(mut s: State) {
     let (n, lo, hi) = s.ed.link_around()
@@ -717,6 +801,8 @@ fn open_link_bar(mut s: State) {
     }
     s.linking = true
     s.setting = false
+    s.tabbing = false
+    s.commenting = 0u8
 }
 
 /// Goes where a link points: to a bookmark, or out to the web browser or the mail program.
@@ -776,11 +862,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
         .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
         .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
+        .TabText { .. } => false,
+        .Shape { .. } => false,
+        .CommentOpen { .. } | .CommentTyped { .. } | .CommentCancel { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } => false,
         .SpellMenu { .. } | .Learn { .. } | .ShowSpelling { .. } => false,
         .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
         _ => true,
     }
     if elsewhere { s.stale = true }
+    // Changes recorded from here on carry this name.
+    if s.ed.sheet.tracking && s.ed.sheet.reviser != s.author { s.ed.sheet.reviser = s.author.clone() }
     // The navigation pane and search work on the body.
     let to_body = match msg {
         .Nav { .. } | .Query { .. } | .Go { .. } | .Find { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => true,
@@ -795,13 +886,29 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     }
     match move msg {
         .Edit { top, act } => {
-            // Pointer releases and the wheel do not withdraw the question.
-            let keeps = match act {
+            let scrolls = match act {
                 .Release | .Scroll | .Grab | .Zoom | .Pan => true,
                 _ => false,
             }
-            if !keeps { s.pending = .Nothing }
-            apply(mut s, top, move act)
+            // Delete takes a picked floating picture; anything else lets go of it.
+            let erasing = match act {
+                .Erase { .. } => s.picked != 0,
+                _ => false,
+            }
+            if erasing {
+                s.ed.delete_float(s.picked)
+                s.picked = 0
+                s.stale = true
+            } else {
+                if !scrolls { s.picked = 0 }
+                // Pointer releases and the wheel do not withdraw the question.
+                let keeps = match act {
+                    .Release | .Scroll | .Grab | .Zoom | .Pan => true,
+                    _ => false,
+                }
+                if !keeps { s.pending = .Nothing }
+                apply(mut s, top, move act)
+            }
         }
         .New { page } => {
             request(mut s, .New, mut cmds)
@@ -886,6 +993,41 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
             s.linking = false
             cmds.focus(page)
         }
+        .CommentOpen { mode, field } => {
+            if open_comment_bar(mut s, mode) { cmds.focus(field) }
+        }
+        .CommentTyped { text } => s.comment_draft = text.clone(),
+        .CommentOk { page } => {
+            apply_comment(mut s)
+            if s.commenting == 0u8 { cmds.focus(page) }
+        }
+        .CommentCancel { page } => {
+            s.commenting = 0u8
+            cmds.focus(page)
+        }
+        .CommentResolve { page } => {
+            change_comment(mut s, false)
+            cmds.focus(page)
+        }
+        .CommentDelete { page } => {
+            change_comment(mut s, true)
+            cmds.focus(page)
+        }
+        .PickComment { id } => pick_comment(mut s, id),
+        .NoteOpen { mode, field } => {
+            if open_note_bar(mut s, mode) { cmds.focus(field) }
+        }
+        .PickNote { key, field } => {
+            if edit_note_bar(mut s, key) { cmds.focus(field) }
+        }
+        .Review { what, page } => {
+            review_command(mut s, what)
+            cmds.focus(page)
+        }
+        .NextFootnote { page } => {
+            go_next_footnote(mut s)
+            cmds.focus(page)
+        }
         .Follow { url } => follow_link(mut s, url),
         .Over { url } => s.over = url.clone(),
         .SpellMenu { x, y, from, to, doubled } => {
@@ -919,6 +1061,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         .ShowSpelling { page } => {
             s.no_spelling = !s.no_spelling
             cmds.focus(page)
+        }
+        .Shape { grab, stage, x, y, float, at } => {
+            shape_pointer(mut s, grab, stage, x, y, float, at)
+            if stage == 3u8 { s.follow = false }
+        }
+        .TabText { text } => { s.tab_text = text.clone() }
+        .Tabs { what, page } => {
+            tabs_command(mut s, what)
+            if what == TABS_OPEN || what == TABS_CLOSE { cmds.focus(page) }
         }
         .MarginsOpen { field } => {
             s.menu = 0u8
@@ -1006,9 +1157,30 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
             cmds.focus(page)
         }
         .Ruler { mark, at, page } => {
-            if mark != 0u8 {
+            if mark == MARK_STOP_KIND {
+                s.tab_kind = if s.tab_kind >= STOP_BAR { 0u8 } else { s.tab_kind + 1u8 }
+                s.status = kind_text(s.tab_kind)
+            } else if mark == MARK_NEW_TAB {
+                s.ed.put_stop(at, s.tab_kind, LEAD_NONE)
+                s.mark = MARK_TAB
+                s.mark_at = at
+                s.tab_from = at
+                s.stale = true
+            } else if mark == MARK_TAB && s.mark == 0u8 {
+                s.mark = MARK_TAB
+                s.mark_at = at
+                s.tab_from = at
+            } else if mark != 0u8 {
                 s.mark = mark
                 s.mark_at = at
+            } else if s.mark == MARK_TAB {
+                if s.mark_at == TAB_OFF {
+                    s.ed.take_stop(s.tab_from)
+                } else if s.mark_at != s.tab_from {
+                    s.ed.move_stop(s.tab_from, s.mark_at)
+                }
+                s.mark = 0u8
+                s.stale = true
             } else if s.mark != 0u8 {
                 // Letting go where it was picked up changes nothing.
                 if mark_moved(s) {

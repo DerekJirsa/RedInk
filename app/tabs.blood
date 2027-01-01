@@ -1,0 +1,213 @@
+namespace redink
+
+// Tab stops, as Word 16.0 places them (docs/evidence/experiment_tabs.ps1 and
+// experiment_tabs2.ps1). Stops are counted from the margin, or the cell's edge, and not
+// from the indent. Lengths are pixels at 96 per inch.
+
+pub const STOP_LEFT: u8 = 0
+pub const STOP_CENTER: u8 = 1
+pub const STOP_RIGHT: u8 = 2
+pub const STOP_DECIMAL: u8 = 3
+/// A line down the paragraph; tabs pass it by.
+pub const STOP_BAR: u8 = 4
+/// Takes away a style's stop at the same place.
+pub const STOP_CLEAR: u8 = 5
+
+pub const LEAD_NONE: u8 = 0
+pub const LEAD_DOT: u8 = 1
+pub const LEAD_HYPHEN: u8 = 2
+pub const LEAD_UNDERSCORE: u8 = 3
+pub const LEAD_HEAVY: u8 = 4
+pub const LEAD_MIDDLE_DOT: u8 = 5
+
+/// The most stops a paragraph keeps.
+pub const MOST_STOPS: u64 = 24
+
+@derive(Copy)
+pub struct Stop {
+    pub at: f32 = 0.0,
+    pub kind: u8 = 0,
+    pub leader: u8 = 0,
+}
+
+/// The stops of a line, and what else a tab on it goes by.
+@derive(Copy)
+pub struct Tabs {
+    /// In order of place.
+    pub stops: [Stop; 24] = [Stop {}; 24],
+    pub count: u64 = 0,
+    /// The distance between the default stops.
+    pub every: f32 = 48.0,
+    /// The stop a hanging indent adds.
+    pub hang: f32 = -100000.0,
+    /// Where the line's text ends, which is as far as a right or centre stop looks.
+    pub end: u64 = 18446744073709551615u64,
+    /// The width of the text area: other stops than left ones do not go past it.
+    pub margin: f32 = 100000.0,
+}
+
+priv fn same_place(a: f32, b: f32) -> bool { a - b < 0.1 && b - a < 0.1 }
+
+/// Adds a stop, in place of one at the same distance.
+pub fn add_stop(mut tabs: Tabs, stop: Stop) {
+    remove_stop(mut tabs, stop.at)
+    if tabs.count >= MOST_STOPS { return }
+    let at = tabs.count
+    while at > 0 && tabs.stops[at - 1].at > stop.at {
+        tabs.stops[at] = tabs.stops[at - 1]
+        at -= 1
+    }
+    tabs.stops[at] = stop
+    tabs.count += 1
+}
+
+pub fn remove_stop(mut tabs: Tabs, at: f32) {
+    let kept: u64 = 0
+    for i in 0..tabs.count {
+        if same_place(tabs.stops[i].at, at) { continue }
+        tabs.stops[kept] = tabs.stops[i]
+        kept += 1
+    }
+    tabs.count = kept
+}
+
+pub fn stop_kind(name: str) -> u8 {
+    if name == "center" { STOP_CENTER } else if name == "right" || name == "end" { STOP_RIGHT } else if name == "decimal" { STOP_DECIMAL } else if name == "bar" { STOP_BAR } else if name == "clear" { STOP_CLEAR } else { STOP_LEFT }
+}
+
+pub fn lead_kind(name: str) -> u8 {
+    if name == "dot" { LEAD_DOT } else if name == "hyphen" { LEAD_HYPHEN } else if name == "underscore" { LEAD_UNDERSCORE } else if name == "heavy" { LEAD_HEAVY } else if name == "middleDot" { LEAD_MIDDLE_DOT } else { LEAD_NONE }
+}
+
+/// The stop a tab at `x` goes to.
+pub fn next_stop(tabs: Tabs, x: f32) -> Stop {
+    let custom: u64 = tabs.count
+    for i in 0..tabs.count {
+        let s = tabs.stops[i]
+        if s.kind != STOP_BAR && s.kind != STOP_CLEAR && s.at > x + 0.01 {
+            custom = i
+            break
+        }
+    }
+    if tabs.hang > x + 0.01 && (custom == tabs.count || tabs.hang < tabs.stops[custom].at) {
+        return Stop { at: tabs.hang }
+    }
+    if custom < tabs.count {
+        let s = tabs.stops[custom]
+        if s.kind != STOP_LEFT && s.at > tabs.margin { s.at = tabs.margin }
+        return s
+    }
+    // The default stops, which start after the last one set; the margin is one itself.
+    let every = if tabs.every > 1.0 { tabs.every } else { 48.0 }
+    let stop = if x < -0.01 { 0.0 } else { every }
+    while stop <= x + 0.01 { stop += every }
+    Stop { at: stop }
+}
+
+/// Finds where a decimal stop aligns: at the first period, or after the first number,
+/// whichever comes first. Feed it the characters in turn; true means the place is before
+/// this one.
+@derive(Copy)
+pub struct Point {
+    pub found: bool = false,
+    pub digits: bool = false,
+}
+
+pub fn point_before(mut point: Point, piece: str) -> bool {
+    if point.found { return false }
+    let first = piece.byte(0)
+    let digit = first >= '0' && first <= '9'
+    if digit {
+        point.digits = true
+        return false
+    }
+    if first == '.' || (point.digits && first != ',') {
+        point.found = true
+        return true
+    }
+    false
+}
+
+/// Where the text after a tab starts: the tab was at `from`, its stop is `stop`, and the
+/// text is `width` wide with `lead` of it before a decimal point.
+pub fn after_tab_at(from: f32, stop: Stop, width: f32, lead: f32) -> f32 {
+    let at = if stop.kind == STOP_RIGHT {
+        stop.at - width
+    } else if stop.kind == STOP_CENTER {
+        stop.at - width * 0.5
+    } else if stop.kind == STOP_DECIMAL {
+        stop.at - lead
+    } else {
+        stop.at
+    }
+    if at > from { at } else { from }
+}
+
+/// Where the pen is after the bytes `off..to` of paragraph `p`, from `x`. A tab takes
+/// into account what follows it.
+pub fn step_at(x: f32, text: str, inks: Vec<Vec<Ink>>, p: u64, off: u64, to: u64, tabs: Tabs, w: Widths) -> f32 {
+    let ink = ink_at(inks, p, off)
+    if text[off..to] != "\t" || ink.fixed > 0.0 { return advance(x, text[off..to], ink, w) }
+    let stop = next_stop(tabs, x)
+    if stop.kind == STOP_LEFT { return stop.at }
+    let width: f32 = 0.0
+    let lead: f32 = 0.0
+    let point = Point {}
+    let at = to
+    let end = if tabs.end < text.len() { tabs.end } else { text.len() }
+    while at < end {
+        let next = next_off(text, at)
+        let piece = text[at..next]
+        if piece == "\t" || piece == "\n" || piece == PAGE_BREAK { break }
+        if point_before(mut point, piece) { lead = width }
+        width = advance(width, piece, ink_at(inks, p, at), w)
+        at = next
+    }
+    after_tab_at(x, stop, width, if point.found { lead } else { width })
+}
+
+// ---------- what a tab stop draws
+
+/// The leaders and bar lines of the placed lines.
+pub fn tab_marks(looks: Vec<ParaLook>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, lines: Vec<Line>, w: Widths) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let p = line.para
+        if p >= looks.len() || looks[p].tabs.count == 0 || looks[p].hollow { continue }
+        for k in 0..line.tabs.count {
+            let s = line.tabs.stops[k]
+            if s.kind != STOP_BAR { continue }
+            out.push(Patch { page: line.page, x: line.cell_x + s.at, y: line.y, w: 0.75, h: line.h, color: 0x000001u32 })
+        }
+        let text = paragraphs[p]
+        let pen = line.indent
+        let off = line.start
+        while off < line.end {
+            let end = next_off(text, off)
+            let next = step_at(pen, text, inks, p, off, end, line.tabs, w)
+            let lead = if text[off..end] == "\t" { next_stop(line.tabs, pen).leader } else { LEAD_NONE }
+            if lead != LEAD_NONE {
+                let from = drawn_x(line, text, pen, off)
+                let wide = drawn_x(line, text, next, end) - from
+                if wide > 2.0 { out.push(leader_patch(line, ink_at(inks, p, off), lead, from, wide)) }
+            }
+            pen = next
+            off = end
+        }
+    }
+    out
+}
+
+priv fn leader_patch(line: Line, ink: Ink, lead: u8, x: f32, w: f32) -> Patch {
+    let baseline = line.y + line.raise + line.up
+    let px = size_px(ink.size)
+    let thick = px / 15.0
+    let color = if ink.color == 0u32 { 0x000001u32 } else { ink.color }
+    let y = if lead == LEAD_HYPHEN || lead == LEAD_MIDDLE_DOT { baseline - px * 0.3 } else if lead == LEAD_DOT { baseline - thick * 1.4 } else { baseline + 1.0 }
+    let high = if lead == LEAD_HEAVY { thick * 2.0 } else if lead == LEAD_DOT || lead == LEAD_MIDDLE_DOT { thick * 1.4 } else { thick }
+    // Dots and hyphens are as far apart as the characters would be.
+    let every = if lead == LEAD_DOT || lead == LEAD_MIDDLE_DOT { px * 0.278 } else if lead == LEAD_HYPHEN { px * 0.333 } else { 0.0 }
+    let piece = if lead == LEAD_HYPHEN { px * 0.22 } else { thick * 1.4 }
+    Patch { page: line.page, x: x, y: y, w: w, h: high, color: color, every: every, piece: piece }
+}

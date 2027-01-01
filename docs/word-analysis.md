@@ -1364,3 +1364,232 @@ the formats in place.
 
 Limits: one line style, width and colour; no double strikethrough button; the shading colours are a fixed
 set; a box that wraps is drawn once on each line. The keyboard shortcuts were not tried in a real window.
+
+## 38. Inserting, editing, replying to, resolving and deleting comments (2027-01-01)
+
+Static evidence is that of section 33. Experiment: `evidence/experiment_comments.ps1` adds, answers,
+resolves and deletes comments through Word's object model and reads back the saved XML.
+
+| Question | What Word does |
+|---|---|
+| Nothing selected | the comment covers the word the caret touches; past a word's end or between spaces, the one before; in an empty document, nothing |
+| Parts | `comments`, `commentsExtended`, `commentsIds`, `commentsExtensible`, `people` |
+| In the text | `w:commentRangeStart` and `End`, then a run with `w:commentReference` |
+| A reply | shares the parent's range; `w15:paraIdParent` names the parent |
+| Which paragraph names a comment | its last one (`w15:paraId`) |
+| Resolved | `w15:done="1"` on every comment of the thread |
+| Deleting the first of a thread | the object model refuses unless told to take the replies too |
+| Shortcut | Ctrl+Alt+M |
+
+RedInk has a Review tab with New Comment, Delete, Edit, Reply and Resolve, a bar to type in, and Ctrl+Alt+M.
+Clicking a card selects the commented text and outlines the card; the buttons act on that comment, or on the
+one at the caret. Replies are listed under their comment. All of it can be undone, which is why an edited or
+resolved comment is written as a new copy with a new number.
+
+Word opened files that RedInk wrote (a new document, an edited Word document, and one saved from the
+window) without asking to repair them, and listed the expected comments, replies and resolved state.
+
+Limits: a comment is plain text, so editing one drops its formatting and paragraph breaks; new comments
+have no date and no `commentsIds` or `commentsExtensible` entry; entries there for deleted comments are
+left behind only in `commentsExtensible`; Resolve and Delete ask no question; no Previous, Next or Show
+Comments; no comments in headers or footers.
+
+## 39. Inserting and editing footnotes and endnotes (2027-01-01)
+
+Static: [scan_footnotes.js](evidence/scan_footnotes.js), then REA's `inspect_file_strings` on the command
+table it found (evidence `ev_85ad212ef03619079d7123b48c7808fc2f9464537e5745086fc00e8e74a17ed5`). WWLIB names
+the commands `InsertFootnoteNow`, `InsertEndnoteNow`, `InsertFootnote` (the dialog), `NoteOptions` and
+`GoToNextFootnote` and its relatives, and the section properties `sprmSNFtn`, `sprmSNfcFtnRef` and
+`sprmSRncFtn` (first number, number format, restart). Names say what exists, not what it does.
+
+Experiment: [experiment_footnote_edit.ps1](evidence/experiment_footnote_edit.ps1). A hidden Word refused
+to run `InsertFootnoteNow`, so notes were inserted through the object model.
+
+| Question | What Word does |
+|---|---|
+| Parts | `footnotes.xml` and `endnotes.xml`, each with a separator (id -1) and a continuation separator (id 0) |
+| In the text | a run in the `FootnoteReference` style, which is superscript, with `w:footnoteReference` |
+| The note | a `FootnoteText` paragraph (10 pt, single, no space after): its number, a space, the words |
+| A range that is not empty | the number goes after it (object model) |
+| Deleting a number | its note is removed from the part |
+| Deleting a note's words | the note stays |
+| Shortcuts | Alt+Ctrl+F footnote, Alt+Ctrl+D endnote |
+
+RedInk has a References tab with Insert Footnote, Insert Endnote, Edit Note and Next Footnote, and the two
+shortcuts. A note is typed into a bar above the page, not at the foot of the page as in Word; clicking a
+note opens the bar on it. A note is deleted by deleting its number. Saving adds the parts and styles where
+they are missing and removes notes whose number is gone. All of it can be undone.
+
+This also mended a fault in section 38's work: after a comment was deleted, saved and brought back by Undo,
+the next save did not write its text again. Whatever the text uses and the part lacks is now written.
+
+Word opened files RedInk wrote (a new document, Word documents with and without notes, and one saved from
+the window) and listed the expected notes, raised numbers and `Footnote Text` style.
+
+Limits: a note is plain text, so editing one drops its formatting and paragraph breaks; no Note options
+(formats, first number, restart, custom marks, converting); no Previous Footnote or endnote navigation;
+notes in the body only.
+
+## 40. Track Changes and the rest of the Review tab (2027-01-01)
+
+Command names read from `WWLIB.DLL` ([scan_review.js](evidence/scan_review.js)):
+`PreviousChangeOrComment`, `NextChangeOrComment`, `AcceptChangesSelected`, `AcceptAllChangesInDoc`,
+`RejectChangesSelected`, `RejectAllChangesInDoc`, `ToolsRevisionMarksToggle`, `ToolsWordCount`. Names
+say what exists, not what it does.
+
+Experiment: [experiment_tracking.ps1](evidence/experiment_tracking.ps1).
+
+| Edit with tracking on | What Word writes |
+|---|---|
+| Typing | `w:ins` around the run; typing on adjacent to it joins the same one |
+| Deleting | `w:del` around the run, its text as `w:delText` |
+| Deleting your own insertion | nothing is left |
+| Typing over a selection | the deletion, then the insertion after it |
+| Enter | `w:ins` in the run properties of the first paragraph's mark |
+| Deleting a paragraph mark | `w:del` in that mark's run properties; accepting joins, rejecting restores |
+| Bold | `w:rPrChange` |
+| Shortcut | Ctrl+Shift+E switches tracking |
+
+RedInk records typing, deleting, Enter, paste, replace, pictures, page breaks and new notes, and writes
+`w:trackRevisions` in `settings.xml`. Accept and Reject act on the change at the caret or in the selection
+and go to the next; there are also Accept All, Reject All, Previous and Next. The rest of the Review tab
+has Spelling (goes to the next mistake), Word Count, Previous, Next and Show Comments.
+
+Word opened a tracked document RedInk wrote, both as a new file and saved over an existing one. It listed
+the revisions with their author, and its Accept All and Reject All gave the same paragraphs as RedInk's.
+A file saved from the window, with typed text and a comment, was read the same way.
+
+Not recorded: formatting, paragraph settings, table rows and columns, anything in headers and footers.
+Deleting inside another person's insertion marks the text as deleted only. All authors share one colour.
+Word Count was not compared with Word's own window.
+
+## 41. Tab stops (2027-01-01)
+
+Names in `WWLIB.DLL` ([scan_tabs.js](evidence/scan_tabs.js)): `sprmPChgTabs`, `sprmPChgTabsPapx`,
+`FormatTabs`, `DefaultTabStop`, `ptab`. Experiments: [experiment_tabs.ps1](evidence/experiment_tabs.ps1)
+and [experiment_tabs2.ps1](evidence/experiment_tabs2.ps1).
+
+| Question | What Word does |
+|---|---|
+| In the file | `w:tabs` of `w:tab` with `val` (left, center, right, decimal, bar, clear), `pos` in twips, `leader` |
+| Counted from | the margin or the cell's edge, not the indent |
+| Default stops | every `w:defaultTabStop` (half an inch); none before a custom stop |
+| Hanging indent | works as a stop beside the custom ones |
+| Decimal | aligns at the first period, or after the first number, whichever comes first; else as a right stop |
+| A right or centre stop past the margin | ends at the margin |
+| A left stop past the margin | the text goes to the next line |
+| No room before a right or centre stop | the text follows where the tab is |
+| Removing a style's stop | `w:val="clear"` at its place |
+
+RedInk places text by these rules (`tabs_tests.blood` holds Word's positions, to within a point), draws
+leaders and bar stops on screen and in the PDF, and uses the same stops in headers and footers, which
+replaces the fixed centre and right there. Stops are set by clicking the ruler (the button at its left
+picks the kind), moved by dragging, removed by dragging off, or set with a leader in Layout > Tabs.
+
+A file saved from the window with a dotted right stop was opened in Word, which listed the stop and put
+the text at the same places.
+
+Not done: absolute position tabs (`w:ptab`); a comma as the decimal separator of other locales.
+
+## 42. Resizing and moving pictures (2027-01-01)
+
+Names in `WWLIB.DLL` ([scan_picture_edit.js](evidence/scan_picture_edit.js)): `effectExtent`,
+`posOffset`, `relativeFrom`, `layoutInCell`, `allowOverlap`, `FormatPicture`, `PictureReset`.
+Experiment: [experiment_picture_edit.ps1](evidence/experiment_picture_edit.ps1).
+
+| Change | What Word writes |
+|---|---|
+| Another size | `cx`, `cy` of `wp:extent` and of the shape's `a:ext` |
+| A floating picture moved | `wp:posOffset` in `wp:positionH` and `wp:positionV`, `relativeFrom` kept |
+| From an alignment to a place | `wp:align` replaced by `wp:posOffset` |
+
+The experiment set these through the object model. That a corner drag keeps proportions and that a dragged
+floating object hangs from the paragraph it is dropped beside is Word's known behaviour, not measured here.
+
+RedInk: a click picks a picture; a corner square resizes it in proportion, a side square one length;
+dragging moves an inline picture to the text position under the pointer, and a floating one anywhere,
+hanging it from the paragraph beside it; Delete removes it. All can be undone.
+
+A document made by Word, with a picture corner-resized and a floating one dragged in the window and saved,
+was opened in Word: the inline picture was 90 x 45 pt and the floating one within 1.5 pt of where RedInk
+drew it.
+
+Not done: crop, rotate, change of wrapping, arrow-key nudging, pictures in headers and footers. Resizing
+is not recorded by Track Changes.
+
+## 43. Editing tables (2027-01-01)
+
+### What Word does
+
+Behaviour (`evidence/experiment_table_edit.ps1`, `evidence/experiment_table_rows.ps1`), through the object
+model:
+
+| Case | Result |
+|---|---|
+| Merge across | one cell with `w:gridSpan`, the text of all of them in it |
+| Merge down | `w:vMerge` restart holding the text, then empty cells with `w:vMerge` |
+| Split into two columns | a new grid column; the other rows' cells span both |
+| Split a merged cell back | one paragraph to each cell |
+| First column narrowed with its neighbour | the two trade width, the table keeps its own |
+| Last column narrowed | only the table's width changes |
+| Row height 40 pt, at least | `w:trHeight` 800; the next row is 40.5 pt lower (the border is added) |
+| Row height 8 pt, exactly | the next row is 7.5 pt lower (the border is inside it) |
+| Six lines in a cell merged over three rows | the first two rows stay one line high, the third takes the rest |
+| Insert a row above | empty cells like those of the row |
+| Insert a column (object model) | a column of the same width, the table grows past the margin |
+| Delete the column under half of a merged cell | the whole merged cell goes, and `w:gridAfter` is left |
+
+Taking the object model's column sizing to be what dragging a border does is an inference; the drag itself
+was not observed.
+
+### What RedInk does
+
+- `app/table_edit.blood`: insert rows above and below, columns left and right; delete them, also in tables
+  with merged cells; merge the selected cells; split a cell; set column borders and row heights.
+- Dragging a cell's right border sizes the columns, its bottom border the row.
+- Row heights and vertically merged cells are now laid out as measured.
+- Differences from Word, on purpose: inserting a column keeps the table's width; deleting a column under a
+  merged cell shrinks the cell and keeps its text.
+
+Tested: 251 automated tests. In the real window: dragging a column and a row border, merging across and
+down, splitting a cell, saving. Word opened the saved files with the same cells, widths and row positions.
+
+Not tried in the real window: Insert Above, Insert Left, deleting under a merged cell, dragging the
+table's right edge, page breaks inside a merged cell.
+
+Limits:
+
+- A cell splits into two columns only, never into rows; there is no dialog to choose.
+- The table's left edge cannot be dragged, and the pointer does not change over a border.
+- A row of exact height does not clip text that does not fit.
+- The caret can still be moved into the hidden paragraph of a cell merged from above.
+
+## 44. Inserting section breaks (2027-01-01)
+
+### What Word does
+
+Behaviour (`evidence/experiment_section_insert.ps1`), `InsertBreak` for each of the four kinds:
+
+- The paragraph splits at the caret, also at its start or end, which leaves an empty paragraph there. Both
+  halves keep the paragraph's settings.
+- The first half gets a copy of the `w:sectPr` of the section the caret was in.
+- The kind chosen goes into `w:type` of the section that **follows**; a next-page break has none.
+- The caret ends at the start of the second half.
+
+### What RedInk does
+
+- Layout tab: Next Page, Continuous, Even Page, Odd Page (`app/sections.blood`, `insert_section`). Undo
+  takes the break out again.
+- On saving, the last section's start kind is written, and when only the last section has headers and
+  footers, the first section is given them too, so that every section shows them.
+
+Tested: 255 automated tests. In the real window: a Next Page break in a Word document with a header, saved;
+Word opened it with two sections, two pages and the header on both.
+
+Limits:
+
+- Every section has the same paper, margins, columns, headers and footers: a section cannot yet have its
+  own.
+- A break cannot be inserted in a table, a header or a content control.
+- With "Different first page" on, a header lent to the first section makes Word show the first-page header
+  at the start of the last section too.

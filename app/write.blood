@@ -153,7 +153,6 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
         }
         let look = styled.runs[row[from].to_u64()].clone()
         if is_note_at(text, from) {
-            // A new file has no notes part, and the number is then left out.
             out.push_str(new.formats[row[from].to_u64()].note)
             from += NOTE_MARK.len()
             continue
@@ -543,6 +542,48 @@ priv fn add_missing_pictures(mut archive: zip.Archive, body_path: str, text: Ric
     }
 }
 
+priv const SETTINGS_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"
+priv const SETTINGS_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
+
+/// A new file's run properties: the font, and what was done to a paragraph end.
+pub fn new_file_rpr(rpr: str) -> str {
+    let kept = kept_font(rpr)
+    let changes = ""
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        if kids[i].name == "ins" || kids[i].name == "del" { changes.push(rpr[kids[i].start..kids[i].end].clone()) }
+    }
+    if changes.is_empty() { return move kept }
+    if kept.is_empty() { return "<w:rPr>${changes}</w:rPr>" }
+    let .Ok(open) = try kept.find(">") else { return move kept }
+    "${kept[0..open + 1]}${changes}${kept[open + 1..kept.len()]}"
+}
+
+/// Turns Track Changes on or off in the file's settings.
+priv fn sync_tracking(mut archive: zip.Archive, body_path: str, on: bool) fails { DocxError } {
+    let found = related(archive, body_path, "/settings")
+    if found is .None {
+        if on { add_linked_part(mut archive, body_path, "settings.xml", SETTINGS_TYPE, SETTINGS_LINK, "rIdRedInkSettings", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:settings xmlns:w=\"${WORD_NS}\"><w:trackRevisions/></w:settings>")? }
+        return
+    }
+    let .Some(path) = found else { return }
+    let .Some(part) = part_text(archive, path) else { return }
+    if part.contains("<w:trackRevisions") == on { return }
+    if !on {
+        let next = part.replace("<w:trackRevisions/>", "").replace("<w:trackRevisions />", "").replace("<w:trackRevisions w:val=\"true\"/>", "")
+        add_part(mut archive, path, next)?
+        return
+    }
+    // Before the first setting that the schema puts after it.
+    let at = part.len()
+    for later in ["<w:doNotTrackMoves", "<w:doNotTrackFormatting", "<w:documentProtection", "<w:defaultTabStop", "<w:characterSpacingControl", "<w:footnotePr", "<w:compat", "<w:rsids", "</w:settings>"] {
+        let here = part.find(later) catch { _ => part.len() }
+        if here < at { at = here }
+    }
+    if at == part.len() { return }
+    add_part(mut archive, path, "${part[0..at]}<w:trackRevisions/>${part[at..part.len()]}")?
+}
+
 /// Returns a copy of the .docx `original` holding `text`. Other parts are untouched,
 /// except for a style the text uses and the document lacks.
 pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
@@ -556,7 +597,10 @@ pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
         add_missing_lists(mut archive, path, text)?
         add_missing_pictures(mut archive, path, text)?
         add_missing_links(mut archive, path, text)?
+        sync_comments(mut archive, path, text)?
+        sync_notes(mut archive, path, text)?
     }
+    sync_tracking(mut archive, path, text.sheet.tracking)?
     zip.Archive.to_bytes(archive)
 }
 
@@ -572,14 +616,14 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
 
     let formats: Vec<Format> = []
     for i in 0..text.formats.len() {
-        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link, field: text.formats[i].field, section: without_references(text.formats[i].section) })
+        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: new_file_rpr(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link, field: text.formats[i].field, section: without_references(text.formats[i].section), note: text.formats[i].note.clone(), comments: text.formats[i].comments.clone(), change: text.formats[i].change })
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {
         let id = text.sheet.builtin_id(text.paras[i].style)
         kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(text.paras[i].rest), cell: text.paras[i].cell })
     }
-    let styled = Written { runs: looks(formats, "w"), paras: para_looks(kinds, "w") }
+    let styled = Written { runs: looks(formats, "w"), paras: para_looks(kinds, "w"), edges: comment_marks(text, "w") }
 
     let body = std.bytes.Bytes.new()
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"${WORD_NS}\"><w:body>")
@@ -609,5 +653,17 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     }
     add_missing_pictures(mut archive, "word/document.xml", carried)?
     add_missing_links(mut archive, "word/document.xml", carried)?
+    // A new file has no comments part yet, so every comment is new to it.
+    for i in 0..carried.sheet.comments.len() { carried.sheet.comments[i].fresh = true }
+    sync_comments(mut archive, "word/document.xml", carried)?
+    // A note from another file may point at things this one lacks; its words alone are kept.
+    for i in 0..carried.sheet.notes.len() {
+        if !carried.sheet.notes[i].body.contains(" r:") { continue }
+        let end = carried.sheet.notes[i].end
+        let words = note_words(carried.sheet, end, carried.sheet.notes[i].id)
+        carried.sheet.notes[i].body = note_xml(end, words)
+    }
+    sync_notes(mut archive, "word/document.xml", carried)?
+    sync_tracking(mut archive, "word/document.xml", text.sheet.tracking)?
     zip.Archive.to_bytes(archive)
 }
