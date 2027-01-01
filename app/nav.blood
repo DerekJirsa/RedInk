@@ -39,7 +39,8 @@ priv fn snippet(text: str, from: u64, most: u64) -> str {
     for c in text.chars() {
         let code: u32 = c
         let one = std.text.from_scalar(code)
-        if off >= from {
+        // A note's number is left out.
+        if off >= from && code != 0xFFFBu32 {
             if n == most { break }
             out.push(if code < 32u32 || code == 0xFFFCu32 { " " } else { one.clone() })
             n += 1

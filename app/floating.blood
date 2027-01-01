@@ -1,0 +1,366 @@
+namespace redink
+
+// Floating pictures and text boxes (docs/word-analysis.md section 32). The run that holds one
+// is kept, as it was read, on the end mark of the paragraph it hangs from, which moves it
+// much as Word moves an anchor. Positions are in pixels from the corner of the page's text
+// area, as the lines' are. A text box's contents are shown and not edited.
+
+/// Between the runs of one paragraph; XML cannot hold it.
+pub const ANCHOR_GAP: str = "\u{1}"
+
+/// The narrowest place beside an object that Word's text goes into.
+priv const LEAST_ROOM: f32 = 24.0
+/// A text box's margins: 0.1 inch at the sides, 0.05 above.
+priv const BOX_SIDE: f32 = 9.6
+priv const BOX_TOP: f32 = 4.8
+
+priv const WRAP_NONE: u8 = 0
+priv const WRAP_SQUARE: u8 = 1
+priv const WRAP_BLOCK: u8 = 2
+
+pub struct Float {
+    pub para: u64 = 0,
+    pub cx: f32 = 0.0,
+    pub cy: f32 = 0.0,
+    /// What each position is counted from, and an offset or an alignment.
+    pub h_from: str = "",
+    pub h_off: f32 = 0.0,
+    pub h_align: str = "",
+    pub v_from: str = "",
+    pub v_off: f32 = 0.0,
+    pub v_align: str = "",
+    /// 0 text takes no notice, 1 it goes around, 2 it goes above and below.
+    pub wrap: u8 = 0,
+    /// The room kept free around it.
+    pub left: f32 = 0.0,
+    pub right: f32 = 0.0,
+    pub top: f32 = 0.0,
+    pub bottom: f32 = 0.0,
+    pub behind: bool = false,
+    /// The picture's relationship, and its place in the registry from 1.
+    pub rid: str = "",
+    pub pic: u64 = 0,
+    /// The paragraphs of a text box, as XML.
+    pub words: str = "",
+}
+
+/// Where one float is on the pages.
+@derive(Copy)
+pub struct Placed {
+    /// Its place in the list of floats.
+    pub float: u64,
+    pub page: u64,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Room that text keeps out of.
+@derive(Copy)
+pub struct Zone {
+    pub page: u64,
+    pub x0: f32,
+    pub x1: f32,
+    pub y0: f32,
+    pub y1: f32,
+    /// Nothing goes beside it either.
+    pub block: bool,
+}
+
+/// What `paginate_around` needs to place floats and to break lines again beside them.
+pub struct Around {
+    pub paragraphs: Vec<str> = [],
+    pub inks: Vec<Vec<Ink>> = [],
+    pub widths: Widths,
+    pub floats: Vec<Float> = [],
+    /// The footnotes that need room under the lines that refer to them.
+    pub notes: Vec<NoteRoom> = [],
+}
+
+/// A footnote's height, and where it is referred to.
+@derive(Copy)
+pub struct NoteRoom {
+    pub para: u64,
+    pub off: u64,
+    pub h: f32,
+}
+
+priv fn emu_px(value: str) -> f32 {
+    let minus = value.starts_with("-")
+    let digits = if minus { value[1..value.len()].clone() } else { value.clone() }
+    let found: u64 = std.num.parse_u64(digits) catch { _ => 0 }
+    let px = found.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+    if minus { 0.0 - px } else { px }
+}
+
+/// What a run with a floating drawing says about it; nothing when it has no anchor.
+pub fn float_of(run: str) -> Option<Float> {
+    let data = std.bytes.of_str(run)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let f = Float {}
+    let anchored = false
+    // Inside which position element, and which of its values is being read.
+    let across = false
+    let value_of = ""
+    loop {
+        let .Ok(step) = try scanner.next() else { return .None }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if token.kind is .Text {
+                    let text = std.text.from_utf8_lossy(token.content(buf))
+                    if value_of == "posOffset" {
+                        if across { f.h_off = emu_px(text) } else { f.v_off = emu_px(text) }
+                    } else if value_of == "align" {
+                        if across { f.h_align = move text } else { f.v_align = move text }
+                    }
+                    continue
+                }
+                if token.kind is .EndTag {
+                    value_of = ""
+                    continue
+                }
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let .Ok(name) = try token.local(buf).to_str() else { return .None }
+                // What a text box holds says nothing of where the box is.
+                if name == "txbxContent" { break }
+                if name == "posOffset" { value_of = "posOffset" }
+                if name == "align" { value_of = "align" }
+                if name == "wrapSquare" || name == "wrapTight" || name == "wrapThrough" { f.wrap = WRAP_SQUARE }
+                if name == "wrapTopAndBottom" { f.wrap = WRAP_BLOCK }
+                if name == "anchor" { anchored = true }
+                if name == "positionH" { across = true }
+                if name == "positionV" { across = false }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(key) = try a.local(buf).to_str() else { return .None }
+                    let value = std.text.from_utf8_lossy(a.value(buf))
+                    if name == "anchor" && key == "distL" { f.left = emu_px(value) }
+                    if name == "anchor" && key == "distR" { f.right = emu_px(value) }
+                    if name == "anchor" && key == "distT" { f.top = emu_px(value) }
+                    if name == "anchor" && key == "distB" { f.bottom = emu_px(value) }
+                    if name == "anchor" && key == "behindDoc" { f.behind = value == "1" || value == "true" }
+                    if name == "extent" && key == "cx" { f.cx = emu_px(value) }
+                    if name == "extent" && key == "cy" { f.cy = emu_px(value) }
+                    if name == "positionH" && key == "relativeFrom" { f.h_from = value.clone() }
+                    if name == "positionV" && key == "relativeFrom" { f.v_from = value.clone() }
+                    if name == "blip" && key == "embed" { f.rid = value.clone() }
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    if !anchored { return .None }
+    let open = "<w:txbxContent>"
+    if find_in(run, open, 0) is .Some(at) {
+        if find_in(run, "</w:txbxContent>", at) is .Some(end) { f.words = run[at + open.len()..end].clone() }
+    }
+    .Some(move f)
+}
+
+priv fn find_in(text: str, what: str, from: u64) -> Option<u64> {
+    if what.len() > text.len() { return .None }
+    for at in from..text.len() - what.len() + 1 {
+        let same = true
+        for k in 0..what.len() {
+            if same && text.byte(at + k) != what.byte(k) { same = false }
+        }
+        if same { return .Some(at) }
+    }
+    .None
+}
+
+/// The floats of the text, in the order of their paragraphs.
+pub fn floats_of(text: Rich) -> Vec<Float> {
+    let out: Vec<Float> = []
+    for p in 0..text.paragraphs.len() {
+        let end = text.paragraphs[p].len()
+        let held = text.formats[text.styles[p][end].to_u64()].anchors.clone()
+        if held.is_empty() { continue }
+        let runs = held.split(ANCHOR_GAP)
+        for r in 0..runs.len() {
+            let run = runs[r].clone()
+            let .Some(f) = float_of(run) else { continue }
+            f.para = p
+            for i in 0..text.sheet.pictures.len() {
+                if text.sheet.pictures[i].rid == f.rid { f.pic = i + 1 }
+            }
+            out.push(move f)
+        }
+    }
+    out
+}
+
+/// The part of `size` that `align` puts at, from `start` over `room`.
+priv fn lined_up(start: f32, room: f32, size: f32, align: str, offset: f32) -> f32 {
+    if align == "center" { return start + (room - size) / 2.0 }
+    if align == "right" || align == "bottom" || align == "outside" { return start + room - size }
+    if align == "left" || align == "top" || align == "inside" { return start }
+    start + offset
+}
+
+/// Where a float anchored in a paragraph that starts at `para_top` goes.
+pub fn float_place(f: Float, page: Geometry, para_top: f32) -> (f32, f32) {
+    let start: f32 = 0.0
+    let room = page.text_w
+    if f.h_from == "page" {
+        start = 0.0 - page.left
+        room = page.width
+    } else if f.h_from == "leftMargin" {
+        start = 0.0 - page.left
+        room = page.left
+    } else if f.h_from == "rightMargin" {
+        start = page.text_w
+        room = page.width - page.left - page.text_w
+    }
+    let x = lined_up(start, room, f.cx, f.h_align, f.h_off)
+    let above = para_top
+    let tall: f32 = 0.0
+    if f.v_from == "page" {
+        above = 0.0 - page.top
+        tall = page.height
+    } else if f.v_from == "margin" {
+        above = 0.0
+        tall = page.text_h
+    } else if f.v_from == "topMargin" {
+        above = 0.0 - page.top
+        tall = page.top
+    } else if f.v_from == "bottomMargin" {
+        above = page.text_h
+        tall = page.height - page.top - page.text_h
+    }
+    (x, lined_up(above, tall, f.cy, f.v_align, f.v_off))
+}
+
+/// Places the floats of paragraph `p`, and keeps text out of those that ask for it.
+pub fn place_floats(around: Around, p: u64, sheet: Geometry, page: u64, para_top: f32, mut placed: Vec<Placed>, mut zones: Vec<Zone>) {
+    for i in 0..around.floats.len() {
+        if around.floats[i].para != p { continue }
+        let (x, y) = float_place(around.floats[i], sheet, para_top)
+        placed.push(Placed { float: i, page: page, x: x, y: y })
+        let wrap = around.floats[i].wrap
+        if wrap == WRAP_NONE { continue }
+        zones.push(Zone {
+            page: page,
+            x0: x - around.floats[i].left,
+            x1: x + around.floats[i].cx + around.floats[i].right,
+            y0: y - around.floats[i].top,
+            y1: y + around.floats[i].cy + around.floats[i].bottom,
+            block: wrap == WRAP_BLOCK,
+        })
+    }
+}
+
+/// True when something on `page` still keeps text out below `y`.
+pub fn zoned(zones: Vec<Zone>, page: u64, y: f32) -> bool {
+    for i in 0..zones.len() {
+        if zones[i].page == page && zones[i].y1 > y { return true }
+    }
+    false
+}
+
+priv fn in_the_way(z: Zone, page: u64, y: f32, h: f32) -> bool { z.page == page && z.y0 < y + h - 0.05 && z.y1 > y + 0.05 }
+
+/// The stretches of `lo..hi` free for a line `h` tall at `y`, left to right.
+pub fn free_room(zones: Vec<Zone>, page: u64, y: f32, h: f32, lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    out.push((lo, hi))
+    for i in 0..zones.len() {
+        let z = zones[i]
+        if !in_the_way(z, page, y, h) { continue }
+        let next: Vec<(f32, f32)> = []
+        for k in 0..out.len() {
+            let (a, b) = out[k]
+            if z.block { continue }
+            if z.x1 <= a || z.x0 >= b {
+                next.push((a, b))
+                continue
+            }
+            if z.x0 - a >= LEAST_ROOM { next.push((a, z.x0)) }
+            if b - z.x1 >= LEAST_ROOM { next.push((z.x1, b)) }
+        }
+        out = move next
+    }
+    out
+}
+
+/// The first height below `y` where something in the way of the line ends.
+pub fn clear_of(zones: Vec<Zone>, page: u64, y: f32, h: f32) -> f32 {
+    let next = y + h
+    let found = false
+    for i in 0..zones.len() {
+        if !in_the_way(zones[i], page, y, h) { continue }
+        if !found || zones[i].y1 < next { next = zones[i].y1 }
+        found = true
+    }
+    next
+}
+
+// ---------- what is drawn
+
+/// A float where it is drawn, with the lines of a text box already in page places.
+pub struct Drawn {
+    /// `DRAWN_FLOAT`, or one of the others of notes.blood.
+    pub look: u8 = 0,
+    pub page: u64 = 0,
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub cx: f32 = 0.0,
+    pub cy: f32 = 0.0,
+    pub behind: bool = false,
+    pub pic: u64 = 0,
+    pub paragraphs: Vec<str> = [],
+    pub lines: Vec<Line> = [],
+    pub inks: Vec<Vec<Ink>> = [],
+    pub marks: Vec<Mark> = [],
+}
+
+/// The text of a text box, with the document's styles.
+pub fn box_text(f: Float, sheet: Sheet) -> Rich {
+    let document = "<w:document xmlns:w=\"${WORD_NS}\"><w:body>${f.words}</w:body></w:document>"
+    let data = std.bytes.of_str(document)
+    let empty: Vec<str> = [""]
+    let out = Rich.plain(empty)
+    if f.words.is_empty() { return out }
+    match try parse_body(data.view_of()) {
+        .Ok(doc) => out = doc.rich(),
+        .Err(_) => {}
+    }
+    out.sheet = sheet.clone()
+    out
+}
+
+/// Everything to draw for the floats that were placed.
+pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: Geometry, library: Vec<Family>, w: Widths) -> Vec<Drawn> {
+    let out: Vec<Drawn> = []
+    for i in 0..placed.len() {
+        let at = placed[i]
+        let n = at.float
+        let d = Drawn { page: at.page, x: at.x, y: at.y, cx: floats[n].cx, cy: floats[n].cy, behind: floats[n].behind, pic: floats[n].pic }
+        if !floats[n].words.is_empty() {
+            let words = box_text(floats[n], text.sheet)
+            let inside = sheet
+            inside.text_w = if floats[n].cx > BOX_SIDE * 2.0 + 10.0 { floats[n].cx - BOX_SIDE * 2.0 } else { 10.0 }
+            let laid = lay_story(words, inside, library, 1, w)
+            for k in 0..laid.lines.len() {
+                let line = laid.lines[k]
+                // What does not fit in the box is not shown.
+                if BOX_TOP + line.y + line.h > floats[n].cy + 0.05 { continue }
+                line.cell_x += at.x + BOX_SIDE
+                line.y += at.y + BOX_TOP
+                line.page = at.page
+                d.lines.push(line)
+            }
+            for m in 0..laid.marks.len() {
+                let mark = laid.marks[m].clone()
+                d.marks.push(move mark)
+            }
+            d.inks = laid.inks.clone()
+            d.paragraphs = words.paragraphs.clone()
+        }
+        out.push(move d)
+    }
+    out
+}

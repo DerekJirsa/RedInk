@@ -196,6 +196,8 @@ pub struct PageView {
     pub modified: bool,
     /// The headers and footers, laid out.
     pub stories: Vec<Laid>,
+    /// The floating pictures and text boxes, where they are drawn.
+    pub floats: Vec<Drawn>,
 }
 
 pub fn empty_view() -> PageView {
@@ -205,7 +207,8 @@ pub fn empty_view() -> PageView {
     let boxes: Vec<CellBox> = []
     let stories: Vec<Laid> = []
     let fills: Vec<Patch> = []
-    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: helvetica_widths(), page: geometry(PageSetup {}), words: 0, modified: false, stories: move stories }
+    let floats: Vec<Drawn> = []
+    PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: helvetica_widths(), page: geometry(PageSetup {}), words: 0, modified: false, stories: move stories }
 }
 
 /// How many words the text has: runs of characters between white space.
@@ -215,7 +218,7 @@ pub fn word_count(paragraphs: Vec<str>) -> u64 {
         let inside = false
         for c in paragraphs[p].chars() {
             let code: u32 = c
-            let gap = code <= 32u32 || code == 0xFFFCu32
+            let gap = code <= 32u32 || code == 0xFFFCu32 || code == 0xFFFBu32
             if !gap && !inside { count += 1 }
             inside = !gap
         }
@@ -229,11 +232,32 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let marks = list_marks(text, mut looks, inks, widths)
     let lines = wrap(text.paragraphs, inks, looks, page.text_w, widths)
     make_room(mut lines, marks)
-    paginate(mut lines, looks, page.text_h)
+    let floats = floats_of(text)
+    // The text of the text boxes needs its widths too.
+    for i in 0..floats.len() {
+        if floats[i].words.is_empty() { continue }
+        let inside = box_text(floats[i], text.sheet)
+        let (_, box_inks) = rich_looks_in(inside, fonts)
+        add_measured(mut v, mut widths, inside.paragraphs, box_inks)
+    }
+    // So does the text of the notes and comments.
+    let asides = aside_texts(text, true)
+    for i in 0..asides.len() {
+        let (_, aside_inks) = rich_looks_in(asides[i], fonts)
+        add_measured(mut v, mut widths, asides[i].paragraphs, aside_inks)
+    }
+    let rooms = footnote_rooms(text, page, fonts, widths)
+    let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: same_widths(widths), floats: floats, notes: rooms }
+    let placed = paginate_around(mut lines, looks, page, around)
+    let drawn = drawn_floats(text, around.floats, placed, page, fonts, widths)
+    let notes = drawn_notes(text, lines, looks, page, fonts, widths)
+    for i in 0..notes.len() { drawn.push(copy_drawn(notes[i])) }
+    let cards = comment_cards(text, lines, page, fonts, widths)
+    for i in 0..cards.len() { drawn.push(copy_drawn(cards[i])) }
     let boxes = cell_boxes(text, looks, lines, page.text_h)
     let stories: Vec<Laid> = []
     let fills = patches(looks, lines, page.text_w)
-    PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(text.paragraphs), modified: false, stories: move stories }
+    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(text.paragraphs), modified: false, stories: move stories }
 }
 
 /// How far down its page a header or footer starts.
@@ -247,7 +271,7 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
     let page = geometry(body_setup(s.page(), heads, s.fonts))
     let text = s.body_rich()
     let body = page_view(mut v, text, s.fonts, page)
-    let pages = body.lines[body.lines.len() - 1].page + 1
+    let pages = pages_used(body.lines, body.floats)
     let digits = "${heads.start + pages}".len()
     let stories: Vec<Laid> = []
     for i in 0..heads.stories.len() {
@@ -281,7 +305,8 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
         }
         let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
         let widths = measure_widths(mut v, s.ed.paragraphs, inks)
-        s.view = PageView { lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: words, modified: modified, stories: move stories }
+        let floats: Vec<Drawn> = []
+        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: words, modified: modified, stories: move stories }
         s.behind = move body
     }
     s.stale = false
@@ -350,12 +375,12 @@ priv fn is_gap(piece: str) -> bool { piece == "\t" || piece == PAGE_BREAK || is_
 priv fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64, hi: u64, justified: bool) -> u64 {
     let text = paragraphs[p]
     let to = next_off(text, from)
-    if is_gap(text[from..to]) || text[from..to] == PICTURE || (justified && text[from..to] == " ") { return to }
+    if is_gap(text[from..to]) || text[from..to] == PICTURE || text[from..to] == NOTE_MARK || (justified && text[from..to] == " ") { return to }
     let look = ink_at(inks, p, from)
     // Spaced letters are placed one by one, and an underline of words stops at spaces.
     if look.space != 0.0 || (look.under == LINE_WORDS && text[from..to] == " ") { return to }
     let justified = justified || look.under == LINE_WORDS
-    while to < hi && same_ink(ink_at(inks, p, to), look) && text[to..next_off(text, to)] != PICTURE && !is_gap(text[to..next_off(text, to)]) && !(justified && text[to..next_off(text, to)] == " ") {
+    while to < hi && same_ink(ink_at(inks, p, to), look) && text[to..next_off(text, to)] != PICTURE && text[to..next_off(text, to)] != NOTE_MARK && !is_gap(text[to..next_off(text, to)]) && !(justified && text[to..next_off(text, to)] == " ") {
         to = next_off(text, to)
     }
     to
@@ -367,7 +392,7 @@ priv fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64
 priv fn stretch_right(mut v: ui.View<Msg>, x: f32, after_tab: f32, piece: str, ink: Ink) -> f32 {
     if piece == "\t" { return after_tab }
     if piece == PAGE_BREAK { return x }
-    if is_field(piece) { return x + ink.fixed }
+    if is_field(piece) || ink.note != 0 { return x + ink.fixed }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
     let spaced: f32 = 0.0
     if ink.space != 0.0 {
@@ -402,6 +427,20 @@ priv fn onto(x: f32) -> f32 { if x > 0.0 { x } else { 0.0 } }
 /// table lacks are measured.
 priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>) -> Widths {
     let w = helvetica_widths()
+    add_measured(mut v, mut w, paragraphs, inks)
+    w
+}
+
+priv fn copy_drawn(d: Drawn) -> Drawn {
+    let marks: Vec<Mark> = []
+    for m in 0..d.marks.len() { marks.push(d.marks[m].clone()) }
+    Drawn { look: d.look, page: d.page, x: d.x, y: d.y, cx: d.cx, cy: d.cy, behind: d.behind, pic: d.pic, paragraphs: d.paragraphs.clone(), lines: d.lines.clone(), inks: d.inks.clone(), marks: move marks }
+}
+
+priv fn same_widths(w: Widths) -> Widths { Widths { advance: w.advance.clone(), other: w.other } }
+
+/// Adds the widths of the characters of some text that are not yet known.
+priv fn add_measured(mut v: ui.View<Msg>, mut w: Widths, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>) {
     for p in 0..paragraphs.len() {
         let off: u64 = 0
         for c in paragraphs[p].chars() {
@@ -413,7 +452,6 @@ priv fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<
             w.advance.insert(width_key(code, face), exact_width(mut v, one, Ink { flags: face }))
         }
     }
-    w
 }
 
 /// Where a line is, measured from the top of the document.
@@ -945,7 +983,7 @@ priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, te
                 v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above * z } })
                 v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h * z } }) { mut v =>
                     v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: box_h * z } })
-                    let shown = if piece == PAGE_FIELD { page_label.clone() } else if piece == PAGES_FIELD { pages_label.clone() } else { shown_text(piece, look) }
+                    let shown = if look.note != 0 { note_label(look.roman, look.note) } else if piece == PAGE_FIELD { page_label.clone() } else if piece == PAGES_FIELD { pages_label.clone() } else { shown_text(piece, look) }
                     v.text_box("t", shown, ui.Sizing.Fixed { pt: (view.page.text_w + 80.0) * z }, ui.Sizing.Fixed { pt: box_h * z }, ink)
                 }
             }
@@ -1022,6 +1060,122 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: s
     }
 }
 
+/// The floating pictures and text boxes on one side of the text. While a header or footer
+/// is edited they belong to the greyed body.
+priv fn draw_floats(s: State, mut v: ui.View<Msg>, f: Frame, behind: bool, wide: ui.Sizing) {
+    if s.part == 0 {
+        draw_floats_of(s, s.view, mut v, f, behind, wide)
+    } else {
+        draw_floats_of(s, s.behind, mut v, f, behind, wide)
+    }
+}
+
+priv fn draw_floats_of(s: State, view: PageView, mut v: ui.View<Msg>, f: Frame, behind: bool, wide: ui.Sizing) {
+    let z = f.zoom
+    let page = view.page
+    let dim = s.part != 0
+    for i in 0..view.floats.len() {
+        if view.floats[i].behind != behind { continue }
+        let left = onto(page.left + view.floats[i].x) * z
+        let top = (VIEW_GAP + view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + view.floats[i].y) * z
+        let cx = view.floats[i].cx * z
+        let cy = view.floats[i].cy * z
+        if top + cy < f.scroll || top > f.scroll + f.room { continue }
+        let pic = view.floats[i].pic
+        let kind = view.floats[i].look
+        let texted = !view.floats[i].paragraphs.is_empty()
+        let boxed = kind == DRAWN_CARD || (kind == DRAWN_FLOAT && texted)
+        v.stack_ix(i, ui.Box { w: wide }) { mut v =>
+            if pic != 0 && pic <= s.textures.len() {
+                let id = s.textures[pic - 1]
+                let empty = v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 200u8, 200u8, 1.0)) })
+                v.col("picture", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: if left > 0.0 { left } else { 0.0 } }, h: ui.Sizing.Fixed { pt: cy } })
+                        // A grey box where the image could not be read.
+                        if id.is_none() {
+                            v.rect("none", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: empty })
+                        } else {
+                            v.image("image", ui.Size { w: cx, h: cy }, id)
+                        }
+                    }
+                }
+            }
+            if kind == DRAWN_CARD {
+                let tint = v.style(ui.Style { bg: .Some(ui.Color.srgb(248u8, 215u8, 218u8, 1.0)) })
+                v.col("card", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: cy } })
+                        v.rect("fill", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: tint })
+                    }
+                }
+            }
+            if kind == DRAWN_RULE {
+                let line_ink = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
+                v.col("rule", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                        v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: 1.0 }, style: line_ink })
+                    }
+                }
+            }
+            if boxed {
+                let edge = if kind == DRAWN_CARD { ui.Color.srgb(196u8, 60u8, 70u8, 1.0) } else { ink_color(0u32, s.dark_page) }
+                let ruled = v.style(ui.Style { bg: .Some(edge) })
+                for side in 0..4u64 {
+                    let x = if side == 1 { left + cx } else { left }
+                    let y = if side == 2 { top + cy } else { top }
+                    let w = if side < 2 { 1.0 } else { cx + 1.0 }
+                    let h = if side < 2 { cy } else { 1.0 }
+                    v.col_ix(side, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+                        v.row("edge", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
+                            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: h } })
+                            v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: h }, style: ruled })
+                        }
+                    }
+                }
+            }
+            if texted {
+                // A card is light in both page colours.
+                let dark = s.dark_page && kind != DRAWN_CARD
+                let words = box_view(view.floats[i], page, view.widths)
+                for k in 0..words.lines.len() {
+                    let line = words.lines[k]
+                    v.col_ix(4 + k, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) * z } })
+                        v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                            v.stack("s", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                                v.stack("marked", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v => draw_marked(mut v, view.floats[i].paragraphs, words, line, z) }
+                                let none: Vec<ui.ImageId> = []
+                                let _ = draw_words(mut v, view.floats[i].paragraphs, words, none, line, z, dark, dim, "", "")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// True when there are comment cards to make room for.
+fn State.commented(s: State) -> bool {
+    let shown = if s.part == 0 { s.view.floats.len() } else { s.behind.floats.len() }
+    for i in 0..shown {
+        let kind = if s.part == 0 { s.view.floats[i].look } else { s.behind.floats[i].look }
+        if kind == DRAWN_CARD { return true }
+    }
+    false
+}
+
+/// A text box's lines as the drawing of lines wants them.
+priv fn box_view(d: Drawn, page: Geometry, w: Widths) -> PageView {
+    PageView { floats: [], lines: d.lines.clone(), inks: d.inks.clone(), marks: d.marks.clone(), boxes: [], fills: [], widths: same_widths(w), page: page, words: 0, modified: false, stories: [] }
+}
+
 /// The headers and footers that are not being edited, on the pages in view.
 priv fn draw_stories(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, pages: u64, wide: ui.Sizing) {
     let page = s.view.page
@@ -1036,7 +1190,7 @@ priv fn draw_stories(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, page
             let at = heads.story_for(part * FOOTER, p)
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
             let top = story_top(heads, at, s.view.stories[at].height, page)
-            let story = PageView { lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
+            let story = PageView { floats: [], lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
             for i in 0..story.lines.len() {
                 let line = story.lines[i]
                 v.col_ix(p * 4096 + at * 256 + i, ui.Box {}) { mut v =>
@@ -1101,7 +1255,9 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
     let side = if s.ruler { RULER } else { 0.0 }
     let width = if across - side - SCROLLBAR_W > 50.0 { across - side - SCROLLBAR_W } else { 50.0 }
     // A page wider than the view scrolls sideways, and has a bar for it.
-    let sheet_w = page.width * z
+    let paper_w = page.width * z
+    let markup: f32 = if s.commented() { MARKUP_W } else { 0.0 }
+    let sheet_w = (page.width + markup) * z
     let widest = if sheet_w + 2.0 * VIEW_GAP > width { sheet_w + 2.0 * VIEW_GAP - width } else { 0.0 }
     let under_bar = if widest > 0.0 { SCROLLBAR_W } else { 0.0 }
     let room = if tall_room - side - under_bar > LINE_H { tall_room - side - under_bar } else { LINE_H }
@@ -1193,12 +1349,13 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
                 if sheet + page.height * z >= scroll && sheet <= scroll + room {
                     v.col_ix(p, ui.Box {}) { mut v =>
                         v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: sheet } })
-                        v.rect("sheet", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: page.height * z }, style: paper })
+                        v.rect("sheet", ui.Box { w: ui.Sizing.Fixed { pt: paper_w }, h: ui.Sizing.Fixed { pt: page.height * z }, style: paper })
                     }
                 }
                 sheet += (page.height + VIEW_GAP) * z
             }
         }
+        v.stack("floats_behind", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, true, wide) }
         v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, heads, frame, pages) }
         // The borders of the table cells, under the text.
         let ruled = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
@@ -1244,6 +1401,7 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32)
                 }
             }
         }
+        v.stack("floats", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, false, wide) }
         // Where a ruler marker being dragged would put its indent.
         if s.mark != 0u8 {
             let edge = v.style(ui.Style { bg: .Some(ui.Color.srgb(110u8, 170u8, 240u8, 1.0)) })

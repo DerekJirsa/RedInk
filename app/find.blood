@@ -255,7 +255,7 @@ priv fn Editor.put_over(mut e: Editor, hit: Hit, text: str) {
     let to = hit.to
     let head = e.paragraphs[from.para][0..from.off].clone()
     let tail = e.paragraphs[to.para][to.off..e.paragraphs[to.para].len()].clone()
-    let format = e.styles[from.para][from.off]
+    let format = bare(mut e.formats, e.styles[from.para][from.off])
     let lines = text.split("\r")
     let next: Vec<str> = []
     let styles: Vec<Vec<u32>> = []

@@ -1,0 +1,175 @@
+namespace redink
+
+// Section breaks (docs/word-analysis.md section 31). The paragraph that ends a section holds the
+// section's `w:sectPr`. RedInk keeps that element, as it was read, on the format of the
+// paragraph's end mark: splitting and joining paragraphs then move it as Word does.
+// How a section starts is said by its own `w:sectPr`, not by the break before it.
+
+/// The `w:sectPr` inside the `w:pPr` element `ppr`, empty when there is none.
+pub fn section_in(ppr: str) -> str {
+    let kids = children(ppr)
+    for i in 0..kids.len() {
+        if kids[i].name == "sectPr" { return ppr[kids[i].start..kids[i].end].clone() }
+    }
+    ""
+}
+
+/// Number `format` with `section` as the break it carries, none when empty.
+pub fn with_section(mut formats: Vec<Format>, format: u32, section: str) -> u32 {
+    let old = format.to_u64()
+    if formats[old].section == section { return format }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
+    intern(mut formats, move next)
+}
+
+/// Number `format` with `anchors` as the floating objects it holds.
+pub fn with_anchors(mut formats: Vec<Format>, format: u32, anchors: str) -> u32 {
+    let old = format.to_u64()
+    if formats[old].anchors == anchors { return format }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: anchors.clone(), note: formats[old].note.clone(), comments: formats[old].comments.clone() }
+    intern(mut formats, move next)
+}
+
+/// `format` covered by the comments `ids`.
+pub fn with_comments(mut formats: Vec<Format>, format: u32, ids: str) -> u32 {
+    let old = format.to_u64()
+    if formats[old].comments == ids { return format }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: ids.clone() }
+    intern(mut formats, move next)
+}
+
+/// A note's number as ordinary text: without the note, and not raised.
+priv fn without_note(mut formats: Vec<Format>, format: u32) -> u32 {
+    let old = format.to_u64()
+    if formats[old].note.is_empty() { return format }
+    let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, link: formats[old].link, comments: formats[old].comments.clone() }
+    intern(mut formats, move next)
+}
+
+/// `format` as typed text takes it: only an end mark ends a section or holds objects.
+pub fn bare(mut formats: Vec<Format>, format: u32) -> u32 {
+    let text = without_note(mut formats, format)
+    let uncommented = with_comments(mut formats, text, "")
+    let plain = with_section(mut formats, uncommented, "")
+    with_anchors(mut formats, plain, "")
+}
+
+/// The floating objects paragraph `p` holds, empty for none.
+pub fn Editor.anchors_of(e: Editor, p: u64) -> str {
+    e.formats[e.styles[p][e.paragraphs[p].len()].to_u64()].anchors.clone()
+}
+
+/// Gives paragraph `p` these floating objects.
+pub fn Editor.set_anchors(mut e: Editor, p: u64, anchors: str) {
+    let end = e.paragraphs[p].len()
+    let row = e.styles[p].clone()
+    row[end] = with_anchors(mut e.formats, row[end], anchors)
+    e.styles[p] = move row
+}
+
+/// Both lists of objects as one.
+pub fn joined_anchors(a: str, b: str) -> str {
+    if a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    "${a}${ANCHOR_GAP}${b}"
+}
+
+/// As in Word, typing over the whole of a paragraph keeps the objects that hang from it.
+pub fn Editor.keep_anchored(mut e: Editor) {
+    let (from, to) = e.ordered()
+    if from.off != 0 || to.off != 0 || to.para != from.para + 1 || e.paragraphs[from.para].is_empty() { return }
+    if e.anchors_of(from.para).is_empty() { return }
+    e.anchor = from
+    e.caret = Pos { para: from.para, off: e.paragraphs[from.para].len() }
+}
+
+/// True when a paragraph already holds these objects.
+pub fn Editor.holds(e: Editor, anchors: str) -> bool {
+    for p in 0..e.paragraphs.len() {
+        if e.anchors_of(p) == anchors { return true }
+    }
+    false
+}
+
+/// The break that ends paragraph `p`, empty for none.
+pub fn Editor.break_of(e: Editor, p: u64) -> str {
+    e.formats[e.styles[p][e.paragraphs[p].len()].to_u64()].section.clone()
+}
+
+/// The `w:type` of a section: empty means that it starts on the next page.
+pub fn start_kind(section: str) -> str {
+    let kids = children(section)
+    for i in 0..kids.len() {
+        if kids[i].name == "type" {
+            let element = section[kids[i].start..kids[i].end].clone()
+            return attr_of(element, "val") ?? ""
+        }
+    }
+    ""
+}
+
+/// `section` without its headers and footers, for a file that does not have those parts.
+pub fn without_references(section: str) -> str {
+    let kids = children(section)
+    let out = ""
+    let from: u64 = 0
+    for i in 0..kids.len() {
+        if kids[i].name == "headerReference" || kids[i].name == "footerReference" {
+            out.push(section[from..kids[i].start])
+            from = kids[i].end
+        }
+    }
+    out.push(section[from..section.len()])
+    out
+}
+
+/// True when `section` states the paper and margins of `page`, or does not say.
+pub fn same_paper(section: str, page: PageSetup) -> bool {
+    let kids = children(section)
+    for i in 0..kids.len() {
+        let element = section[kids[i].start..kids[i].end].clone()
+        if kids[i].name == "pgSz" {
+            if (attr_of(element, "w") ?? "${page.width}") != "${page.width}" { return false }
+            if (attr_of(element, "h") ?? "${page.height}") != "${page.height}" { return false }
+        } else if kids[i].name == "pgMar" {
+            if (attr_of(element, "left") ?? "${page.left}") != "${page.left}" { return false }
+            if (attr_of(element, "right") ?? "${page.right}") != "${page.right}" { return false }
+        }
+    }
+    true
+}
+
+/// Gives each paragraph that ends a section what it does to the pages.
+pub fn page_turns(text: Rich, mut looks: Vec<ParaLook>) {
+    // Going backwards, how the section after the break starts is already known.
+    let following = text.sheet.last_start.clone()
+    for i in 0..text.paragraphs.len() {
+        let p = text.paragraphs.len() - 1 - i
+        let end = text.paragraphs[p].len()
+        let section = text.formats[text.styles[p][end].to_u64()].section.clone()
+        if section.is_empty() { continue }
+        let look = looks[p]
+        look.turn = if following == "continuous" {
+            0u8
+        } else if following == "evenPage" {
+            2u8
+        } else if following == "oddPage" {
+            3u8
+        } else {
+            1u8
+        }
+        // As in Word, an empty paragraph before a continuous break takes no room.
+        look.hollow = look.turn == 0u8 && end == 0
+        looks[p] = look
+        following = start_kind(section)
+    }
+}
+
+/// The page, from 0, that follows page `on` for a break of kind `turn`. The one between
+/// stays blank when an even or odd page is asked for.
+pub fn turned_page(on: u64, turn: u8) -> u64 {
+    let next = on + 1
+    // Page numbers count from 1: an even page has an odd place.
+    if (turn == 2u8 && next % 2 == 0) || (turn == 3u8 && next % 2 == 1) { return next + 1 }
+    next
+}

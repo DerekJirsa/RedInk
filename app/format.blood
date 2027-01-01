@@ -31,6 +31,14 @@ pub struct Format {
     pub link: u64 = 0,
     /// For the result of a field: one more than its place in the list of fields, else 0.
     pub field: u64 = 0,
+    /// For an end mark: the `w:sectPr` of the section it ends, empty for none.
+    pub section: str = "",
+    /// For an end mark: the runs of the floating objects the paragraph holds, `ANCHOR_GAP` between.
+    pub anchors: str = "",
+    /// For a note's number: the run that refers to the note, empty for other text.
+    pub note: str = "",
+    /// The ids of the comments that cover the character, a space between.
+    pub comments: str = "",
 }
 
 /// The settings of a paragraph.
@@ -84,7 +92,7 @@ pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
 /// The number of `f` in the table, adding it when it is new.
 pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
     for i in 0..formats.len() {
-        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field && formats[i].section == f.section && formats[i].anchors == f.anchors && formats[i].note == f.note && formats[i].comments == f.comments {
             return i.to_u32()
         }
     }
@@ -347,10 +355,19 @@ pub fn para_looks(paras: Vec<ParaFormat>, prefix: str) -> Vec<str> {
 pub struct Written {
     pub runs: Vec<str>,
     pub paras: Vec<str>,
+    /// The starts and ends of comments in each paragraph.
+    pub edges: Vec<Vec<Marker>> = [],
 }
 
 pub fn written(r: Rich, prefix: str) -> Written {
-    Written { runs: looks(r.formats, prefix), paras: para_looks(r.paras, prefix) }
+    Written { runs: looks(r.formats, prefix), paras: para_looks(r.paras, prefix), edges: comment_marks(r, prefix) }
+}
+
+priv fn edge_key(edges: Vec<Vec<Marker>>, p: u64) -> str {
+    let out = ""
+    if p >= edges.len() { return out }
+    for i in 0..edges[p].len() { out.push("${edges[p][i].at}:${edges[p][i].xml};") }
+    out
 }
 
 /// True when paragraph `i` of `a` would be written exactly like paragraph `j` of `b`.
@@ -358,11 +375,16 @@ pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64
     if a.paragraphs[i] != b.paragraphs[j] { return false }
     if aw.paras[a.props[i].to_u64()] != bw.paras[b.props[j].to_u64()] { return false }
     if shape_of(a, i) != shape_of(b, j) { return false }
+    if edge_key(aw.edges, i) != edge_key(bw.edges, j) { return false }
     for k in 0..a.styles[i].len() {
+        if a.formats[a.styles[i][k].to_u64()].note != b.formats[b.styles[j][k].to_u64()].note { return false }
         if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
         if link_key(a.sheet.links, a.formats[a.styles[i][k].to_u64()].link) != link_key(b.sheet.links, b.formats[b.styles[j][k].to_u64()].link) { return false }
         if field_key(a.sheet.fields, a.formats[a.styles[i][k].to_u64()].field) != field_key(b.sheet.fields, b.formats[b.styles[j][k].to_u64()].field) { return false }
     }
+    let end = a.styles[i].len() - 1
+    if a.formats[a.styles[i][end].to_u64()].section != b.formats[b.styles[j][end].to_u64()].section { return false }
+    if a.formats[a.styles[i][end].to_u64()].anchors != b.formats[b.styles[j][end].to_u64()].anchors { return false }
     let text = a.paragraphs[i]
     for k in 0..text.len() {
         if !is_picture_at(text, k) { continue }
@@ -390,10 +412,14 @@ pub fn same_shown(a: Rich, b: Rich) -> bool {
     for i in 0..a.paragraphs.len() {
         if a.paragraphs[i] != b.paragraphs[i] { return false }
         if (a.cell_of(i) == 0) != (b.cell_of(i) == 0) { return false }
+        let ends = a.paragraphs[i].len()
+        if a.formats[a.styles[i][ends].to_u64()].section.is_empty() != b.formats[b.styles[i][ends].to_u64()].section.is_empty() { return false }
+        if a.formats[a.styles[i][ends].to_u64()].anchors.is_empty() != b.formats[b.styles[i][ends].to_u64()].anchors.is_empty() { return false }
         if kept_settings(a.paras[a.props[i].to_u64()].rest) != kept_settings(b.paras[b.props[i].to_u64()].rest) { return false }
         for k in 0..a.paragraphs[i].len() {
             let x = a.styles[i][k].to_u64()
             let y = b.styles[i][k].to_u64()
+            if a.formats[x].note != b.formats[y].note || a.formats[x].comments != b.formats[y].comments { return false }
             if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) || field_key(a.sheet.fields, a.formats[x].field) != field_key(b.sheet.fields, b.formats[y].field) {
                 return false
             }

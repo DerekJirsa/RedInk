@@ -294,11 +294,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let rpr_start: u64 = 0
     let mark_open: u64 = 0
     let page = PageSetup {}
+    // Inside the body's own section, and how that section starts.
+    let last_section = false
+    let last_start = ""
     // Inside a tracked change of the section, whose numbers are the old ones.
     let old_section = false
     // A `w:drawing` being read: the depth it opened at (0 for none) and where.
     let drawing: u64 = 0
     let drawing_from: u64 = 0
+    // The floating objects of the paragraph being read.
+    let anchored = ""
     let pictures: Vec<Picture> = []
     let links: Vec<Link> = []
     let bookmarks: Vec<Bookmark> = []
@@ -355,7 +360,20 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     if closes && level == drawing {
                         drawing = 0
                         let element = std.text.from_utf8_slice(data[drawing_from..token.end]) catch { _ => fail DocxError.BadXml }
-                        if inline_picture(element) is .Some(found) {
+                        if float_of(element) is .Some(float) {
+                            let tag = "<${prefix}:r>"
+                            let look = formats[run.to_u64()].rpr.clone()
+                            let whole_run = "${tag}${look}${element}</${prefix}:r>"
+                            anchored = joined_anchors(anchored, whole_run)
+                            if !float.rid.is_empty() {
+                                let wide = (float.cx * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
+                                let tall = (float.cy * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
+                                pictures.push(Picture { cx: wide, cy: tall, rid: float.rid.clone(), xml: element.clone() })
+                            } else if float.words.is_empty() {
+                                // Another shape: kept, and not shown.
+                                other = true
+                            }
+                        } else if inline_picture(element) is .Some(found) {
                             let (cx, cy, rid) = found
                             let base = run.to_u64()
                             pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
@@ -375,9 +393,6 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     if closes && level == props {
                         if props_is_ppr { para.ppr_end = token.end } else { run = format_at(mut formats, data, rpr_start, token.end)? }
                         props = 0
-                    } else if ours && name == "sectPr" {
-                        // A section break lives here: dropping the paragraph would drop it.
-                        para.simple = false
                     } else if ours && props_is_ppr && name == "pPrChange" {
                         para.simple = false
                     } else if ours && props_is_ppr && name == "rPr" && level == props + 1 {
@@ -386,6 +401,13 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         if closes { para.mark_start = mark_open }
                         if closes || empty { para.mark_end = token.end }
                     }
+                    continue
+                }
+
+                // A text box comes as two drawings to choose from; both are kept.
+                if !ours && name == "AlternateContent" && in_run && opens && skip == 0 {
+                    drawing = level
+                    drawing_from = token.start
                     continue
                 }
 
@@ -403,9 +425,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
                 match name {
                     "pict" | "object"
-                    | "ins" | "del" | "sdt" | "footnoteReference"
-                    | "endnoteReference"
-                        | "commentRangeStart" | "commentReference" => other = true,
+                    | "ins" | "del" | "sdt" => other = true,
                     _ => {}
                 }
                 if skip > 0 { continue }
@@ -417,6 +437,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
 
                 if name == "sectPrChange" { old_section = opens }
+                if name == "sectPr" && !old_section { last_section = opens }
+                if name == "type" && last_section && !old_section && !closes {
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        if std.bytes.eq(a.local(buf), "val") {
+                            last_start = std.text.from_utf8_lossy(a.value(buf))
+                        }
+                    }
+                }
                 if (name == "pgSz" || name == "pgMar") && !closes && !old_section {
                     let attrs = token.attrs(buf)
                     loop {
@@ -464,7 +494,11 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         if !end_fields(data, begun, whole, paras.len(), mut marks, mut sources, mut fields, mut formats, mut row)? { para.simple = false }
                         if !para.simple { other = true }
                         paras.push(para)
-                        row.push(format_at(mut formats, data, para.mark_start, para.mark_end)?)
+                        let mark = format_at(mut formats, data, para.mark_start, para.mark_end)?
+                        let ppr = std.text.from_utf8_slice(data[para.ppr_start..para.ppr_end]) catch { _ => fail DocxError.BadXml }
+                        let closed = with_section(mut formats, mark, section_in(ppr))
+                        row.push(with_anchors(mut formats, closed, anchored))
+                        anchored = ""
                         styles.push(row.clone())
                         settings.push(para_at(mut kinds, data, para.ppr_start, para.ppr_end)?)
                         paragraphs.push(current.to_str() catch { _ => fail DocxError.BadXml })
@@ -568,6 +602,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     }
                     "r" => {
                         in_run = opens
+                        let ending = run
                         run = 0u32
                         if opens {
                             run_start = token.start
@@ -578,8 +613,17 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             // as well could not be put back.
                             if current.len() == run_text {
                                 let element = std.text.from_utf8_slice(data[run_start..token.end]) catch { _ => fail DocxError.BadXml }
-                                marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
-                                sources.push(run_start)
+                                if note_of(element) is .Some(_) {
+                                    // A note's number is a character of the text.
+                                    let base = ending.to_u64()
+                                    let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), link: formats[base].link, field: formats[base].field, note: element.clone() }
+                                    let id = intern(mut formats, move format)
+                                    current.push_str(NOTE_MARK)
+                                    while row.len() < current.len() { row.push(id) }
+                                } else {
+                                    marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                                    sources.push(run_start)
+                                }
                             } else {
                                 para.simple = false
                             }
@@ -668,7 +712,13 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
         settings[i] = intern_para(mut kinds, move next)
     }
     if !understood { other = true }
+    // Every page is laid out on the last section's paper.
+    for i in 0..formats.len() {
+        if !same_paper(formats[i].section, page) { other = true }
+    }
     let sheet = builtin_sheet()
+    sheet.comments = comment_ranges(mut marks, paragraphs, mut styles, mut formats)
+    sheet.last_start = move last_start
     sheet.tables = move tables
     sheet.pictures = move pictures
     sheet.links = move links
@@ -812,6 +862,59 @@ fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
     sheet
 }
 
+/// Turns the markers of each comment's range into a property of the text it covers, and
+/// takes them out of the marks. A comment on no text keeps its markers.
+priv fn comment_ranges(mut marks: Vec<Marker>, paragraphs: Vec<str>, mut styles: Vec<Vec<u32>>, mut formats: Vec<Format>) -> Vec<CommentText> {
+    let found: Vec<CommentText> = []
+    let taken: Vec<bool> = []
+    for i in 0..marks.len() { taken.push(false) }
+    for i in 0..marks.len() {
+        if !marks[i].xml.contains("commentRangeStart") { continue }
+        let id = attr_of(marks[i].xml, "id") ?? ""
+        let end = marks.len()
+        let reference = marks.len()
+        for k in i + 1..marks.len() {
+            if (attr_of(marks[k].xml, "id") ?? "") == id && marks[k].xml.contains("commentRangeEnd") { end = k }
+        }
+        for k in 0..marks.len() {
+            if !marks[k].xml.contains("commentReference") { continue }
+            let kids = children(marks[k].xml)
+            for c in 0..kids.len() {
+                if kids[c].name != "commentReference" { continue }
+                if (attr_of(marks[k].xml[kids[c].start..kids[c].end].clone(), "id") ?? "") == id { reference = k }
+            }
+        }
+        if end == marks.len() || reference == marks.len() || id.is_empty() { continue }
+        let any = false
+        for p in marks[i].para..marks[end].para + 1 {
+            let lo = if p == marks[i].para { marks[i].at } else { 0 }
+            // The end mark of a paragraph the range goes through is covered too.
+            let hi = if p == marks[end].para { marks[end].at } else { paragraphs[p].len() + 1 }
+            if lo >= hi { continue }
+            if lo < paragraphs[p].len() { any = true }
+            let row = styles[p].clone()
+            for b in lo..hi {
+                let old = row[b].to_u64()
+                let held = formats[old].comments.clone()
+                let next = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: formats[old].field, section: formats[old].section.clone(), anchors: formats[old].anchors.clone(), note: formats[old].note.clone(), comments: if held.is_empty() { id.clone() } else { "${held} ${id}" } }
+                row[b] = intern(mut formats, move next)
+            }
+            styles[p] = move row
+        }
+        if !any { continue }
+        taken[i] = true
+        taken[end] = true
+        taken[reference] = true
+        found.push(CommentText { id: id.clone(), reference: marks[reference].xml.clone() })
+    }
+    let kept: Vec<Marker> = []
+    for i in 0..marks.len() {
+        if !taken[i] { kept.push(Marker { para: marks[i].para, at: marks[i].at, xml: marks[i].xml.clone() }) }
+    }
+    marks = move kept
+    found
+}
+
 /// Reads a whole .docx file from its bytes.
 pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
@@ -833,11 +936,29 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let links = doc.sheet.links.clone()
     let bookmarks = doc.sheet.bookmarks.clone()
     let fields = doc.sheet.fields.clone()
+    let last_start = doc.sheet.last_start.clone()
+    let origin = hash_of(body.view_of())
+    let comments: Vec<CommentText> = []
+    for i in 0..doc.sheet.comments.len() { comments.push(CommentText { id: doc.sheet.comments[i].id.clone(), reference: doc.sheet.comments[i].reference.clone() }) }
+    let notes: Vec<NoteText> = []
+    if related(archive, path, "/footnotes") is .Some(part) {
+        if part_text(archive, part) is .Some(text) { parse_notes(text, false, mut notes) }
+    }
+    if related(archive, path, "/endnotes") is .Some(part) {
+        if part_text(archive, part) is .Some(text) { parse_notes(text, true, mut notes) }
+    }
+    if related(archive, path, "/comments") is .Some(part) {
+        if part_text(archive, part) is .Some(text) { parse_comments(text, mut comments) }
+    }
     fill_addresses(mut links, archive, path)
     doc.sheet = sheet_of(archive, path)
     doc.sheet.links = move links
     doc.sheet.bookmarks = move bookmarks
     doc.sheet.fields = move fields
+    doc.sheet.last_start = move last_start
+    doc.sheet.origin = origin
+    doc.sheet.notes = move notes
+    doc.sheet.comments = move comments
     doc.sheet.tables = move tables
     doc.sheet.pictures = move pictures
     doc

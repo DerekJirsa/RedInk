@@ -168,7 +168,7 @@ priv fn place(mut page: std.bytes.Bytes, at: u64, y: u64, text: [u8], ink: Ink) 
 /// Pixels at 96 per inch as thousandths of a point.
 priv fn points(px: f32) -> u64 { (px * 750.0 + 0.5).to_f64().to_u64() }
 
-priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.lift == b.lift && a.space == b.space && a.strikes == b.strikes && a.under == b.under }
+priv fn same_look(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.lift == b.lift && a.space == b.space && a.strikes == b.strikes && a.under == b.under && a.note == b.note }
 
 /// The highlighting behind a line's text, on the baseline `y`.
 priv fn draw_marking(mut page: std.bytes.Bytes, whole: str, inks: Vec<Vec<Ink>>, line: Line, w: Widths, left: f32, y: u64) {
@@ -260,7 +260,8 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
             let wide = drawn_x(line, whole, next, end) - x
             if !(now.under == LINE_WORDS) { print_rules(mut page, left + x, wide, y, now) }
         } else {
-            for c in piece.chars() {
+            let shown = if now.note != 0 { note_label(now.roman, now.note) } else { piece.clone() }
+            for c in shown.chars() {
                 let u: u32 = c
                 if u < 32 { continue }
                 if word.is_empty() {
@@ -474,6 +475,63 @@ priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, fonts: Vec<PdfFon
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// The floating pictures and text boxes of page `on`, those behind the text or the others.
+priv fn draw_floats_pdf(mut out: std.bytes.Bytes, text: Rich, drawn: Vec<Drawn>, on: u64, behind: bool, page: Geometry, height: u64, w: Widths, library: Vec<Family>, mut used: Vec<PdfFont>) -> u64 {
+    let replaced: u64 = 0
+    for i in 0..drawn.len() {
+        if drawn[i].page != on || drawn[i].behind != behind { continue }
+        let left = points(page.left + drawn[i].x)
+        let bottom = height - points(page.top + drawn[i].y + drawn[i].cy)
+        if drawn[i].pic != 0 {
+            out.push_str("q ")
+            push_length(mut out, points(drawn[i].cx))
+            out.push_str(" 0 0 ")
+            push_length(mut out, points(drawn[i].cy))
+            out.push_byte(' ')
+            push_length(mut out, left)
+            out.push_byte(' ')
+            push_length(mut out, bottom)
+            out.push_str(" cm /Im${drawn[i].pic} Do Q\n")
+        }
+        if drawn[i].look == DRAWN_RULE {
+            out.push_str("q 0.75 w ")
+            push_length(mut out, left)
+            out.push_byte(' ')
+            push_length(mut out, bottom)
+            out.push_str(" m ")
+            push_length(mut out, left + points(drawn[i].cx))
+            out.push_byte(' ')
+            push_length(mut out, bottom)
+            out.push_str(" l S Q\n")
+        }
+        if drawn[i].paragraphs.is_empty() { continue }
+        if drawn[i].look == DRAWN_FLOAT {
+        out.push_str("q 0.75 w ")
+        push_length(mut out, left)
+        out.push_byte(' ')
+        push_length(mut out, bottom)
+        out.push_byte(' ')
+        push_length(mut out, points(drawn[i].cx))
+        out.push_byte(' ')
+        push_length(mut out, points(drawn[i].cy))
+        out.push_str(" re S Q\n")
+        }
+        let inside = box_text(Float {}, text.sheet)
+        inside.paragraphs = drawn[i].paragraphs.clone()
+        for k in 0..drawn[i].lines.len() {
+            let line = drawn[i].lines[k]
+            let y = height - points(page.top + line.y + line.raise + line.up)
+            replaced += draw_text(mut out, inside, drawn[i].inks, line, w, page.left, y, library, mut used)
+            if line.start == 0 {
+                for m in 0..drawn[i].marks.len() {
+                    if drawn[i].marks[m].para == line.para { draw_mark(mut out, drawn[i].marks[m], page.left + line.cell_x + line.shift, y) }
+                }
+            }
+        }
+    }
+    replaced
+}
+
 /// The text on the default page.
 pub fn export_pdf(text: Rich) -> Exported { export_pdf_on(text, PageSetup {}) }
 
@@ -492,6 +550,12 @@ pub fn export_pdf_with(text: Rich, setup: PageSetup, library: Vec<Family>) -> Ex
 pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, heads: Heads) -> Exported {
     let page = geometry(body_setup(setup, heads, library))
     let (looks, inks) = rich_looks_in(text, library)
+    // Comments are not printed, nor the tint behind what they are about.
+    for p in 0..inks.len() {
+        for k in 0..inks[p].len() {
+            if inks[p][k].mark == COMMENTED { inks[p][k].mark = 0u32 }
+        }
+    }
     let used_fonts: Vec<PdfFont> = []
     let w = helvetica_widths()
     // A character the fonts lack is drawn as '?', so it takes that width here.
@@ -509,10 +573,38 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
             }
         }
     }
+    let asides = aside_texts(text, false)
+    for i in 0..asides.len() {
+        for p in 0..asides[i].paragraphs.len() {
+            for c in asides[i].paragraphs[p].chars() {
+                let u: u32 = c
+                if u >= 32 && !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
+            }
+        }
+    }
+    // The digits and letters of the numbers in the text.
+    for c in "0123456789ivxlcdm".chars() {
+        let u: u32 = c
+        if !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
+    }
+    let floats = floats_of(text)
+    for i in 0..floats.len() {
+        let inside = box_text(floats[i], text.sheet)
+        for p in 0..inside.paragraphs.len() {
+            for c in inside.paragraphs[p].chars() {
+                let u: u32 = c
+                if u >= 32 && !w.advance.contains(width_key(u, 0u8)) { add_width(mut w, u) }
+            }
+        }
+    }
     let marks = list_marks(text, mut looks, inks, w)
     let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
     make_room(mut lines, marks)
-    paginate(mut lines, looks, page.text_h)
+    let rooms = footnote_rooms(text, page, library, w)
+    let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: Widths { advance: w.advance.clone(), other: w.other }, floats: floats, notes: rooms }
+    let placed = paginate_around(mut lines, looks, page, around)
+    let drawn = drawn_floats(text, around.floats, placed, page, library, w)
+    let notes = drawn_notes(text, lines, looks, page, library, w)
     let boxes = cell_boxes(text, looks, lines, page.text_h)
     let behind = patches(looks, lines, page.text_w)
 
@@ -521,11 +613,10 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let replaced: u64 = 0
     let height = points(page.height)
     let last: u64 = 0
-    for i in 0..lines.len() {
-        if lines[i].page > last { last = lines[i].page }
-    }
+    last = pages_used(lines, notes) - 1
     for on in 0..last + 1 {
         current.clear()
+        replaced += draw_floats_pdf(mut current, text, drawn, on, true, page, height, w, library, mut used_fonts)
         for b in 0..behind.len() {
             if behind[b].page == on { draw_patch(mut current, behind[b], page.left, page.top, height) }
         }
@@ -543,6 +634,8 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
                 }
             }
         }
+        replaced += draw_floats_pdf(mut current, text, drawn, on, false, page, height, w, library, mut used_fonts)
+        replaced += draw_floats_pdf(mut current, text, notes, on, false, page, height, w, library, mut used_fonts)
         // The header and footer this page shows, with its number written in.
         for part in 0..2u64 {
             let at = heads.story_for(part * FOOTER, on)

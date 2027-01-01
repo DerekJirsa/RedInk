@@ -39,6 +39,13 @@ pub struct Style {
 
 pub struct Sheet {
     pub list: Vec<Style> = [],
+    /// The texts of the footnotes and endnotes, and the comments.
+    pub notes: Vec<NoteText> = [],
+    pub comments: Vec<CommentText> = [],
+    /// The `w:type` of the body's own section, empty for a new page.
+    pub last_start: str = "",
+    /// Tells the file the text came from apart from others.
+    pub origin: u64 = 0,
     pub ppr_default: str = "",
     pub rpr_default: str = "",
     /// The lists of the numbering part.
@@ -225,6 +232,10 @@ pub struct ParaLook {
     pub rule: u8 = 0,
     pub keep_next: bool = false,
     pub page_before: bool = false,
+    /// For the end of a section: 0 none, 1 a new page, 2 the next even one, 3 the next odd one.
+    pub turn: u8 = 0,
+    /// Takes no room on the page.
+    pub hollow: bool = false,
     pub widow: bool = true,
     /// LEFT, CENTER, RIGHT or JUSTIFY.
     pub align: u8 = 0,

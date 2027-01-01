@@ -84,6 +84,23 @@ pub struct Ink {
     pub under: u8 = 0,
     /// On a shaded paragraph.
     pub backed: bool = false,
+    /// For a note's place in the text: its number, and whether it is an endnote's.
+    pub note: u64 = 0,
+    pub roman: bool = false,
+}
+
+/// How wide a note's number is drawn: digits are all this wide, and roman ones narrower.
+priv fn label_width(label: str, size: u16) -> f32 {
+    let parts: f32 = 0.0
+    for c in label.chars() {
+        let code: u32 = c
+        parts += if code == 'i' || code == 'l' { 0.25 } else if code >= '0' && code <= '9' { 0.556 } else { 0.55 }
+    }
+    parts * size_px(size)
+}
+
+priv fn has_comment(text: Rich, p: u64, k: u64) -> bool {
+    text.sheet.comments.len() > 0 && !text.formats[text.styles[p][k].to_u64()].comments.is_empty() && k < text.paragraphs[p].len()
 }
 
 /// Word's single line spacing for 11 pt Arial (1.15 times the size).
@@ -248,46 +265,49 @@ priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u
 
 priv fn line_size(ink: Ink) -> u16 { if ink.full != 0u16 { ink.full } else { ink.size } }
 
+/// Where the line that starts at `start` ends, where the next one starts, and whether the
+/// paragraph makes it end there: 1 at a line break, 2 at a page break, 0 where it is full.
+priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, limit: f32, w: Widths) -> (u64, u64, u8) {
+    let text = paragraphs[p]
+    let space: u64 = 0 // the last place this line may break
+    let x = indent_of(look, start)
+    let off = start
+    while off < text.len() {
+        let end = next_off(text, off)
+        let piece = text[off..end]
+        if piece == "\n" { return (off, end, 1u8) }
+        if piece == PAGE_BREAK { return (off, end, 2u8) }
+        let next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
+        // Spaces may hang past the margin, as in Word.
+        if next > limit + 0.01 && off > start && piece != " " {
+            // A picture that does not fit goes down alone, not with the word before it.
+            let cut = if space > start && piece != PICTURE { space } else { off }
+            return (cut, cut, 0u8)
+        }
+        x = next
+        if piece == " " || piece == "\t" || piece == PICTURE { space = end }
+        off = end
+    }
+    (text.len(), text.len(), 0u8)
+}
+
 /// Breaks the paragraphs into lines that fit between the indents on a text area `max`
 /// wide, at spaces where possible, and aligns them. '\n' inside a paragraph always
 /// starts a new line.
 pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max: f32, w: Widths) -> Vec<Line> {
     let lines: Vec<Line> = []
     for p in 0..paragraphs.len() {
-        let text = paragraphs[p]
+        let length = paragraphs[p].len()
         let look = look_at(looks, p)
         let limit = (if look.cell_w > 0.0 { look.cell_w } else { max }) - look.right
         let start: u64 = 0
-        let space: u64 = 0 // the last place this line may break
-        let x = indent_of(look, 0)
-        let off: u64 = 0
-        while off < text.len() {
-            let end = next_off(text, off)
-            let piece = text[off..end]
-            if piece == "\n" || piece == PAGE_BREAK {
-                lines.push(finished(paragraphs, inks, look, limit, w, p, start, off, piece == PAGE_BREAK))
-                start = end
-                x = indent_of(look, start)
-                off = end
-                continue
-            }
-            let next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
-            // Spaces may hang past the margin, as in Word.
-            if next > limit + 0.01 && off > start && piece != " " {
-                // A picture that does not fit goes down alone, not with the word before it.
-                let cut = if space > start && piece != PICTURE { space } else { off }
-                lines.push(finished(paragraphs, inks, look, limit, w, p, start, cut, false))
-                start = cut
-                x = pen_at(paragraphs, inks, p, start, off, indent_of(look, start), hang_of(look, start), w)
-                next = pen_step(x, piece, ink_at(inks, p, off), hang_of(look, start), w)
-            }
-            x = next
-            if piece == " " || piece == "\t" || piece == PICTURE { space = end }
-            off = end
-        }
-        // A break at the very end of a paragraph leaves nothing for another line.
-        if !(start == text.len() && start > 0 && text[prev_off(text, start)..start] == PAGE_BREAK) {
-            lines.push(finished(paragraphs, inks, look, limit, w, p, start, text.len(), false))
+        loop {
+            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, w)
+            lines.push(finished(paragraphs, inks, look, limit, w, p, start, end, hard == 2u8))
+            // A page break at the very end of a paragraph leaves nothing for another line.
+            if hard == 0u8 && next >= length { break }
+            start = next
+            if hard == 2u8 && start == length { break }
         }
     }
     lines
@@ -320,11 +340,12 @@ priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limi
     line
 }
 
-priv fn look_at(looks: Vec<ParaLook>, p: u64) -> ParaLook {
+fn look_at(looks: Vec<ParaLook>, p: u64) -> ParaLook {
     if p < looks.len() { looks[p] } else { ParaLook {} }
 }
 
 priv fn height_of(line: Line, look: ParaLook) -> f32 {
+    if look.hollow { return 0.0 }
     let text = line.tall
     if line.pic > 0.0 && look.rule != 1u8 {
         // The picture counts once; wider spacing adds only what it adds to the text.
@@ -360,7 +381,7 @@ priv fn kept_height(lines: Vec<Line>, looks: Vec<ParaLook>, i: u64) -> f32 {
         }
         if k > i { total += larger(after, look.before) }
         for n in 0..wanted { total += height_of(lines[k + n], look) }
-        if !look.keep_next || lines[k + count - 1].breaks { break }
+        if !look.keep_next || lines[k + count - 1].breaks || look.turn != 0u8 { break }
         after = look.after
         k += count
     }
@@ -466,9 +487,45 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
 /// paragraphs is the larger of "after" and "before"; a paragraph's single line is not
 /// left at the bottom or top of a page; a heading stays with what follows it.
 pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
+    let sheet = geometry(PageSetup {})
+    sheet.text_h = text_h
+    let _ = paginate_around(mut lines, looks, sheet, Around { widths: Widths { advance: std.Map.new(), other: 0.0 } })
+}
+
+/// `paginate` for a text with floating objects: gives where they are, and breaks the
+/// paragraphs beside them again.
+/// The height of the footnotes referred to on `line`.
+priv fn note_room(around: Around, line: Line) -> f32 {
+    let out: f32 = 0.0
+    for i in 0..around.notes.len() {
+        if around.notes[i].para == line.para && around.notes[i].off >= line.start && around.notes[i].off < line.end { out += around.notes[i].h }
+    }
+    out
+}
+
+/// Counts the footnotes of a placed line against its page.
+priv fn hold(around: Around, line: Line, mut held: f32, mut held_page: u64) {
+    let more = note_room(around, line)
+    if more == 0.0 { return }
+    if held_page != line.page {
+        held = 0.0
+        held_page = line.page
+    }
+    held += more
+}
+
+pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geometry, around: Around) -> Vec<Placed> {
+    let text_h = sheet.text_h
+    let placed: Vec<Placed> = []
+    let zones: Vec<Zone> = []
+    // The room footnotes already take on page `held_page`.
+    let held: f32 = 0.0
+    let held_page: u64 = 0
     let page: u64 = 0
     let y: f32 = 0.0
     let after: f32 = 0.0
+    // Set at the top of a new section: the space that was left behind on the page before.
+    let left_behind: Option<f32> = .None
     let i: u64 = 0
     while i < lines.len() {
         let p = lines[i].para
@@ -479,6 +536,11 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
             while end < lines.len() && look_at(looks, lines[end].para).row == look.row { end += 1 }
             if i > 0 && look_at(looks, lines[i - 1].para).row == 0 { y += after }
             place_row(mut lines, looks, i, end, mut page, mut y, text_h)
+            for k in i..end { hold(around, lines[k], mut held, mut held_page) }
+            // In a table the text does not move out of an object's way.
+            for k in i..end {
+                if lines[k].start == 0 { place_floats(around, lines[k].para, sheet, lines[k].page, lines[k].y, mut placed, mut zones) }
+            }
             // The table's bottom border.
             if end == lines.len() || look_at(looks, lines[end].para).row == 0 { y += BORDER }
             after = 0.0
@@ -488,6 +550,23 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
         // The lines that belong together: one paragraph, up to a manual break.
         let j = i + 1
         while j < lines.len() && lines[j].para == p && !lines[j - 1].breaks { j += 1 }
+
+        let empty = j == i + 1 && lines[i].start == lines[i].end
+        if look.hollow || (look.turn != 0u8 && empty && i > 0) {
+            // An empty paragraph that ends a section stays where it is, even on a full
+            // page: it never makes a page of its own.
+            lines[i].page = page
+            lines[i].y = y
+            lines[i].h = height_of(lines[i], look)
+            if look.turn != 0u8 {
+                left_behind = .Some(look.after)
+                page = turned_page(page, look.turn)
+                y = 0.0
+                after = 0.0
+            }
+            i = j
+            continue
+        }
 
         if starts && look.page_before && y > 0.0 {
             page += 1
@@ -502,6 +581,9 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
             if look_at(looks, p - 1).contextual { above = 0.0 }
         }
         let gap = if !starts { 0.0 } else if i == 0 { before } else if y > 0.0 { larger(above, before) } else { 0.0 }
+        // After a section break Word keeps what the space before adds to the space after.
+        if starts && y == 0.0 && left_behind is .Some(gone) { gap = larger(before - gone, 0.0) }
+        left_behind = .None
         if starts && y > 0.0 && look.keep_next && (p == 0 || !look_at(looks, p - 1).keep_next) {
             let need = kept_height(lines, looks, i)
             if y + gap + need > text_h + 0.05 && need <= text_h {
@@ -513,14 +595,45 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
 
         if starts { gap += room_over(looks, p) }
         let under = if j == lines.len() || lines[j].para != p { room_under(looks, p) } else { 0.0 }
-        let next = i
+        if starts {
+            // A paragraph whose first line does not fit takes its objects along.
+            if y > 0.0 && y + gap + height_of(lines[i], look) > text_h + 0.05 {
+                page += 1
+                y = 0.0
+                gap = 0.0
+            }
+            place_floats(around, p, sheet, page, y + gap, mut placed, mut zones)
+        }
+        let flowed = false
+        if zoned(zones, page, y) {
+            flowed = true
+            let made = flow(around, look, p, lines[i], lines[j - 1].end, zones, sheet, mut page, mut y, gap)
+            let kept: Vec<Line> = []
+            for k in 0..i { kept.push(lines[k]) }
+            for k in 0..made.len() { kept.push(made[k]) }
+            let after_it = kept.len()
+            for k in j..lines.len() { kept.push(lines[k]) }
+            kept[after_it - 1].breaks = lines[j - 1].breaks
+            for k in i..after_it { hold(around, kept[k], mut held, mut held_page) }
+            lines = move kept
+            j = after_it
+            gap = 0.0
+        }
+        let next = if flowed { j } else { i }
         while next < j {
             let room = text_h - y - gap - under + 0.05
             let remaining = j - next
             let take: u64 = 0
             let used: f32 = 0.0
-            while take < remaining && used + height_of(lines[next + take], look) <= room {
+            let have = if held_page == page { held } else { 0.0 }
+            let noted: f32 = 0.0
+            while take < remaining {
+                let more = noted + note_room(around, lines[next + take])
+                // A line goes where its footnotes fit too, under the line above them.
+                let kept_for = if have + more > 0.0 { have + more + NOTE_RULE_ROOM } else { 0.0 }
+                if used + height_of(lines[next + take], look) > room - kept_for { break }
                 used += height_of(lines[next + take], look)
+                noted = more
                 take += 1
             }
             if take < remaining {
@@ -535,6 +648,7 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
                 lines[k].y = y
                 lines[k].h = height_of(lines[k], look)
                 y += lines[k].h
+                hold(around, lines[k], mut held, mut held_page)
             }
             next += take
             gap = 0.0
@@ -550,8 +664,75 @@ pub fn paginate(mut lines: Vec<Line>, looks: Vec<ParaLook>, text_h: f32) {
             y = 0.0
             after = 0.0
         }
+        if look.turn != 0u8 {
+            left_behind = .Some(look.after)
+            page = turned_page(page, look.turn)
+            y = 0.0
+            after = 0.0
+        }
         i = j
     }
+    placed
+}
+
+/// Lays out paragraph `p`, from the start of `first` to byte `end`, around what keeps text
+/// out. A line that has room on both sides of an object is two lines at one height.
+/// Lines are not kept together here: widows can be left.
+priv fn flow(around: Around, look: ParaLook, p: u64, first: Line, end: u64, zones: Vec<Zone>, sheet: Geometry, mut page: u64, mut y: f32, gap: f32) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let length = around.paragraphs[p].len()
+    let h = height_of(first, look)
+    let lo = look.left
+    let hi = sheet.text_w - look.right
+    let start = first.start
+    let done = false
+    y += gap
+    while !done {
+        if y > 0.0 && y + h > sheet.text_h + 0.05 {
+            page += 1
+            y = 0.0
+        }
+        let room = free_room(zones, page, y, h, lo, hi)
+        let tallest: f32 = 0.0
+        for k in 0..room.len() {
+            if done { break }
+            let (a, b) = room[k]
+            let narrowed = look
+            if a <= lo + 0.01 {
+                // From the paragraph's own edge: its indents stay.
+                narrowed.right = 0.0
+                narrowed.cell_w = if b < hi - 0.01 { b } else { 0.0 }
+            } else {
+                narrowed.left = 0.0
+                narrowed.first = 0.0
+                narrowed.right = 0.0
+                narrowed.cell_x = a
+                narrowed.cell_w = b - a
+            }
+            let limit = if a <= lo + 0.01 { b } else { b - a }
+            let (to, next, hard) = line_break(around.paragraphs, around.inks, narrowed, p, start, limit, around.widths)
+            // A word that does not fit beside an object goes further down.
+            if hard == 0u8 && next < length && to > start && b - a < hi - lo - 0.5 {
+                let last = around.paragraphs[p].byte(to - 1)
+                if last != ' ' && last != '\t' { continue }
+            }
+            let line = finished(around.paragraphs, around.inks, narrowed, limit, around.widths, p, start, to, hard == 2u8)
+            line.page = page
+            line.y = y
+            line.h = height_of(line, look)
+            tallest = larger(tallest, line.h)
+            out.push(line)
+            // A page break ends this piece; a line break at the very end has a line after it.
+            done = hard == 2u8 || (hard == 0u8 && next >= length)
+            start = next
+        }
+        if tallest > 0.0 {
+            y += tallest
+        } else {
+            y = clear_of(zones, page, y, h)
+        }
+    }
+    out
 }
 
 /// A page in pixels.
@@ -741,6 +922,8 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
 
     let looks: Vec<ParaLook> = []
     let inks: Vec<Vec<Ink>> = []
+    let feet: u64 = 0
+    let ends: u64 = 0
     for p in 0..text.paragraphs.len() {
         let look = by_para[text.props[p].to_u64()]
         looks.push(look)
@@ -805,8 +988,25 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             row[k].pic_h = tall
             row[k].pic = number
         }
+        for k in 0..line.len() {
+            if next_off(line, k) != k + NOTE_MARK.len() || line[k..k + NOTE_MARK.len()] != NOTE_MARK { continue }
+            if note_of(text.formats[text.styles[p][k].to_u64()].note) is .Some(found) {
+                let (end, _) = found
+                if end { ends += 1 } else { feet += 1 }
+                let number = if end { ends } else { feet }
+                let wide = label_width(note_label(end, number), row[k].size)
+                for b in k..k + NOTE_MARK.len() { row[b].fixed = if b == k { wide } else { 0.0 } }
+                row[k].note = number
+                row[k].roman = end
+            }
+        }
+        for k in 0..line.len() {
+            if !has_comment(text, p, k) { continue }
+            row[k].mark = COMMENTED
+        }
         inks.push(move row)
     }
+    page_turns(text, mut looks)
     (move looks, move inks)
 }
 

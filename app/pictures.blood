@@ -97,7 +97,7 @@ pub fn natural_size(data: [u8]) -> Option<(u64, u64)> {
     .Some(((w * unit + x / 2) / x, (h * unit + y / 2) / y))
 }
 
-priv fn hash_of(data: [u8]) -> u64 {
+pub fn hash_of(data: [u8]) -> u64 {
     // FNV-1a, kept to 32 bits so the product cannot overflow.
     let h: u64 = 2166136261
     for i in 0..data.len() {
@@ -179,6 +179,10 @@ pub fn drawing_xml(p: Picture, prefix: str, id: u64) -> str {
 /// The registry places (from 1) of the pictures the text shows, each once.
 pub fn used_pictures(text: Rich) -> Vec<u64> {
     let used: Vec<u64> = []
+    let floats = floats_of(text)
+    for i in 0..floats.len() {
+        if floats[i].pic != 0 && !used.contains(floats[i].pic) { used.push(floats[i].pic) }
+    }
     for p in 0..text.paragraphs.len() {
         let line = text.paragraphs[p]
         for k in 0..line.len() {

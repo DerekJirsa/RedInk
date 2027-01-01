@@ -119,9 +119,7 @@ pub fn body_setup(setup: PageSetup, heads: Heads, library: Vec<Family>) -> PageS
 
 /// How many pages the body takes.
 pub fn State.page_count(s: State) -> u64 {
-    let lines = if s.part == 0 { s.view.lines.len() } else { s.behind.lines.len() }
-    if lines == 0 { return 1 }
-    (if s.part == 0 { s.view.lines[lines - 1].page } else { s.behind.lines[lines - 1].page }) + 1
+    if s.part == 0 { pages_used(s.view.lines, s.view.floats) } else { pages_used(s.behind.lines, s.behind.floats) }
 }
 
 /// The body's text, whatever is being edited.

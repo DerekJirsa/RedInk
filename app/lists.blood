@@ -133,7 +133,7 @@ priv fn repeated(piece: str, times: u64) -> str {
     out
 }
 
-priv fn roman(value: u64) -> str {
+fn roman(value: u64) -> str {
     let out = ""
     let left = if value > 3999 { 3999 } else { value }
     let steps: [u64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]

@@ -46,14 +46,52 @@ priv fn next_mark(marks: Vec<Marker>, k: u64, next: u64, end: u64) -> u64 {
     end
 }
 
+priv fn is_note_at(text: str, at: u64) -> bool { at + 3 <= text.len() && text.byte(at) == 0xEFu8 && text.byte(at + 1) == 0xBFu8 && text.byte(at + 2) == 0xBBu8 }
+
+/// The marks of paragraph `k` with the comments' starts and ends among them, in order.
+priv fn with_edges(marks: Vec<Marker>, edges: Vec<Vec<Marker>>, k: u64) -> Vec<Marker> {
+    let out: Vec<Marker> = []
+    let n: u64 = 0
+    let have = if k < edges.len() { edges[k].len() } else { 0 }
+    let used: Vec<bool> = []
+    for i in 0..have { used.push(false) }
+    for i in 0..marks.len() {
+        if marks[i].para != k { continue }
+        for e in 0..have {
+            if !used[e] && edges[k][e].at <= marks[i].at {
+                out.push(Marker { para: k, at: edges[k][e].at, xml: edges[k][e].xml.clone() })
+                used[e] = true
+            }
+        }
+        out.push(Marker { para: k, at: marks[i].at, xml: marks[i].xml.clone() })
+    }
+    // The rest, least place first.
+    loop {
+        let best = have
+        for e in 0..have {
+            if !used[e] && (best == have || edges[k][e].at < edges[k][best].at) { best = e }
+        }
+        if best == have { break }
+        out.push(Marker { para: k, at: edges[k][best].at, xml: edges[k][best].xml.clone() })
+        used[best] = true
+    }
+    out
+}
+
 /// Writes paragraph `k` of `new`, with its marks, which are in order.
 priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, k: u64, marks: Vec<Marker>) {
     let text = new.paragraphs[k]
     let row = new.styles[k].clone()
+    let all = with_edges(marks, styled.edges, k)
     let settings = styled.paras[new.props[k].to_u64()].clone()
     let mark = styled.runs[row[text.len()].to_u64()].clone()
+    let section = new.formats[row[text.len()].to_u64()].section.clone()
     out.push_str("<${prefix}:p>")
-    if !(settings.is_empty() && mark.is_empty()) { out.push_str("<${prefix}:pPr>${settings}${mark}</${prefix}:pPr>") }
+    if !(settings.is_empty() && mark.is_empty() && section.is_empty()) { out.push_str("<${prefix}:pPr>${settings}${mark}${section}</${prefix}:pPr>") }
+
+    // The floating objects the paragraph holds, before its text.
+    let anchors = new.formats[row[text.len()].to_u64()].anchors.clone()
+    if !anchors.is_empty() { out.push_str(anchors.replace(ANCHOR_GAP, "")) }
 
     // One run for each stretch that looks the same, and the runs of a link inside it.
     let from: u64 = 0
@@ -73,8 +111,8 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             out.push_str("</${prefix}:hyperlink>")
             linked = 0
         }
-        mark_at = push_marks(mut out, marks, k, mark_at, from)
-        let stop = next_mark(marks, k, mark_at, text.len())
+        mark_at = push_marks(mut out, all, k, mark_at, from)
+        let stop = next_mark(all, k, mark_at, text.len())
         if link != linked {
             if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
             if link != 0 && link <= new.sheet.links.len() {
@@ -88,6 +126,12 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             fielded = field
         }
         let look = styled.runs[row[from].to_u64()].clone()
+        if is_note_at(text, from) {
+            // A new file has no notes part, and the number is then left out.
+            out.push_str(new.formats[row[from].to_u64()].note)
+            from += NOTE_MARK.len()
+            continue
+        }
         let picture = if is_picture_at(text, from) { new.formats[row[from].to_u64()].pic } else { 0 }
         if picture != 0 && picture <= new.sheet.pictures.len() {
             out.push_str("<${prefix}:r>")
@@ -104,7 +148,7 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             continue
         }
         let to = from + 1
-        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && new.formats[row[to].to_u64()].field == field && !is_picture_at(text, to) { to += 1 }
+        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && new.formats[row[to].to_u64()].field == field && !is_picture_at(text, to) && !is_note_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
         push_run_text(mut out, prefix, text[from..to].clone())
@@ -113,7 +157,7 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     }
     if fielded != 0 { out.push_str(new.sheet.fields[fielded - 1].tail) }
     if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
-    let _ = push_marks(mut out, marks, k, mark_at, text.len())
+    let _ = push_marks(mut out, all, k, mark_at, text.len())
     out.push_str("</${prefix}:p>")
 }
 
@@ -222,7 +266,8 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
         }
     }
     out.push_bytes(data[done..data.len()])
-    std.bytes.Bytes.into_vec(move out)
+    let made = std.bytes.Bytes.into_vec(move out)
+    keep_headers(data, move made)?
 }
 
 priv fn table_number(r: Rich, p: u64) -> u64 { r.sheet.tables.cells[r.cell_of(p) - 1].table }
@@ -476,7 +521,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
 
     let formats: Vec<Format> = []
     for i in 0..text.formats.len() {
-        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link, field: text.formats[i].field })
+        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link, field: text.formats[i].field, section: without_references(text.formats[i].section) })
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {
@@ -494,7 +539,9 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     let no_marks: Vec<Marker> = []
     push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len(), no_marks)
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
-    body.push_str("<w:sectPr>${page_elements(page)}</w:sectPr></w:body></w:document>")
+    let start = text.sheet.last_start.clone()
+    let kind = if start.is_empty() { "" } else { "<w:type w:val=\"${start}\"/>" }
+    body.push_str("<w:sectPr>${kind}${page_elements(page)}</w:sectPr></w:body></w:document>")
 
     let archive = zip.Archive.new()
     let body_text = body.to_str() catch { _ => fail DocxError.BadXml }

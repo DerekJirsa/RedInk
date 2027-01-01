@@ -1,0 +1,167 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_floating.ps1).
+// Places are in pixels, from the corner of the page's text area.
+
+priv const OPEN_BODY: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+
+priv fn anchored_run(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+/// A picture 96 by 48 pixels, `across` from the text's left and 12 below its paragraph.
+priv fn hung(wrap: str, across: i32) -> str {
+    let emu = if across < 0 { "-${(0 - across) * 9525}" } else { "${across * 9525}" }
+    "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" behindDoc=\"0\"><wp:positionH relativeFrom=\"column\"><wp:posOffset>${emu}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>114300</wp:posOffset></wp:positionV><wp:extent cx=\"914400\" cy=\"457200\"/>${wrap}<a:blip r:embed=\"rId5\"/></wp:anchor></w:drawing></w:r>"
+}
+
+/// "one", a paragraph of `words` that the object hangs from, and "three".
+priv fn hung_body(anchor: str, words: str) -> Vec<u8> {
+    std.bytes.of_str("${OPEN_BODY}<w:p>${anchored_run("one")}</w:p><w:p>${anchor}${anchored_run(words)}</w:p><w:p>${anchored_run("three")}</w:p><w:sectPr/></w:body></w:document>")
+}
+
+priv fn hung_editor() -> Editor fails { DocxError } {
+    let data = hung_body(hung("<wp:wrapSquare wrapText=\"bothSides\"/>", 192), "two")
+    let d = parse_body(data.view_of())?
+    Editor.open_rich(d.rich())
+}
+
+priv fn cursor(mut e: Editor, para: u64, off: u64) { e.place(Pos { para: para, off: off }, false) }
+
+/// Which paragraphs an object hangs from.
+priv fn holders(e: Editor) -> str {
+    let out = ""
+    for p in 0..e.paragraphs.len() {
+        out.push(if e.anchors_of(p).is_empty() { "." } else { "@" })
+    }
+    out
+}
+
+priv fn saved_anchored(data: Vec<u8>, e: Editor) -> str fails { DocxError } {
+    let out = rewrite_body(data.view_of(), e.rich())?
+    let text = std.text.from_utf8_slice(out.view_of()) catch { _ => fail DocxError.BadXml }
+    text.clone()
+}
+
+test "an anchor is read for its size, its place and its wrapping" {
+    let f = float_of(hung("<wp:wrapTopAndBottom/>", 0 - 5)) ?? Float {}
+    assert f.cx == 96.0 && f.cy == 48.0 && f.h_off == -5.0 && f.v_off == 12.0
+    assert f.h_from == "column" && f.v_from == "paragraph" && f.wrap == 2u8 && f.left == 12.0 && !f.behind
+    assert float_of(anchored_run("two")) is .None
+}
+
+test "the paragraph an object hangs from can be edited and keeps it" {
+    let data = hung_body(hung("<wp:wrapNone/>", 0), "two")
+    assert !parse_body(data.view_of())?.has_other_content
+    let e = hung_editor()?
+    assert holders(e) == ".@."
+    cursor(mut e, 1, 0)
+    e.insert("A")
+    assert e.paragraphs[1] == "Atwo" && holders(e) == ".@."
+    let data = hung_body(hung("<wp:wrapSquare wrapText=\"bothSides\"/>", 192), "two")
+    let body = saved_anchored(data, e)?
+    assert body.contains("<w:drawing><wp:anchor") && body.contains("Atwo</w:t>")
+}
+
+test "Enter at the start moves the object with the text, elsewhere it stays" {
+    let e = hung_editor()?
+    cursor(mut e, 1, 0)
+    e.enter()
+    assert holders(e) == "..@."
+    let e = hung_editor()?
+    cursor(mut e, 1, 1)
+    e.enter()
+    assert holders(e) == ".@.."
+    let e = hung_editor()?
+    cursor(mut e, 1, 3)
+    e.enter()
+    assert holders(e) == ".@.."
+}
+
+test "joining paragraphs either way keeps the object" {
+    let e = hung_editor()?
+    cursor(mut e, 1, 0)
+    e.erase(false, false)
+    assert e.paragraphs[0] == "onetwo" && holders(e) == "@."
+    let e = hung_editor()?
+    cursor(mut e, 1, 3)
+    e.erase(true, false)
+    assert e.paragraphs[1] == "twothree" && holders(e) == ".@"
+}
+
+test "typing over the paragraph keeps the object, selecting across it deletes it" {
+    let e = hung_editor()?
+    cursor(mut e, 1, 0)
+    e.place(Pos { para: 2, off: 0 }, true)
+    e.insert("Z")
+    assert e.paragraphs[1] == "Z" && holders(e) == ".@."
+    let e = hung_editor()?
+    cursor(mut e, 0, 1)
+    e.place(Pos { para: 2, off: 1 }, true)
+    e.insert("Z")
+    assert holders(e) == "."
+    e.undo()
+    assert holders(e) == ".@."
+}
+
+test "cut and paste moves the object and a copy does not repeat it" {
+    let e = hung_editor()?
+    cursor(mut e, 1, 0)
+    e.place(Pos { para: 2, off: 0 }, true)
+    let copy = e.copied()
+    cursor(mut e, 0, 0)
+    e.paste_copied(copy)
+    assert holders(e) == "..@."
+    let e = hung_editor()?
+    cursor(mut e, 1, 0)
+    e.place(Pos { para: 2, off: 0 }, true)
+    let cut = e.copied()
+    e.delete_selection()
+    cursor(mut e, 0, 0)
+    e.paste_copied(cut)
+    assert holders(e).starts_with("@")
+}
+
+/// The lines of the paragraph the object hangs from: where each starts across and down.
+priv fn lines_beside(wrap: str, across: i32) -> Vec<(f32, f32)> {
+    let words = "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"
+    let data = hung_body(hung(wrap, across), words)
+    let out: Vec<(f32, f32)> = []
+    let .Ok(d) = try parse_body(data.view_of()) else { return out }
+    let text = d.rich()
+    let sheet = geometry(PageSetup {})
+    let (looks, inks) = rich_looks(text)
+    let lines = wrap_lines(text, inks, looks, sheet)
+    let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: helvetica_widths(), floats: floats_of(text) }
+    let _ = paginate_around(mut lines, looks, sheet, around)
+    for i in 0..lines.len() {
+        if lines[i].para == 1 { out.push((lines[i].cell_x, lines[i].y)) }
+    }
+    out
+}
+
+priv fn wrap_lines(text: Rich, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, sheet: Geometry) -> Vec<Line> {
+    wrap(text.paragraphs, inks, looks, sheet.text_w, helvetica_widths())
+}
+
+test "square wrapping puts text on both sides of the object" {
+    let none = lines_beside("<wp:wrapNone/>", 192)
+    let square = lines_beside("<wp:wrapSquare wrapText=\"bothSides\"/>", 192)
+    let (x0, y0) = none[0]
+    assert x0 == 0.0 && square.len() > none.len()
+    // The first line is clear of the object; further down two lines share a height.
+    let shared: u64 = 0
+    for i in 1..square.len() {
+        let (a, up) = square[i - 1]
+        let (b, down) = square[i]
+        if up == down && b > a { shared += 1 }
+    }
+    assert shared > 0
+}
+
+test "top and bottom wrapping and an object too wide push the text below" {
+    let (_, plain) = lines_beside("<wp:wrapNone/>", 0)[0]
+    let (_, below) = lines_beside("<wp:wrapTopAndBottom/>", 0)[0]
+    assert below >= plain + 59.9
+    let (_, wide) = lines_beside("<wp:wrapSquare wrapText=\"bothSides\"/>", 0)[1]
+    let (left, _) = lines_beside("<wp:wrapSquare wrapText=\"bothSides\"/>", 0)[1]
+    assert left >= 107.9 && wide > plain
+}

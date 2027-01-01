@@ -67,7 +67,8 @@ test "changes that would lose content are refused" {
     let page_break = "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>"
     assert (try rewrite(page_break, ["x"])) is .Err(.Unsupported)
     let section = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>end</w:t></w:r></w:p>"
-    assert (try rewrite(section, ["edited"])) is .Err(.Unsupported)
+    // A paragraph that ends a section is rewritten with its break.
+    assert rewrite(section, ["edited"])?.contains("<w:pPr><w:sectPr/></w:pPr><w:r><w:t xml:space=\"preserve\">edited</w:t>")
 }
 
 test "a link in a table cell is kept when the cell is written anew" {

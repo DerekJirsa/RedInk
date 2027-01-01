@@ -17,6 +17,8 @@ pub struct State {
     /// The paper and margins of the document.
     /// The page setup on disk, and in the recovery copy.
     pub saved_page: PageSetup = PageSetup {},
+    /// The page the document had when it was opened.
+    pub opened_page: PageSetup = PageSetup {},
     pub kept_page: PageSetup = PageSetup {},
     /// The misspelled words of each paragraph, as last checked.
     pub spelled: Vec<Checked> = [],
@@ -138,6 +140,7 @@ priv fn State.show(mut s: State, text: Rich) {
     s.ed = Editor.open_rich(text)
     s.saved = s.ed.rich()
     s.saved_page = PageSetup {}
+    s.opened_page = PageSetup {}
     s.setting = false
     s.top = 0
     s.stale = true
@@ -165,6 +168,7 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             s.saved_heads = s.heads.duplicate()
             s.ed.page = doc.page
             s.saved_page = doc.page
+            s.opened_page = doc.page
             s.partial = doc.has_other_content
             s.original = data.clone()
             s.path = path.clone()
@@ -229,7 +233,8 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     }
     let heads = s.heads_now()
     let headed = write_heads(body.view_of(), heads)?
-    let data = write_page(headed.view_of(), s.page())?
+    // A break paragraph written from memory has the paper it was opened with.
+    let data = if s.page() == s.opened_page { write_page(headed.view_of(), s.page())? } else { apply_page(headed.view_of(), s.page())? }
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
     let written = read_heads(data.view_of())

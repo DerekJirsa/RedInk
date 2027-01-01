@@ -27,9 +27,16 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] Border styles other than a single line; hidden text
 - [x] Edit around fields (a table of contents, a date) (30)
 - [ ] Insert and update fields; shade them as Word does
-- [ ] Next-page section breaks: show them and edit the paragraph that holds one
-- [ ] Edit the paragraph a floating picture or text box hangs from; show them
-- [ ] Show footnote numbers and notes, and comments
+- [x] Next-page section breaks: show them and edit the paragraph that holds one (31)
+- [ ] Insert section breaks; each section's own paper, margins and headers
+- [x] Edit the paragraph a floating picture or text box hangs from; show them (32)
+- [ ] Move, resize, insert and delete floating objects; edit a text box's text
+- [ ] Floating objects: wrap earlier paragraphs and table cells, tight wrap by outline, widow control,
+  other shapes, text box fill and line, objects in headers and footers
+- [x] Show footnote numbers and notes, and comments (33)
+- [ ] Insert, edit and delete notes and comments; replies and resolved comments
+- [ ] Notes: number formats and restarts, splitting a long footnote over pages, footnotes in table cells
+  or beside floating objects, spelling of a word with a note number inside it
 - [ ] Tracked changes, equations, Enter in content controls, the checkbox in PDF
 - [ ] Try long documents written by people
 
@@ -37,6 +44,12 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+- [ ] Notes and comments (33): footnotes at the foot of a page by eye in the window, typing beside a note
+  number and inside commented text, Cut and Paste, comments at other zoom levels
+- [ ] Floating objects (32): Enter, Backspace and deleting beside one by eye, a picture on page 2, the
+  exported PDF, a text box while a header is edited
+- [ ] Section breaks (31): Delete before a break, Enter beside one, even, odd and continuous breaks by eye,
+  the exported PDF
 - [ ] Fields (30): Backspace beside one, typing in a table of contents, a date in a header
 - [ ] Spell check (27): Add to Dictionary, View > Spelling, a long document while typing, in a header
 - [ ] Page layout (26): Undo, the header and footer boxes, saving with Save As, a landscape PDF

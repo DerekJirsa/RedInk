@@ -1,0 +1,133 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_notes.ps1).
+
+priv const NOTED_HEAD: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+
+priv fn said(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+priv fn footnote_at(id: u64) -> str { "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"${id}\"/></w:r>" }
+
+priv fn endnote_at(id: u64) -> str { "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:endnoteReference w:id=\"${id}\"/></w:r>" }
+
+/// Three paragraphs: notes in the first two, a comment on "three".
+priv fn noted_body() -> Vec<u8> {
+    let comment = "<w:commentRangeStart w:id=\"7\"/>${said("three")}<w:commentRangeEnd w:id=\"7\"/><w:r><w:commentReference w:id=\"7\"/></w:r>"
+    std.bytes.of_str("${NOTED_HEAD}<w:p>${said("one")}${footnote_at(3)}${endnote_at(1)}</w:p><w:p>${said("two")}${footnote_at(2)}</w:p><w:p>${comment}${said(" words")}</w:p><w:sectPr/></w:body></w:document>")
+}
+
+/// The text with the notes' and the comment's texts, as the other parts would give them.
+priv fn noted_text() -> Rich fails { DocxError } {
+    let data = noted_body()
+    let text = parse_body(data.view_of())?.rich()
+    parse_notes("<w:footnotes><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p/></w:footnote><w:footnote w:id=\"2\"><w:p><w:r><w:footnoteRef/></w:r>${said(" second")}</w:p></w:footnote><w:footnote w:id=\"3\"><w:p><w:r><w:footnoteRef/></w:r>${said(" first")}</w:p></w:footnote></w:footnotes>", false, mut text.sheet.notes)
+    parse_notes("<w:endnotes><w:endnote w:id=\"1\"><w:p><w:r><w:endnoteRef/></w:r>${said(" last")}</w:p></w:endnote></w:endnotes>", true, mut text.sheet.notes)
+    parse_comments("<w:comments><w:comment w:id=\"7\" w:author=\"A. Reader\"><w:p><w:r><w:annotationRef/></w:r>${said("Why?")}</w:p></w:comment></w:comments>", mut text.sheet.comments)
+    text
+}
+
+/// The labels of the references in order.
+priv fn labels(text: Rich) -> str {
+    let out = ""
+    let refs = note_refs(text)
+    for i in 0..refs.len() { out.push("${note_label(refs[i].end, refs[i].number)};") }
+    out
+}
+
+/// Where the notes and cards are, laid out on the default page with `room` for text.
+priv fn laid_asides(text: Rich, room: f32) -> (Vec<Line>, Vec<Drawn>, Geometry) {
+    let sheet = geometry(PageSetup {})
+    sheet.text_h = room
+    let (looks, inks) = rich_looks(text)
+    let w = helvetica_widths()
+    let lines = wrap(text.paragraphs, inks, looks, sheet.text_w, w)
+    let library: Vec<Family> = []
+    let rooms = footnote_rooms(text, sheet, library, w)
+    let floats: Vec<Float> = []
+    let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: helvetica_widths(), floats: floats, notes: rooms }
+    let _ = paginate_around(mut lines, looks, sheet, around)
+    let drawn = drawn_notes(text, lines, looks, sheet, library, w)
+    let cards = comment_cards(text, lines, sheet, library, w)
+    for i in 0..cards.len() {
+        let card = Drawn { look: cards[i].look, page: cards[i].page, x: cards[i].x, y: cards[i].y, cx: cards[i].cx, paragraphs: cards[i].paragraphs.clone() }
+        drawn.push(move card)
+    }
+    (lines, drawn, sheet)
+}
+
+test "footnotes and endnotes are numbered by their places" {
+    let text = noted_text()?
+    assert labels(text) == "1;i;2;"
+    // The number keeps the run's look, which raises it.
+    assert text.formats[text.styles[0][3].to_u64()].rpr.contains("superscript")
+    let e = Editor.open_rich(text)
+    // With the first footnote gone, the one after it is the first.
+    e.place(Pos { para: 0, off: 3 }, false)
+    e.erase(true, false)
+    assert labels(e.rich()) == "i;1;"
+    e.undo()
+    assert labels(e.rich()) == "1;i;2;"
+    assert note_label(true, 14) == "xiv"
+}
+
+test "cut and paste moves a note and a comment, and a copy does not repeat them" {
+    let e = Editor.open_rich(noted_text()?)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.place(Pos { para: 2, off: 0 }, true)
+    assert e.selected_text() == "two\r\n"
+    let copy = e.copied()
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.paste_copied(copy)
+    assert e.paragraphs[0] == "two" && labels(e.rich()) == "1;i;2;"
+    let e = Editor.open_rich(noted_text()?)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.place(Pos { para: 2, off: 0 }, true)
+    let cut = e.copied()
+    e.delete_selection()
+    assert labels(e.rich()) == "1;i;"
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.paste_copied(cut)
+    assert e.paragraphs[0] == "two${NOTE_MARK}" && labels(e.rich()) == "1;2;i;"
+}
+
+test "deleting all the commented text deletes the comment" {
+    let data = noted_body()
+    let e = Editor.open_rich(noted_text()?)
+    e.place(Pos { para: 2, off: 0 }, false)
+    e.place(Pos { para: 2, off: 5 }, true)
+    e.insert("x")
+    let out = rewrite_body(data.view_of(), e.rich())?
+    let body = std.text.from_utf8_slice(out.view_of()) catch { _ => fail DocxError.BadXml }
+    assert !body.contains("comment") && body.contains("x words")
+}
+
+test "footnotes are at the foot of the page, endnotes after the text, comments beside it" {
+    let (lines, drawn, sheet) = laid_asides(noted_text()?, 800.0)
+    let rules: u64 = 0
+    let notes: u64 = 0
+    let last_line = lines[lines.len() - 1]
+    for i in 0..drawn.len() {
+        if drawn[i].look == DRAWN_RULE { rules += 1 }
+        if drawn[i].look == DRAWN_CARD { assert drawn[i].x > sheet.text_w && drawn[i].paragraphs[0] == "A. Reader" }
+        if drawn[i].look == DRAWN_NOTE { notes += 1 }
+    }
+    assert rules == 2 && notes == 3
+    // The footnotes end at the bottom of the text area.
+    let lowest: f32 = 0.0
+    let highest: f32 = 800.0
+    for i in 0..drawn.len() {
+        if drawn[i].look != DRAWN_NOTE { continue }
+        if drawn[i].y + drawn[i].cy > lowest { lowest = drawn[i].y + drawn[i].cy }
+        if drawn[i].y < highest { highest = drawn[i].y }
+    }
+    assert lowest > 799.9 && lowest < 800.1 && highest > last_line.y
+}
+
+test "a line whose footnote does not fit goes to the next page with it" {
+    // Room for two lines, but not for the second and its note as well.
+    let (lines, drawn, _) = laid_asides(noted_text()?, 80.0)
+    assert lines[0].page == 0 && lines[1].page == 1
+    for i in 0..drawn.len() {
+        if drawn[i].look == DRAWN_NOTE && drawn[i].paragraphs[0] == "2 second" { assert drawn[i].page == 1 }
+    }
+}

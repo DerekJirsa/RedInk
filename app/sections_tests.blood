@@ -1,0 +1,175 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_sections.ps1).
+
+priv const CUT_OPEN: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+priv const FIRST_SECTION: str = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>"
+priv const OWN_HEADER: str = "<w:headerReference w:type=\"default\" r:id=\"rId8\"/>"
+
+priv fn words(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+priv fn aligned_to(side: str) -> str { "<w:jc w:val=\"${side}\"/>" }
+
+/// "one", "two" on the right and ending a section, "three" centred, then the last section.
+priv fn cut_body(second: str, first: str, last: str) -> Vec<u8> {
+    let held = if second.is_empty() { "" } else { words(second) }
+    std.bytes.of_str("${CUT_OPEN}<w:p>${words("one")}</w:p><w:p><w:pPr>${aligned_to("right")}${first}</w:pPr>${held}</w:p><w:p><w:pPr>${aligned_to("center")}</w:pPr>${words("three")}</w:p>${last}</w:body></w:document>")
+}
+
+priv fn two_sections(second: str) -> Vec<u8> { cut_body(second, FIRST_SECTION, "<w:sectPr/>") }
+
+priv fn cut_editor(data: Vec<u8>) -> Editor fails { DocxError } {
+    let d = parse_body(data.view_of())?
+    Editor.open_rich(d.rich())
+}
+
+priv fn saved(data: Vec<u8>, e: Editor) -> str fails { DocxError } {
+    let out = rewrite_body(data.view_of(), e.rich())?
+    let text = std.text.from_utf8_slice(out.view_of()) catch { _ => fail DocxError.BadXml }
+    text[CUT_OPEN.len()..text.len()].clone()
+}
+
+priv fn at(mut e: Editor, para: u64, off: u64) { e.place(Pos { para: para, off: off }, false) }
+
+/// Which paragraphs end a section.
+priv fn ends(e: Editor) -> str {
+    let out = ""
+    for p in 0..e.paragraphs.len() {
+        out.push(if e.break_of(p).is_empty() { "." } else { "|" })
+    }
+    out
+}
+
+test "a paragraph that ends a section can be typed in and keeps the break" {
+    let data = two_sections("two")
+    let e = cut_editor(data)?
+    assert !parse_body(data.view_of())?.has_other_content && ends(e) == ".|."
+    at(mut e, 1, 3)
+    e.insert("!")
+    assert ends(e) == ".|."
+    assert saved(data, e)?.contains("<w:pPr>${aligned_to("right")}${FIRST_SECTION}</w:pPr>${words("two!")}</w:p>")
+}
+
+test "Enter in that paragraph leaves the break with the second half" {
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 1, 1)
+    e.enter()
+    assert e.paragraphs[1] == "t" && e.paragraphs[2] == "wo" && ends(e) == "..|."
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 1, 3)
+    e.enter()
+    assert e.paragraphs[2] == "" && ends(e) == "..|."
+}
+
+test "Backspace at the start of a section keeps the break" {
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 2, 0)
+    e.erase(false, false)
+    assert e.paragraphs[1] == "tw" && e.paragraphs[2] == "three" && ends(e) == ".|."
+    // With an empty line for the break, the line above takes it.
+    let data = two_sections("")
+    let e = cut_editor(data)?
+    at(mut e, 2, 0)
+    e.erase(false, false)
+    assert e.paragraphs.len() == 2 && e.paragraphs[0] == "one" && ends(e) == "|."
+    assert saved(data, e)?.starts_with("<w:p><w:pPr>${FIRST_SECTION}</w:pPr>${words("one")}</w:p>")
+}
+
+test "Delete before a break removes it and joins the paragraphs" {
+    let data = two_sections("two")
+    let e = cut_editor(data)?
+    at(mut e, 1, 3)
+    e.erase(true, false)
+    assert e.paragraphs[1] == "twothree" && ends(e) == ".."
+    let body = saved(data, e)?
+    assert !body.contains("<w:sectPr><w:pgSz") && body.contains("<w:pPr>${aligned_to("right")}</w:pPr>${words("twothree")}")
+    // An empty break paragraph just goes.
+    let e = cut_editor(two_sections(""))?
+    at(mut e, 1, 0)
+    e.erase(true, false)
+    assert e.paragraphs.len() == 2 && e.paragraphs[1] == "three" && ends(e) == ".."
+}
+
+test "typing over the whole paragraph keeps the break, typing across it does not" {
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 1, 0)
+    e.place(Pos { para: 2, off: 0 }, true)
+    e.insert("Z")
+    assert e.paragraphs[1] == "Z" && e.paragraphs[2] == "three" && ends(e) == ".|."
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 0, 1)
+    e.place(Pos { para: 2, off: 1 }, true)
+    e.insert("Z")
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "oZhree" && ends(e) == "."
+}
+
+test "a copy does not take a section break along" {
+    let e = cut_editor(two_sections("two"))?
+    at(mut e, 0, 0)
+    e.place(Pos { para: 2, off: 1 }, true)
+    let copy = e.copied()
+    at(mut e, 2, 5)
+    e.paste_copied(copy)
+    assert ends(e) == ".|..."
+}
+
+test "the section after a removed break gets the header it was showing" {
+    let first = "<w:sectPr>${OWN_HEADER}</w:sectPr>"
+    let data = cut_body("two", first, "<w:sectPr><w:pgSz/></w:sectPr>")
+    let e = cut_editor(data)?
+    at(mut e, 1, 3)
+    e.erase(true, false)
+    assert saved(data, e)?.contains("<w:sectPr>${OWN_HEADER}<w:pgSz/></w:sectPr></w:body>")
+    // Its own header stays its own.
+    let other = "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId9\"/></w:sectPr>"
+    let data = cut_body("two", first, other)
+    let e = cut_editor(data)?
+    at(mut e, 1, 3)
+    e.erase(true, false)
+    assert saved(data, e)?.ends_with("${other}</w:body></w:document>")
+}
+
+priv fn broken_pages(kind: str, second: str) -> (u64, u64) {
+    let last = if kind.is_empty() { "<w:sectPr/>" } else { "<w:sectPr><w:type w:val=\"${kind}\"/></w:sectPr>" }
+    let data = cut_body(second, FIRST_SECTION, last)
+    let .Ok(d) = try parse_body(data.view_of()) else { return (99, 99) }
+    let text = d.rich()
+    let (looks, inks) = rich_looks(text)
+    let lines = wrap(text.paragraphs, inks, looks, 600.0, helvetica_widths())
+    paginate(mut lines, looks, 800.0)
+    let empty_break = lines[1].page
+    (lines[2].page, empty_break)
+}
+
+test "a section starts on the page its kind asks for" {
+    assert broken_pages("", "two") == (1, 0)
+    assert broken_pages("nextPage", "") == (1, 0)
+    assert broken_pages("continuous", "two") == (0, 0)
+    assert broken_pages("evenPage", "two") == (1, 0)
+    assert broken_pages("oddPage", "two") == (2, 0)
+}
+
+test "at the top of a new section, space before counts beyond the space after" {
+    let paragraphs: Vec<str> = ["one", "two"]
+    let text = Rich.plain(paragraphs)
+    let (looks, inks) = rich_looks(text)
+    let first = looks[0]
+    first.after = 8.0
+    first.turn = 1u8
+    looks[0] = first
+    let second = looks[1]
+    second.before = 36.0
+    looks[1] = second
+    let lines = wrap(text.paragraphs, inks, looks, 600.0, helvetica_widths())
+    paginate(mut lines, looks, 800.0)
+    assert lines[1].page == 1 && lines[1].y == 28.0
+}
+
+test "breaks survive a file being written and read as a whole" {
+    let data = cut_body("two", FIRST_SECTION, "<w:sectPr><w:type w:val=\"continuous\"/></w:sectPr>")
+    let d = parse_body(data.view_of())?
+    let file = new_docx(d.rich())?
+    let read = read_docx(file.view_of())?
+    assert read.sheet.last_start == "continuous"
+    assert ends(Editor.open_rich(read.rich())) == ".|."
+}

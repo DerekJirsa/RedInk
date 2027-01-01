@@ -35,30 +35,44 @@ test "a bookmark moves along when text is typed before it" {
     assert edited(inner, ["A Head"])? == "<w:p>${START}${kept_run("A Head")}${END}</w:p>"
 }
 
+/// The body after `change` is made to the paragraphs of `inner`.
+priv fn retyped(inner: str, para: u64, off: u64, typed: str) -> str fails { DocxError } {
+    let data = std.bytes.of_str("${MARKED_HEAD}${inner}${MARKED_TAIL}")
+    let e = Editor.open_rich(parse_body(data.view_of())?.rich())
+    e.place(Pos { para: para, off: off }, false)
+    if typed == "\n" { e.enter() } else { e.insert(typed) }
+    let out = rewrite_body(data.view_of(), e.rich())?
+    let text = std.text.from_utf8_slice(out.view_of()) catch { _ => fail DocxError.BadXml }
+    text[MARKED_HEAD.len()..text.len() - MARKED_TAIL.len()].clone()
+}
+
 test "a footnote stays after its word" {
     let inner = "<w:p>${note_run("claim")}${NOTE}${note_run(" rest")}</w:p>"
-    assert edited(inner, ["a claim rest"])? == "<w:p>${kept_run("a claim")}${NOTE}${kept_run(" rest")}</w:p>"
+    assert retyped(inner, 0, 0, "a ")? == "<w:p>${kept_run("a claim")}${NOTE}${kept_run(" rest")}</w:p>"
+    // Typed just after the number, the text is not raised with it.
+    assert retyped(inner, 0, 8, "s")? == "<w:p>${kept_run("claim")}${NOTE}${kept_run("s rest")}</w:p>"
 }
 
 test "splitting a paragraph leaves each mark with its text" {
     let inner = "<w:p>${START}${note_run("one two")}${END}${NOTE}</w:p>"
-    assert edited(inner, ["one ", "two"])? == "<w:p>${START}${kept_run("one ")}</w:p><w:p>${kept_run("two")}${END}${NOTE}</w:p>"
+    assert retyped(inner, 0, 4, "\n")? == "<w:p>${START}${kept_run("one ")}</w:p><w:p>${kept_run("two")}${END}${NOTE}</w:p>"
 }
 
-test "a paragraph with a footnote can be read, and is not shown whole" {
+test "a footnote is a character of its paragraph, and is shown" {
     let data = std.bytes.of_str("${MARKED_HEAD}<w:p>${note_run("a")}${NOTE}</w:p>${MARKED_TAIL}")
     let d = parse_body(data.view_of())?
-    assert d.paragraphs.len() == 1 && d.paragraphs[0] == "a" && d.has_other_content
+    assert d.paragraphs.len() == 1 && d.paragraphs[0] == "a${NOTE_MARK}" && !d.has_other_content
 }
 
-test "a comment is kept round its words, and is said not to be shown; a bookmark is not said" {
+test "a comment is kept round its words" {
     let open = "<w:commentRangeStart w:id=\"1\"/>"
     let close = "<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>"
     let inner = "<w:p>${open}${note_run("noted")}${close}</w:p>"
-    assert edited(inner, ["noted well"])? == "<w:p>${open}${kept_run("noted")}${close}${kept_run(" well")}</w:p>"
+    assert retyped(inner, 0, 5, " well")? == "<w:p>${open}${kept_run("noted")}${close}${kept_run(" well")}</w:p>"
+    assert retyped(inner, 0, 0, "Well ")? == "<w:p>${kept_run("Well ")}${open}${kept_run("noted")}${close}</w:p>"
+    assert retyped(inner, 0, 2, "!")? == "<w:p>${open}${kept_run("no!ted")}${close}</w:p>"
     let commented = std.bytes.of_str("${MARKED_HEAD}${inner}${MARKED_TAIL}")
-    assert parse_body(commented.view_of())?.has_other_content
+    assert !parse_body(commented.view_of())?.has_other_content
     let bookmarked = std.bytes.of_str("${MARKED_HEAD}<w:p>${START}${note_run("a")}${END}</w:p>${MARKED_TAIL}")
-    let shown = parse_body(bookmarked.view_of())?
-    assert !shown.has_other_content
+    assert !parse_body(bookmarked.view_of())?.has_other_content
 }

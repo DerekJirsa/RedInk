@@ -1059,3 +1059,166 @@ Differences and limits:
 - Fields are not greyed, and there is no way to insert or update one (page numbers aside).
 - Not tried by hand in a window, nor on a date in a header or footer.
 
+## 31. Section breaks (2027-01-01)
+
+Method: a string scan of WWLIB.DLL ([scan_sections.js](evidence/scan_sections.js), then REA's
+`inspect_file_strings` on the windows it found) and a controlled experiment in a separate Word
+([experiment_sections.ps1](evidence/experiment_sections.ps1)).
+
+### What static analysis showed
+
+WWLIB holds `sectPr`, `nextPage`, `nextColumn`, `continuous`, `evenPage` and `oddPage`, the binary
+section property `sprmSBkc` (the break kind), and the name `InsertSectionBreak`. The strings say what can
+be stored, not how Word behaves.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Where a break is stored | `w:sectPr` in the `w:pPr` of the section's last paragraph, often an empty one |
+| Where the break's kind is | `w:type` in the `w:sectPr` of the section that **follows**; none means next page |
+| Even and odd page | section 2 starts on page 2, or on page 3 with page 2 blank |
+| Space before, first line of the new page | only what exceeds the space after of the paragraph before (36 after 8 gives 28) |
+| Empty break paragraph, continuous | takes no room |
+| Enter in the break paragraph | the break goes with the second half |
+| Backspace at the start of the next section | the break stays; the character before it goes, or the break's empty line |
+| Delete before the break | the break goes, the following section's settings apply, the first paragraph's format wins |
+| Typing over the whole break paragraph | the break stays |
+| Selection across the break | the break goes |
+| Removing a break | the headers that were showing stay |
+| Copying the break paragraph | the break is copied too |
+
+### What RedInk does
+
+- The `w:sectPr` is kept as it was read, on the end mark of its paragraph (`app/sections.blood`), so
+  splitting and joining paragraphs move it as in Word. Paragraphs that end a section can now be edited.
+- Next-page, even-page and odd-page breaks start a new page, in the window and in the PDF. Continuous
+  breaks do not. A column break of a section is treated as next page.
+- When a break is removed, its header and footer references move to the section that follows if that one
+  has none of its own.
+- A page setup change still applies to every section.
+
+Checked: 177 automated tests pass. Word opened 40 edited copies of eight documents (next, continuous,
+even, odd, a break inside a paragraph, the corpus document, linked and own headers): typing, Enter, Delete,
+Backspace and a margin change. Sections, headers, margins and text came out as above, and RedInk's page
+counts equal Word's. In a real window: two pages, typing, and Backspace at the start of section 2.
+
+Differences and limits:
+
+- A copy does not take a section break along, unlike Word.
+- Every page is laid out on the last section's paper and shows its headers. Word may differ when sections
+  differ; RedInk then says that some content is not shown.
+- Breaks cannot be inserted, and no mark shows where one is.
+- The blank page before an even or odd page still gets the header and footer.
+
+## 32. Floating pictures and text boxes (2027-01-01)
+
+Method: a string scan of WWLIB.DLL ([scan_floating.js](evidence/scan_floating.js), then REA's
+`inspect_file_strings` on the windows it found) and a controlled experiment in a separate Word
+([experiment_floating.ps1](evidence/experiment_floating.ps1)).
+
+### What static analysis showed
+
+WWLIB holds the DrawingML names `anchor`, `positionH`, `positionV`, `relativeFrom`, `behindDoc`,
+`wrapSquare`, `wrapTight`, `wrapThrough`, `wrapTopAndBottom` and `wrapNone`, and the binary frame
+properties such as `sprmPDxaAbs`. The strings say what can be stored, not how Word lays it out.
+
+### What Word does
+
+An object is anchored to one paragraph, in a run inside it (`wp:anchor`).
+
+| Edit on that paragraph | The object |
+|---|---|
+| Typing at its start | stays |
+| Enter at its very start | moves down with the text |
+| Enter inside it or at its end | stays with the first part |
+| Backspace or Delete joining it to a neighbour | stays on the joined paragraph |
+| Deleting only its text, or typing over all of it | stays |
+| Deleting the whole paragraph, or a selection across it | is deleted |
+| Copying the paragraph | is copied |
+
+Layout, with a 100 x 50 pt picture 10 pt below its paragraph and 9 pt kept free at the sides:
+
+| Wrapping | Text |
+|---|---|
+| Square, tight | on both sides of the picture |
+| Top and bottom | starts below it (paragraph top + 10 + 50) |
+| None | takes no notice |
+| Square, picture at the left edge | starts at 100 + 9 pt for four lines |
+| Square, too wide to leave room | moves below |
+
+A position counted from the paragraph uses the paragraph's top before the text is pushed down.
+
+### What RedInk does
+
+- The anchored run is kept as it was read, on the end mark of its paragraph (`app/floating.blood`), so
+  editing the paragraph moves or removes it as in Word. Cut and paste moves it.
+- Pictures and text boxes are shown in the window and the PDF, with square, top-and-bottom and no
+  wrapping, in front of or behind the text. The text of a box is shown with the document's styles.
+
+Checked: 185 automated tests pass. Word opened copies of nine documents that RedInk had edited and saved
+(unchanged, typing, Enter at the start and end, Backspace, deleting the paragraph): the object was on the
+paragraph the table above says. In a real window and in the exported PDF: square wrapping and a text box.
+
+Differences and limits:
+
+- A copy does not take the object along, unlike Word.
+- Saving writes the anchored run first in its paragraph.
+- Only the anchor's paragraph and those after it wrap around an object. Text in table cells does not wrap.
+- A paragraph that wraps gets no widow or orphan control. Tight wrapping is treated as square.
+- A text box cannot be edited, always has a thin black border and no fill.
+- Other shapes are kept in the file and not shown. Objects in headers and footers are not shown.
+- Objects cannot be selected, moved, resized or inserted.
+
+## 33. Footnotes, endnotes and comments (2027-01-01)
+
+Method: a string scan of WWLIB.DLL ([scan_notes.js](evidence/scan_notes.js), then REA's
+`inspect_file_strings` on the windows it found) and a controlled experiment in a separate Word
+([experiment_notes.ps1](evidence/experiment_notes.ps1)).
+
+### What static analysis showed
+
+WWLIB holds `footnoteReference`, `footnoteRef`, `endnoteReference`, `continuationSeparator`,
+`footnotePr`, `numFmt`, `numRestart`, `commentRangeStart`, `commentReference`, `annotationRef`,
+`paraIdParent`, and command names such as `InsertFootnote` and `NewComment`. The strings say what can be
+stored, not how Word lays it out.
+
+### What Word does
+
+| Question | Observed |
+|---|---|
+| Numbering | footnotes 1, 2, 3 and endnotes i, ii, iii, by place in the text |
+| Footnotes | at the foot of the page that refers to them, under a 2 inch line |
+| A line whose note does not fit | moves to the next page with the note |
+| Endnotes | after the last paragraph, under the same kind of line |
+| Typing just after a number | the text is not raised |
+| Deleting a number | its note goes and the rest are renumbered |
+| Copying a paragraph with a note or comment | the note or comment is copied |
+| Typing at either end of commented text | the new text is outside the comment |
+| Deleting all the commented text | the comment goes |
+| Comments in Print Layout | cards to the right of the page, the text tinted |
+| A note or comment left in its part with no reference | the file opens, and it is ignored |
+
+### What RedInk does
+
+- A note's number is a character of the text that keeps the run it was read from (`app/notes.blood`), so
+  editing moves, removes and renumbers it. A comment is a property of the text it covers, and its range is
+  written from that. Cut and paste moves both.
+- Footnotes take room under their lines in the page layout. Notes are shown in the window and the PDF.
+- Comments are shown as cards beside the page. The PDF has none, as with Word's default export.
+- `footnotes.xml`, `endnotes.xml` and `comments.xml` are not changed when saving.
+
+Checked: 190 automated tests pass. RedInk edited and saved seven Word-made documents (typing, Enter,
+deleting, cut and copy with paste, replacing everything); Word opened all the copies with the expected
+numbers of notes and comments. In a real window: numbers, endnotes and comment cards. In the PDF: footnotes
+at the foot of the page and endnotes.
+
+Differences and limits:
+
+- Notes and comments cannot be inserted or edited.
+- A copy does not repeat a note or comment, unlike Word.
+- Numbers are always 1, 2, 3 and i, ii, iii; the document's own formats and restarts are ignored.
+- A footnote is never split over two pages. Footnotes in table cells, or beside a floating object, are not
+  counted when fitting lines, and can overlap the text.
+- A reply is a card of its own; resolved comments look like others; cards have no date or connecting line.
+- Spell check can underline a word that has a note number inside it.

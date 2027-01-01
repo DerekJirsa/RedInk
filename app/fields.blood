@@ -36,7 +36,7 @@ pub fn Editor.field_at(e: Editor, p: u64, off: u64) -> u64 {
 
 priv fn Editor.without_field(mut e: Editor, format: u32) -> u32 {
     let old = format.to_u64()
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: 0 }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: 0, section: e.formats[old].section.clone(), anchors: e.formats[old].anchors.clone(), note: e.formats[old].note.clone(), comments: e.formats[old].comments.clone() }
     intern(mut e.formats, move next)
 }
 
