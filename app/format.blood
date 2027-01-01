@@ -29,6 +29,8 @@ pub struct Format {
     pub pic: u64 = 0,
     /// For linked text: one more than its place in the list of links, else 0.
     pub link: u64 = 0,
+    /// For the result of a field: one more than its place in the list of fields, else 0.
+    pub field: u64 = 0,
 }
 
 /// The settings of a paragraph.
@@ -82,7 +84,7 @@ pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
 /// The number of `f` in the table, adding it when it is new.
 pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
     for i in 0..formats.len() {
-        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field {
             return i.to_u32()
         }
     }
@@ -359,6 +361,7 @@ pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64
     for k in 0..a.styles[i].len() {
         if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
         if link_key(a.sheet.links, a.formats[a.styles[i][k].to_u64()].link) != link_key(b.sheet.links, b.formats[b.styles[j][k].to_u64()].link) { return false }
+        if field_key(a.sheet.fields, a.formats[a.styles[i][k].to_u64()].field) != field_key(b.sheet.fields, b.formats[b.styles[j][k].to_u64()].field) { return false }
     }
     let text = a.paragraphs[i]
     for k in 0..text.len() {
@@ -391,7 +394,7 @@ pub fn same_shown(a: Rich, b: Rich) -> bool {
         for k in 0..a.paragraphs[i].len() {
             let x = a.styles[i][k].to_u64()
             let y = b.styles[i][k].to_u64()
-            if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) {
+            if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) || field_key(a.sheet.fields, a.formats[x].field) != field_key(b.sheet.fields, b.formats[y].field) {
                 return false
             }
         }

@@ -159,7 +159,7 @@ priv fn Editor.with_flag(mut e: Editor, p: u64, format: u32, bit: u8, on: bool) 
         set = set | bit
         if on { flags = flags | bit }
     }
-    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link }
+    let next = Format { flags: flags, set: set, size: e.formats[old].size, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field }
     intern(mut e.formats, move next)
 }
 
@@ -168,14 +168,14 @@ priv fn Editor.with_size(mut e: Editor, p: u64, format: u32, size: u16) -> u32 {
     let old = format.to_u64()
     let stated = run_of(e.formats[old].rpr).size != 0u16
     let own = if stated || size != base { size } else { 0u16 }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: own, rpr: e.formats[old].rpr.clone(), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field }
     intern(mut e.formats, move next)
 }
 
 /// Drops everything that a new document would not carry over.
 pub fn Editor.forget_other_formatting(mut e: Editor) {
     let next: Vec<Format> = []
-    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link }) }
+    for i in 0..e.formats.len() { next.push(Format { flags: e.formats[i].flags, set: e.formats[i].set, size: e.formats[i].size, rpr: kept_font(e.formats[i].rpr), pic: e.formats[i].pic, link: e.formats[i].link, field: e.formats[i].field }) }
     let kinds: Vec<ParaFormat> = []
     for i in 0..e.paras.len() {
         let id = e.sheet.builtin_id(e.paras[i].style)
@@ -293,7 +293,7 @@ pub fn Editor.shown_font(e: Editor) -> str {
 
 priv fn Editor.with_face(mut e: Editor, format: u32, name: str) -> u32 {
     let old = format.to_u64()
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_font(e.formats[old].rpr, name), pic: e.formats[old].pic, link: e.formats[old].link }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: with_font(e.formats[old].rpr, name), pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field }
     intern(mut e.formats, move next)
 }
 
@@ -320,7 +320,7 @@ pub fn Editor.set_font(mut e: Editor, name: str) {
 priv fn Editor.painted(mut e: Editor, format: u32, color: bool, value: str) -> u32 {
     let old = format.to_u64()
     let rpr = if color { with_color(e.formats[old].rpr, value) } else { with_highlight(e.formats[old].rpr, value) }
-    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: move rpr, pic: e.formats[old].pic, link: e.formats[old].link }
+    let next = Format { flags: e.formats[old].flags, set: e.formats[old].set, size: e.formats[old].size, rpr: move rpr, pic: e.formats[old].pic, link: e.formats[old].link, field: e.formats[old].field }
     intern(mut e.formats, move next)
 }
 
@@ -588,7 +588,8 @@ priv fn clean(text: str) -> str {
 pub fn Editor.insert(mut e: Editor, raw: str) {
     let text = clean(raw).replace(std.text.from_scalar(11u32), "\n")
     if text.is_empty() { return }
-    let format = e.outside_links(e.typing_format())
+    let typed = e.outside_links(e.typing_format())
+    let format = e.outside_fields(typed)
     e.checkpoint(true)
     e.drop_selection()
     e.pending = .None
@@ -607,12 +608,13 @@ pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max
         if span > CELL_PAD * 2 { wide = (span - CELL_PAD * 2) * EMU_PER_TWIP }
     }
     let .Some(picture) = new_picture(move data, wide, max_cy) else { return false }
-    let base = e.typing_format().to_u64()
+    let typed = e.typing_format()
+    let base = e.outside_fields(typed).to_u64()
     e.checkpoint(false)
     e.drop_selection()
     e.pending = .None
     e.sheet.pictures.push(move picture)
-    let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len(), link: e.formats[base].link }
+    let format = Format { flags: e.formats[base].flags, set: e.formats[base].set, size: e.formats[base].size, rpr: e.formats[base].rpr.clone(), pic: e.sheet.pictures.len(), link: e.formats[base].link, field: e.formats[base].field }
     let id = intern(mut e.formats, move format)
     e.splice(PICTURE, id)
     true
@@ -637,7 +639,8 @@ pub fn Editor.selected_text(e: Editor) -> str {
 pub fn Editor.paste(mut e: Editor, raw: str) {
     let text = clean(raw)
     if text.is_empty() { return }
-    let format = e.typing_format()
+    let typed = e.typing_format()
+    let format = e.outside_fields(typed)
     e.checkpoint(false)
     e.drop_selection()
     e.pending = .None
@@ -697,6 +700,7 @@ pub struct Fragment {
     pub paras: Vec<ParaFormat> = [],
     pub pictures: Vec<Picture> = [],
     pub links: Vec<Link> = [],
+    pub fields: Vec<DocField> = [],
 }
 
 /// True when the system clipboard still holds what `f` was copied with.
@@ -715,6 +719,13 @@ pub fn Editor.copied(e: Editor) -> Fragment {
         let hi = if p == to.para { to.off } else { length }
         f.paragraphs.push(e.paragraphs[p][lo..hi].clone())
         let row = part_of(e.styles[p], lo, hi)
+        for k in 0..row.len() {
+            let n = row[k].to_u64()
+            if e.part_of_field(p, lo, hi, e.formats[n].field) {
+                // Only part of the field: marked to be dropped from the copy.
+                row[k] = row[k] | PART_FIELD
+            }
+        }
         row.push(e.styles[p][length])
         f.styles.push(move row)
         f.props.push(e.props[p])
@@ -723,11 +734,17 @@ pub fn Editor.copied(e: Editor) -> Fragment {
     f.paras = e.paras.clone()
     f.pictures = e.sheet.pictures.clone()
     f.links = e.sheet.links.clone()
+    for i in 0..e.sheet.fields.len() { f.fields.push(DocField { head: e.sheet.fields[i].head.clone(), tail: e.sheet.fields[i].tail.clone() }) }
     f
 }
 
+/// Set on a format number in a copy that takes a part of a field.
+priv const PART_FIELD: u32 = 0x80000000
+
 /// The number here of format `n` of a fragment, bringing its picture along.
-priv fn Editor.adopt(mut e: Editor, f: Fragment, n: u64) -> u32 {
+priv fn Editor.adopt(mut e: Editor, f: Fragment, id: u32) -> u32 {
+    let n = (id & (PART_FIELD - 1u32)).to_u64()
+    let field = if (id & PART_FIELD) != 0u32 { 0u64 } else { adopted_field(mut e.sheet.fields, f.fields, f.formats[n].field) }
     let pic = f.formats[n].pic
     if pic != 0 && pic <= f.pictures.len() {
         let here: u64 = 0
@@ -745,7 +762,7 @@ priv fn Editor.adopt(mut e: Editor, f: Fragment, n: u64) -> u32 {
     }
     let link = f.formats[n].link
     if link != 0 && link <= f.links.len() { link = link_number(mut e.sheet.links, f.links[link - 1].url) }
-    let format = Format { flags: f.formats[n].flags, set: f.formats[n].set, size: f.formats[n].size, rpr: f.formats[n].rpr.clone(), pic: pic, link: link }
+    let format = Format { flags: f.formats[n].flags, set: f.formats[n].set, size: f.formats[n].size, rpr: f.formats[n].rpr.clone(), pic: pic, link: link, field: field }
     intern(mut e.formats, move format)
 }
 
@@ -766,7 +783,7 @@ pub fn Editor.paste_copied(mut e: Editor, f: Fragment) {
     for k in 0..f.styles.len() {
         let row: Vec<u32> = []
         for i in 0..f.styles[k].len() {
-            let id = e.adopt(f, f.styles[k][i].to_u64())
+            let id = e.adopt(f, f.styles[k][i])
             row.push(id)
         }
         rows.push(move row)
@@ -953,6 +970,7 @@ pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
     // Backspace and Delete stop at the edges of a cell.
     if other.para != e.caret.para && e.cell(other.para) != e.cell(e.caret.para) { return }
     if same(other, e.caret) { return }
+    if !word && other.para == e.caret.para && e.select_field(forward) { return }
     e.checkpoint(false)
     let here = e.caret
     if forward { e.cut(here, other) } else { e.cut(other, here) }

@@ -25,7 +25,8 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Show paragraph borders and shading (29)
 - [ ] Buttons for strikethrough, superscript and subscript, borders and shading
 - [ ] Border styles other than a single line; hidden text
-- [ ] Edit around fields (a table of contents, a date)
+- [x] Edit around fields (a table of contents, a date) (30)
+- [ ] Insert and update fields; shade them as Word does
 - [ ] Next-page section breaks: show them and edit the paragraph that holds one
 - [ ] Edit the paragraph a floating picture or text box hangs from; show them
 - [ ] Show footnote numbers and notes, and comments
@@ -36,6 +37,7 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+- [ ] Fields (30): Backspace beside one, typing in a table of contents, a date in a header
 - [ ] Spell check (27): Add to Dictionary, View > Spelling, a long document while typing, in a header
 - [ ] Page layout (26): Undo, the header and footer boxes, saving with Save As, a landscape PDF
 - [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web

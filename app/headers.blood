@@ -366,6 +366,7 @@ priv fn read_story(archive: zip.Archive, path: str, sheet: Sheet) -> Option<Stor
     let tables = text.sheet.tables.clone()
     let pictures = text.sheet.pictures.clone()
     let links = text.sheet.links.clone()
+    let fields = text.sheet.fields.clone()
     fill_addresses(mut links, archive, path)
     for i in 0..pictures.len() {
         if target_of(archive, path, pictures[i].rid) is .Some(file) {
@@ -379,6 +380,7 @@ priv fn read_story(archive: zip.Archive, path: str, sheet: Sheet) -> Option<Stor
     text.sheet.tables = move tables
     text.sheet.pictures = move pictures
     text.sheet.links = move links
+    text.sheet.fields = move fields
     .Some(Story { used: true, text: move text, path: path.clone(), locked: doc.has_other_content })
 }
 

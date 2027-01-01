@@ -59,8 +59,15 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     let from: u64 = 0
     let linked: u64 = 0
     let mark_at: u64 = 0
+    // The field whose XML is open, 0 for none.
+    let fielded: u64 = 0
     while from < text.len() {
         let link = new.formats[row[from].to_u64()].link
+        let field = new.formats[row[from].to_u64()].field
+        if fielded != 0 && (field != fielded || link != linked) {
+            out.push_str(new.sheet.fields[fielded - 1].tail)
+            fielded = 0
+        }
         // A mark at the edge of a link goes outside it.
         if link != linked && linked != 0 {
             out.push_str("</${prefix}:hyperlink>")
@@ -75,6 +82,10 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
                 out.push_str(if prefix == "w" { move open } else { open.replace("<w:", "<${prefix}:").replace(" w:", " ${prefix}:") })
             }
             linked = if link <= new.sheet.links.len() { link } else { 0 }
+        }
+        if field != fielded && field <= new.sheet.fields.len() {
+            if field != 0 { out.push_str(new.sheet.fields[field - 1].head) }
+            fielded = field
         }
         let look = styled.runs[row[from].to_u64()].clone()
         let picture = if is_picture_at(text, from) { new.formats[row[from].to_u64()].pic } else { 0 }
@@ -93,13 +104,14 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             continue
         }
         let to = from + 1
-        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && !is_picture_at(text, to) { to += 1 }
+        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && new.formats[row[to].to_u64()].field == field && !is_picture_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
         push_run_text(mut out, prefix, text[from..to].clone())
         out.push_str("</${prefix}:r>")
         from = to
     }
+    if fielded != 0 { out.push_str(new.sheet.fields[fielded - 1].tail) }
     if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
     let _ = push_marks(mut out, marks, k, mark_at, text.len())
     out.push_str("</${prefix}:p>")
@@ -464,7 +476,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
 
     let formats: Vec<Format> = []
     for i in 0..text.formats.len() {
-        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link })
+        formats.push(Format { flags: text.formats[i].flags, set: text.formats[i].set, size: text.formats[i].size, rpr: kept_font(text.formats[i].rpr), pic: text.formats[i].pic, link: text.formats[i].link, field: text.formats[i].field })
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {

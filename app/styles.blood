@@ -53,6 +53,8 @@ pub struct Sheet {
     /// The hyperlinks and bookmarks, carried the same way.
     pub links: Vec<Link> = [],
     pub bookmarks: Vec<Bookmark> = [],
+    /// The fields whose results are in the text.
+    pub fields: Vec<DocField> = [],
 }
 
 /// A child element of a properties element.

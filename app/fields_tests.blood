@@ -1,0 +1,88 @@
+namespace redink
+
+priv const FIELDED_OPEN: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+priv const FIELDED_CLOSE: str = "<w:sectPr/></w:body></w:document>"
+priv const DATE_OPEN: str = "<w:fldSimple w:instr=\" DATE \">"
+priv const FIELD_HEAD: str = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> REF x </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+priv const FIELD_TAIL: str = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+
+priv fn fielded_run(text: str) -> str { "<w:r><w:t>${text}</w:t></w:r>" }
+
+priv fn fielded_new(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+priv fn fielded_data(inner: str) -> Vec<u8> { std.bytes.of_str("${FIELDED_OPEN}${inner}${FIELDED_CLOSE}") }
+
+/// The body after `edit` has been done to the editor's copy of `inner`.
+priv fn fielded_body(data: [u8], text: Rich) -> str fails { DocxError } {
+    let out = rewrite_body(data, text)?
+    let all = out.view_of()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(all[FIELDED_OPEN.len()..all.len() - FIELDED_CLOSE.len()])
+    let body = bytes.to_str() catch { _ => fail DocxError.BadXml }
+    body
+}
+
+priv fn fielded_editor(data: [u8]) -> Editor fails { DocxError } {
+    let d = parse_body(data)?
+    Editor.open_rich(d.rich())
+}
+
+priv fn put(mut e: Editor, at: u64, text: str) {
+    e.place(Pos { para: 0, off: at }, false)
+    e.insert(text)
+}
+
+test "a field's result is shown, and the document is not said to hold more" {
+    let data = fielded_data("<w:p>${fielded_run("on ")}${DATE_OPEN}${fielded_run("1/1")}</w:fldSimple></w:p>")
+    let d = parse_body(data.view_of())?
+    assert d.paragraphs[0] == "on 1/1" && !d.has_other_content
+}
+
+test "text typed beside a field stays outside it" {
+    let data = fielded_data("<w:p>${fielded_run("on ")}${DATE_OPEN}${fielded_run("1/1")}</w:fldSimple></w:p>")
+    let e = fielded_editor(data.view_of())?
+    put(mut e, 6, "!")
+    put(mut e, 3, "the ")
+    assert fielded_body(data.view_of(), e.rich())? == "<w:p>${fielded_new("on the ")}${DATE_OPEN}${fielded_new("1/1")}</w:fldSimple>${fielded_new("!")}</w:p>"
+}
+
+test "text typed within a result stays in the field" {
+    let data = fielded_data("<w:p>${FIELD_HEAD}${fielded_run("word")}${FIELD_TAIL}</w:p>")
+    let e = fielded_editor(data.view_of())?
+    put(mut e, 2, "l")
+    assert e.paragraphs[0] == "wolrd"
+    assert fielded_body(data.view_of(), e.rich())? == "<w:p>${FIELD_HEAD}${fielded_new("wolrd")}${FIELD_TAIL}</w:p>"
+}
+
+test "Backspace after a field selects it whole, and then removes it" {
+    let data = fielded_data("<w:p>${fielded_run("see ")}${FIELD_HEAD}${fielded_run("word")}${FIELD_TAIL}</w:p>")
+    let e = fielded_editor(data.view_of())?
+    e.place(Pos { para: 0, off: 8 }, false)
+    e.erase(false, false)
+    let (from, to) = e.ordered()
+    assert from.off == 4 && to.off == 8 && e.paragraphs[0] == "see word"
+    e.erase(false, false)
+    assert e.paragraphs[0] == "see "
+    assert fielded_body(data.view_of(), e.rich())? == "<w:p>${fielded_new("see ")}</w:p>"
+}
+
+test "a field over several paragraphs keeps its start and end while they are typed in" {
+    let begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+    let data = fielded_data("<w:p>${begin}${fielded_run("One")}</w:p><w:p>${FIELD_TAIL}${fielded_run("after")}</w:p>")
+    let e = fielded_editor(data.view_of())?
+    assert e.paragraphs[0] == "One" && e.paragraphs[1] == "after"
+    put(mut e, 3, "!")
+    e.place(Pos { para: 1, off: 5 }, false)
+    e.insert("!")
+    assert fielded_body(data.view_of(), e.rich())? == "<w:p>${begin}${fielded_new("One!")}</w:p><w:p>${FIELD_TAIL}${fielded_new("after!")}</w:p>"
+}
+
+test "a field survives a file being written and read as a whole" {
+    let data = fielded_data("<w:p>${FIELD_HEAD}${fielded_run("word")}${FIELD_TAIL}</w:p>")
+    let d = parse_body(data.view_of())?
+    let file = new_docx(d.rich())?
+    let read = read_docx(file.view_of())?
+    assert read.sheet.fields.len() == 1
+    let again = new_docx(read.rich())?
+    assert read_docx(again.view_of())?.sheet.fields.len() == 1
+}

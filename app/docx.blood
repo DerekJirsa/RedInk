@@ -139,6 +139,113 @@ priv fn para_at(mut paras: Vec<ParaFormat>, data: [u8], from: u64, to: u64) -> u
     intern_para(mut paras, move settings)
 }
 
+priv const FIELD_BEGIN: u8 = 1
+priv const FIELD_SEPARATE: u8 = 2
+priv const FIELD_END: u8 = 3
+
+/// Where a field is in the XML of a paragraph and in its text: from `start` to `head_end`
+/// comes before the result, from `tail` to `end` after it; the result is `at..to`.
+@derive(Copy)
+priv struct FieldSpan {
+    pub start: u64,
+    pub at: u64,
+    pub head_end: u64 = 0,
+    pub to: u64 = 0,
+    pub tail: u64 = 0,
+    pub end: u64 = 0,
+    /// How many link tags had been read when it began.
+    pub links: u64 = 0,
+}
+
+priv fn xml_slice(data: [u8], from: u64, to: u64) -> str fails { DocxError } {
+    let text = std.text.from_utf8_slice(data[from..to]) catch { _ => fail DocxError.BadXml }
+    text.clone()
+}
+
+/// Settles the fields of paragraph number `para` once it is read: a whole one gives its
+/// result's text its number; the start of one that runs on is kept as a marker. Puts the
+/// paragraph's markers in the order of the XML. False when the fields cannot be kept.
+priv fn end_fields(data: [u8], begun: Vec<FieldSpan>, whole: Vec<FieldSpan>, para: u64, mut marks: Vec<Marker>, mut sources: Vec<u64>, mut fields: Vec<DocField>, mut formats: Vec<Format>, mut row: Vec<u32>) -> bool fails { DocxError } {
+    let fine = true
+    // The stretches of XML that are kept whole: markers already in them are not kept twice.
+    let taken: Vec<FieldSpan> = []
+    for i in 0..begun.len() {
+        let open = begun[i]
+        if open.head_end == 0 {
+            fine = false
+            continue
+        }
+        taken.push(FieldSpan { start: open.start, at: open.at, end: open.head_end })
+    }
+    for i in 0..whole.len() {
+        let f = whole[i]
+        let nested = false
+        for k in 0..taken.len() {
+            if taken[k].start <= f.start && f.end <= taken[k].end { nested = true }
+        }
+        for k in 0..whole.len() {
+            if k == i || !(whole[k].start <= f.start && f.end <= whole[k].end) { continue }
+            nested = true
+            // One within another's instruction is part of it; within its result, not.
+            if f.end > whole[k].head_end { fine = false }
+        }
+        if nested { continue }
+        if f.to == f.at {
+            taken.push(FieldSpan { start: f.start, at: f.at, end: f.end })
+            continue
+        }
+        taken.push(FieldSpan { start: f.start, at: f.at, end: f.head_end })
+        fields.push(DocField { head: xml_slice(data, f.start, f.head_end)?, tail: xml_slice(data, f.tail, f.end)? })
+        for k in f.at..f.to {
+            let old = row[k].to_u64()
+            let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: formats[old].link, field: fields.len() }
+            row[k] = intern(mut formats, move format)
+        }
+    }
+    // This paragraph's markers, with the fields that are markers, in order.
+    let first = marks.len()
+    while first > 0 && marks[first - 1].para == para { first -= 1 }
+    let found: Vec<Marker> = []
+    let from: Vec<u64> = []
+    for i in first..marks.len() {
+        let inside = false
+        for k in 0..taken.len() {
+            if sources[i] > taken[k].start && sources[i] < taken[k].end { inside = true }
+        }
+        if inside { continue }
+        found.push(Marker { para: para, at: marks[i].at, xml: marks[i].xml.clone() })
+        from.push(sources[i])
+    }
+    for i in 0..begun.len() {
+        if begun[i].head_end == 0 { continue }
+        found.push(Marker { para: para, at: begun[i].at, xml: xml_slice(data, begun[i].start, begun[i].head_end)? })
+        from.push(begun[i].start)
+    }
+    for i in 0..whole.len() {
+        let f = whole[i]
+        // One with no result has no text to remember it by.
+        if f.to != f.at { continue }
+        found.push(Marker { para: para, at: f.at, xml: xml_slice(data, f.start, f.end)? })
+        from.push(f.start)
+    }
+    while marks.len() > first {
+        let _ = marks.pop() catch { _ => fail DocxError.BadXml }
+        let _ = sources.pop() catch { _ => fail DocxError.BadXml }
+    }
+    let used: Vec<bool> = []
+    for _ in 0..found.len() { used.push(false) }
+    for _ in 0..found.len() {
+        let best = found.len()
+        for i in 0..found.len() {
+            if !used[i] && (best == found.len() || from[i] < from[best]) { best = i }
+        }
+        used[best] = true
+        marks.push(Marker { para: para, at: found[best].at, xml: found[best].xml.clone() })
+        sources.push(from[best])
+    }
+    fine
+}
+
 /// Parses the main document XML.
 pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let scanner = xml.Scanner.new()
@@ -154,6 +261,17 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let run_start: u64 = 0
     let run_text: u64 = 0
     let reference = false
+    // The fields of the paragraph being read: begun and not ended, and whole. Where each
+    // marker was read from, to put them in order. What the current run says of fields.
+    let begun: Vec<FieldSpan> = []
+    let whole: Vec<FieldSpan> = []
+    let simple_field: Vec<FieldSpan> = []
+    let sources: Vec<u64> = []
+    let field_char: u8 = 0
+    let field_chars: u64 = 0
+    let instruction = false
+    let link_changes: u64 = 0
+    let fields: Vec<DocField> = []
     let current = std.bytes.Bytes.new()
     let other = false
     let prefix = "w"
@@ -241,7 +359,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             let (cx, cy, rid) = found
                             let base = run.to_u64()
                             pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
-                            let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), pic: pictures.len(), link: formats[base].link }
+                            let format = Format { flags: formats[base].flags, set: formats[base].set, size: formats[base].size, rpr: formats[base].rpr.clone(), pic: pictures.len(), link: formats[base].link, field: formats[base].field }
                             let id = intern(mut formats, move format)
                             current.push_str(PICTURE)
                             while row.len() < current.len() { row.push(id) }
@@ -284,7 +402,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     continue
                 }
                 match name {
-                    "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
+                    "pict" | "object"
                     | "ins" | "del" | "sdt" | "footnoteReference"
                     | "endnoteReference"
                         | "commentRangeStart" | "commentReference" => other = true,
@@ -334,12 +452,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     if opens || empty {
                         in_para = opens
                         para = Para { start: token.start, in_body: level == 3 }
+                        begun.clear()
+                        whole.clear()
+                        simple_field.clear()
                         row.clear()
                         run = 0u32
                     }
                     if closes || empty {
                         in_para = false
                         para.end = token.end
+                        if !end_fields(data, begun, whole, paras.len(), mut marks, mut sources, mut fields, mut formats, mut row)? { para.simple = false }
                         if !para.simple { other = true }
                         paras.push(para)
                         row.push(format_at(mut formats, data, para.mark_start, para.mark_end)?)
@@ -380,6 +502,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 if marker && in_para && empty {
                     let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
                     marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                    sources.push(token.start)
                     continue
                 }
                 if name == "footnoteReference" || name == "endnoteReference" || name == "commentReference" {
@@ -390,7 +513,43 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 }
 
                 match name {
+                    "fldChar" => {
+                        if !closes {
+                            field_chars += 1
+                            let attrs = token.attrs(buf)
+                            loop {
+                                let .Some(a) = attrs.next(buf) else { break }
+                                let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                                if key != "fldCharType" { continue }
+                                let value = a.value(buf)
+                                field_char = if value == "begin" { FIELD_BEGIN } else if value == "separate" { FIELD_SEPARATE } else { FIELD_END }
+                            }
+                        }
+                    }
+                    "instrText" => {
+                        if !closes { instruction = true }
+                    }
+                    "fldSimple" => {
+                        if empty {
+                            let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+                            marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                            sources.push(token.start)
+                        } else if opens {
+                            if !simple_field.is_empty() { para.simple = false }
+                            simple_field.push(FieldSpan { start: token.start, at: current.len(), head_end: token.end, links: link_changes })
+                        } else if !simple_field.is_empty() {
+                            let done = simple_field.pop() catch { _ => fail DocxError.BadXml }
+                            if done.links != link_changes { para.simple = false }
+                            done.to = current.len()
+                            done.tail = token.start
+                            done.end = token.end
+                            whole.push(done)
+                        } else {
+                            para.simple = false
+                        }
+                    }
                     "hyperlink" => {
+                        link_changes += 1
                         if opens {
                             link_tag = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
                             link_from = current.len()
@@ -420,10 +579,44 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             if current.len() == run_text {
                                 let element = std.text.from_utf8_slice(data[run_start..token.end]) catch { _ => fail DocxError.BadXml }
                                 marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                                sources.push(run_start)
                             } else {
                                 para.simple = false
                             }
                             reference = false
+                        }
+                        if opens {
+                            field_char = 0
+                            field_chars = 0
+                            instruction = false
+                        } else if closes && (field_chars > 0 || instruction) {
+                            // A run that is part of a field's XML holds nothing else.
+                            if field_chars > 1 || current.len() != run_text { para.simple = false }
+                            if field_char == FIELD_BEGIN {
+                                begun.push(FieldSpan { start: run_start, at: current.len(), links: link_changes })
+                            } else if field_char == FIELD_SEPARATE && !begun.is_empty() {
+                                let top = begun.len() - 1
+                                begun[top].head_end = token.end
+                                if begun[top].at != current.len() || begun[top].links != link_changes { para.simple = false }
+                            } else if field_char == FIELD_END && !begun.is_empty() {
+                                let done = begun.pop() catch { _ => fail DocxError.BadXml }
+                                if done.links != link_changes && done.at != current.len() { para.simple = false }
+                                done.to = current.len()
+                                done.tail = run_start
+                                done.end = token.end
+                                if done.head_end == 0 { done.head_end = run_start }
+                                whole.push(done)
+                            } else if field_char != 0u8 {
+                                // The field began in an earlier paragraph.
+                                let element = std.text.from_utf8_slice(data[run_start..token.end]) catch { _ => fail DocxError.BadXml }
+                                marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                                sources.push(run_start)
+                            } else if begun.is_empty() {
+                                para.simple = false
+                            }
+                            field_char = 0
+                            field_chars = 0
+                            instruction = false
                         }
                     }
                     "t" => in_text = opens,
@@ -480,6 +673,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     sheet.pictures = move pictures
     sheet.links = move links
     sheet.bookmarks = move bookmarks
+    sheet.fields = move fields
     Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix, marks: move marks }
 }
 
@@ -638,10 +832,12 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     }
     let links = doc.sheet.links.clone()
     let bookmarks = doc.sheet.bookmarks.clone()
+    let fields = doc.sheet.fields.clone()
     fill_addresses(mut links, archive, path)
     doc.sheet = sheet_of(archive, path)
     doc.sheet.links = move links
     doc.sheet.bookmarks = move bookmarks
+    doc.sheet.fields = move fields
     doc.sheet.tables = move tables
     doc.sheet.pictures = move pictures
     doc

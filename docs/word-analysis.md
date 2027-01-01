@@ -965,7 +965,6 @@ replaced around a marker in the middle, or a note reference shares its run with 
 | Edit | Where |
 |---|---|
 | The paragraph a floating picture or text box hangs from | floating, textbox |
-| Fields, including a table of contents and a date | fields |
 | Paragraphs with tracked changes | tracked |
 | The paragraph that ends a section | sections |
 | Enter in a content control | controls |
@@ -1028,4 +1027,35 @@ Limits:
 - Capitals are made for Latin letters only. Hidden text is still shown.
 - Only Arial was measured; other fonts use the same parts of their size.
 - Where superscript text is underlined, the line stays on the normal baseline; this was not measured.
+
+## 30. Editing around fields (2027-01-01)
+
+Method: [experiment_fields.ps1](evidence/experiment_fields.ps1) types and deletes beside a field in Word and
+saves several kinds of field. No new static scan was made for this.
+
+| Question | Observed |
+|---|---|
+| Typing just before or after a field | the text is outside the field |
+| Typing inside the result | allowed; the result changes until the field is updated |
+| Backspace just after a field | the first press selects the whole field, the second removes it |
+| How fields are saved | `w:fldSimple` (DATE, SEQ) or runs with `w:fldChar` begin, separate, end (REF, PAGE, XE, TOC) |
+| A table of contents | begins in its first paragraph and ends in a later one, with fields nested inside |
+
+RedInk does not compute or update fields; it shows the saved result. The result's text remembers its field,
+like linked text its link, and is written back inside the field's XML. The start and end of a field that runs
+over paragraphs are kept in place as bookmarks are (section 28). Typing beside a field and Backspace or Delete
+at its edge work as in Word.
+
+Checked: every paragraph of the two Word-made field documents was typed into at both ends, and Word then
+listed the same fields with the same codes. Both documents also accept Enter at the end of every paragraph.
+
+Differences and limits:
+
+- Typing at the very start of a table of contents goes inside it; Word puts it before. Updating the table
+  removes that text.
+- A copy of a whole field is a field; a copy of part of one is plain text.
+- Pressing Enter inside a result, or linking part of it, writes two fields with the same code.
+- A form field, or a field whose instruction holds another field's result, is still refused.
+- Fields are not greyed, and there is no way to insert or update one (page numbers aside).
+- Not tried by hand in a window, nor on a date in a header or footer.
 
