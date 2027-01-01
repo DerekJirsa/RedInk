@@ -1,0 +1,64 @@
+namespace redink
+
+priv const MARKED_HEAD: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+priv const MARKED_TAIL: str = "<w:sectPr/></w:body></w:document>"
+priv const START: str = "<w:bookmarkStart w:id=\"0\" w:name=\"here\"/>"
+priv const END: str = "<w:bookmarkEnd w:id=\"0\"/>"
+priv const NOTE: str = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteReference w:id=\"2\"/></w:r>"
+
+priv fn note_run(text: str) -> str { "<w:r><w:t>${text}</w:t></w:r>" }
+
+priv fn kept_run(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+/// The body after the paragraphs of `inner` are given the texts `new`, all plain.
+priv fn edited(inner: str, new: Vec<str>) -> str fails { DocxError } {
+    let data = std.bytes.of_str("${MARKED_HEAD}${inner}${MARKED_TAIL}")
+    let old = parse_body(data.view_of())?
+    let text = Rich.plain(new)
+    text.formats = old.formats.clone()
+    text.sheet = old.sheet.clone()
+    let out = rewrite_body(data.view_of(), text)?
+    let bytes = std.bytes.Bytes.new()
+    let all = out.view_of()
+    bytes.push_bytes(all[MARKED_HEAD.len()..all.len() - MARKED_TAIL.len()])
+    let body = bytes.to_str() catch { _ => fail DocxError.BadXml }
+    body
+}
+
+test "a bookmark stays round its words when text is typed after them" {
+    let inner = "<w:p>${note_run("see ")}${START}${note_run("this")}${END}</w:p>"
+    assert edited(inner, ["see this now"])? == "<w:p>${kept_run("see ")}${START}${kept_run("this")}${END}${kept_run(" now")}</w:p>"
+}
+
+test "a bookmark moves along when text is typed before it" {
+    let inner = "<w:p>${START}${note_run("Head")}${END}</w:p>"
+    assert edited(inner, ["A Head"])? == "<w:p>${START}${kept_run("A Head")}${END}</w:p>"
+}
+
+test "a footnote stays after its word" {
+    let inner = "<w:p>${note_run("claim")}${NOTE}${note_run(" rest")}</w:p>"
+    assert edited(inner, ["a claim rest"])? == "<w:p>${kept_run("a claim")}${NOTE}${kept_run(" rest")}</w:p>"
+}
+
+test "splitting a paragraph leaves each mark with its text" {
+    let inner = "<w:p>${START}${note_run("one two")}${END}${NOTE}</w:p>"
+    assert edited(inner, ["one ", "two"])? == "<w:p>${START}${kept_run("one ")}</w:p><w:p>${kept_run("two")}${END}${NOTE}</w:p>"
+}
+
+test "a paragraph with a footnote can be read, and is not shown whole" {
+    let data = std.bytes.of_str("${MARKED_HEAD}<w:p>${note_run("a")}${NOTE}</w:p>${MARKED_TAIL}")
+    let d = parse_body(data.view_of())?
+    assert d.paragraphs.len() == 1 && d.paragraphs[0] == "a" && d.has_other_content
+}
+
+test "a comment is kept round its words, and is said not to be shown; a bookmark is not said" {
+    let open = "<w:commentRangeStart w:id=\"1\"/>"
+    let close = "<w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>"
+    let inner = "<w:p>${open}${note_run("noted")}${close}</w:p>"
+    assert edited(inner, ["noted well"])? == "<w:p>${open}${kept_run("noted")}${close}${kept_run(" well")}</w:p>"
+    let commented = std.bytes.of_str("${MARKED_HEAD}${inner}${MARKED_TAIL}")
+    assert parse_body(commented.view_of())?.has_other_content
+    let bookmarked = std.bytes.of_str("${MARKED_HEAD}<w:p>${START}${note_run("a")}${END}</w:p>${MARKED_TAIL}")
+    let shown = parse_body(bookmarked.view_of())?
+    assert !shown.has_other_content
+}

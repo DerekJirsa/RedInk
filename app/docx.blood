@@ -111,6 +111,7 @@ pub struct Scan {
     pub paras: Vec<Para>,
     /// The namespace prefix bound to WordprocessingML, normally "w".
     pub prefix: str,
+    pub marks: Vec<Marker>,
 }
 
 /// The format number for the `w:rPr` element at `data[from..to]`.
@@ -147,6 +148,12 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let paragraphs: Vec<str> = []
     let paras: Vec<Para> = []
     let para = Para {}
+    // What keeps its place in a paragraph, and the run being read, which may be one.
+    let marks: Vec<Marker> = []
+    let in_para = false
+    let run_start: u64 = 0
+    let run_text: u64 = 0
+    let reference = false
     let current = std.bytes.Bytes.new()
     let other = false
     let prefix = "w"
@@ -279,7 +286,8 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 match name {
                     "pict" | "object" | "fldChar" | "fldSimple" | "instrText"
                     | "ins" | "del" | "sdt" | "footnoteReference"
-                    | "endnoteReference" => other = true,
+                    | "endnoteReference"
+                        | "commentRangeStart" | "commentReference" => other = true,
                     _ => {}
                 }
                 if skip > 0 { continue }
@@ -324,11 +332,13 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
 
                 if name == "p" {
                     if opens || empty {
+                        in_para = opens
                         para = Para { start: token.start, in_body: level == 3 }
                         row.clear()
                         run = 0u32
                     }
                     if closes || empty {
+                        in_para = false
                         para.end = token.end
                         if !para.simple { other = true }
                         paras.push(para)
@@ -366,6 +376,19 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     }
                 }
 
+                let marker = name == "bookmarkStart" || name == "bookmarkEnd" || name == "commentRangeStart" || name == "commentRangeEnd"
+                if marker && in_para && empty {
+                    let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+                    marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                    continue
+                }
+                if name == "footnoteReference" || name == "endnoteReference" || name == "commentReference" {
+                    if in_run && empty {
+                        reference = true
+                        continue
+                    }
+                }
+
                 match name {
                     "hyperlink" => {
                         if opens {
@@ -387,6 +410,21 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     "r" => {
                         in_run = opens
                         run = 0u32
+                        if opens {
+                            run_start = token.start
+                            run_text = current.len()
+                            reference = false
+                        } else if closes && reference {
+                            // A run that only refers to a note is kept whole. One with text
+                            // as well could not be put back.
+                            if current.len() == run_text {
+                                let element = std.text.from_utf8_slice(data[run_start..token.end]) catch { _ => fail DocxError.BadXml }
+                                marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                            } else {
+                                para.simple = false
+                            }
+                            reference = false
+                        }
                     }
                     "t" => in_text = opens,
                     "tab" | "cr" | "noBreakHyphen" => {
@@ -442,7 +480,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     sheet.pictures = move pictures
     sheet.links = move links
     sheet.bookmarks = move bookmarks
-    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix }
+    Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix, marks: move marks }
 }
 
 /// The text, formatting and flags of the main document XML.

@@ -1,0 +1,85 @@
+namespace redink
+
+// Things that sit at a place in a paragraph and that RedInk does not show or edit:
+// bookmarks, the marks of a comment, and the reference of a footnote or an endnote.
+// They are lifted out of a paragraph when it is rewritten and put back at the same place
+// in its new text, so that such a paragraph can still be typed into.
+
+/// One of them: its paragraph, the byte of the paragraph's text it is before, and its XML.
+pub struct Marker {
+    pub para: u64 = 0,
+    pub at: u64 = 0,
+    pub xml: str = "",
+}
+
+pub fn copied_markers(marks: Vec<Marker>) -> Vec<Marker> {
+    let out: Vec<Marker> = []
+    for i in 0..marks.len() { out.push(Marker { para: marks[i].para, at: marks[i].at, xml: marks[i].xml.clone() }) }
+    out
+}
+
+/// The paragraphs `from..to` as one text.
+priv fn joined(paragraphs: Vec<str>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push("\n") }
+        out.push(paragraphs[i])
+    }
+    out
+}
+
+/// The bytes two texts share at their start and, after that, at their end.
+priv fn shared(a: str, b: str) -> (u64, u64) {
+    let short = if a.len() < b.len() { a.len() } else { b.len() }
+    let head: u64 = 0
+    while head < short && a.byte(head) == b.byte(head) { head += 1 }
+    while head > 0 && !a.is_char_boundary(head) { head -= 1 }
+    let tail: u64 = 0
+    while head + tail < short && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && !a.is_char_boundary(a.len() - tail) { tail -= 1 }
+    (head, tail)
+}
+
+/// Puts the marks of the old paragraphs `from..to` into the new paragraphs `first..last`
+/// that replace them, adding to `out`. False when there is no telling where they go:
+/// nothing replaces the paragraphs, or too little of their text is left.
+pub fn place_marks(marks: Vec<Marker>, old: Vec<str>, from: u64, to: u64, new: Vec<str>, first: u64, last: u64, mut out: Vec<Marker>) -> bool {
+    let here: Vec<u64> = []
+    for i in 0..marks.len() {
+        if marks[i].para >= from && marks[i].para < to { here.push(i) }
+    }
+    if here.is_empty() { return true }
+    if first >= last { return false }
+    let was = joined(old, from, to)
+    let now = joined(new, first, last)
+    let (head, tail) = shared(was, now)
+    let much_left = (head + tail) * 2 >= was.len()
+    for n in 0..here.len() {
+        let mark = here[n]
+        // The mark's byte in the old text, then in the new.
+        let at = marks[mark].at
+        for p in from..marks[mark].para { at += old[p].len() + 1 }
+        // The ends and what stayed have an obvious place. A mark from within changed text
+        // goes to where the change starts, unless hardly anything stayed.
+        let moved = if at == 0 {
+            0u64
+        } else if at == was.len() {
+            if head == was.len() { at } else { now.len() }
+        } else if at <= head {
+            at
+        } else if at >= was.len() - tail {
+            now.len() - (was.len() - at)
+        } else {
+            if !much_left { return false }
+            head
+        }
+        let para = first
+        while para + 1 < last && moved > new[para].len() {
+            moved -= new[para].len() + 1
+            para += 1
+        }
+        if moved > new[para].len() { moved = new[para].len() }
+        out.push(Marker { para: para, at: moved, xml: marks[mark].xml.clone() })
+    }
+    true
+}

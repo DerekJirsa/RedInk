@@ -939,3 +939,48 @@ Limits:
 - One language for the whole document; `w:lang` and `w:noProof` in a file are not followed.
 - No grammar check, no AutoCorrect, no F7 walk through the errors.
 - The marks are not drawn in a header or footer while the body is being edited.
+
+## 28. Opening documents made by Word (2027-01-01)
+
+Method: [make_corpus.ps1](evidence/make_corpus.ps1) has Word make 18 documents, each with one group of
+features. RedInk loads each one, exports a PDF, then types and presses Enter at the end of every paragraph and
+saves. Word reopens the results and counts pages, paragraphs, tables, pictures, shapes, links, bookmarks,
+footnotes, endnotes, comments, revisions, fields, content controls, equations and sections.
+
+All 18 files open. In every edit RedInk accepted, the counts matched the original, no part was lost, and only
+`document.xml` changed. A rewritten paragraph loses its `w14:paraId`, `w14:textId` and `rsid` attributes.
+
+### Fixed: paragraphs with bookmarks, comments or note references
+
+RedInk refused to save a change to such a paragraph. Bookmarks are common in Word files (headings listed in a
+table of contents, cross-references), so this was the worst case. These markers are now lifted out when the
+paragraph is rewritten and put back at the same place in the new text. Word confirms the positions after typing
+at both ends of each marked paragraph. A bookmark that starts a paragraph takes in text typed there.
+
+Saving is still refused when the place cannot be told: the marked paragraph is removed, most of its text is
+replaced around a marker in the middle, or a note reference shares its run with text.
+
+### Still refused
+
+| Edit | Where |
+|---|---|
+| The paragraph a floating picture or text box hangs from | floating, textbox |
+| Fields, including a table of contents and a date | fields |
+| Paragraphs with tracked changes | tracked |
+| The paragraph that ends a section | sections |
+| Enter in a content control | controls |
+| A paragraph with an equation | equation |
+
+### Still not shown
+
+- Character formatting: strikethrough (single and double), superscript, subscript, small caps, character
+  spacing, character shading, and underline styles such as wavy (drawn as a plain line). None of these raises
+  the "content RedInk cannot show" notice. They are kept on save.
+- Paragraph borders and shading, also without a notice.
+- Floating pictures and text box contents; footnote and endnote numbers and their text; comments.
+- A next-page section break: Word shows 2 pages, RedInk 1.
+- A checkbox content control exports as `?`.
+- The PDF uses a Helvetica-like font where Word uses Calibri.
+
+Only these small generated documents were tried, not long documents written by people. The edits were made
+through the editor's actions, not by hand in a window.

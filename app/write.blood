@@ -24,8 +24,30 @@ priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str) {
     }
 }
 
-/// Writes paragraph `k` of `new`.
-priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, k: u64) {
+/// Writes the marks of paragraph `k` that belong at or before byte `upto`, from number
+/// `next` on, and returns the number of the first one left.
+priv fn push_marks(mut out: std.bytes.Bytes, marks: Vec<Marker>, k: u64, next: u64, upto: u64) -> u64 {
+    let i = next
+    while i < marks.len() {
+        if marks[i].para == k {
+            if marks[i].at > upto { break }
+            out.push_str(marks[i].xml)
+        }
+        i += 1
+    }
+    i
+}
+
+/// The byte of the first mark of paragraph `k` from number `next` on, or `end`.
+priv fn next_mark(marks: Vec<Marker>, k: u64, next: u64, end: u64) -> u64 {
+    for i in next..marks.len() {
+        if marks[i].para == k { return marks[i].at }
+    }
+    end
+}
+
+/// Writes paragraph `k` of `new`, with its marks, which are in order.
+priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, k: u64, marks: Vec<Marker>) {
     let text = new.paragraphs[k]
     let row = new.styles[k].clone()
     let settings = styled.paras[new.props[k].to_u64()].clone()
@@ -36,8 +58,16 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
     // One run for each stretch that looks the same, and the runs of a link inside it.
     let from: u64 = 0
     let linked: u64 = 0
+    let mark_at: u64 = 0
     while from < text.len() {
         let link = new.formats[row[from].to_u64()].link
+        // A mark at the edge of a link goes outside it.
+        if link != linked && linked != 0 {
+            out.push_str("</${prefix}:hyperlink>")
+            linked = 0
+        }
+        mark_at = push_marks(mut out, marks, k, mark_at, from)
+        let stop = next_mark(marks, k, mark_at, text.len())
         if link != linked {
             if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
             if link != 0 && link <= new.sheet.links.len() {
@@ -63,7 +93,7 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             continue
         }
         let to = from + 1
-        while to < text.len() && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && !is_picture_at(text, to) { to += 1 }
+        while to < stop && styled.runs[row[to].to_u64()] == look && new.formats[row[to].to_u64()].link == link && !is_picture_at(text, to) { to += 1 }
         out.push_str("<${prefix}:r>")
         out.push_str(look)
         push_run_text(mut out, prefix, text[from..to].clone())
@@ -71,6 +101,7 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
         from = to
     }
     if linked != 0 { out.push_str("</${prefix}:hyperlink>") }
+    let _ = push_marks(mut out, marks, k, mark_at, text.len())
     out.push_str("</${prefix}:p>")
 }
 
@@ -99,14 +130,18 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
             if shape_of(old_rich, i) != shape_of(new, i) { same_places = false }
         }
     }
+    // Read in the order of their places, which placing them keeps.
+    let marks = copied_markers(scan.marks)
+    let placed: Vec<Marker> = []
     if same_places {
         // Same number of paragraphs: replace each changed one where it is.
         for i in 0..n {
             if same_paragraph(old_rich, was, i, new, styled, i) { continue }
             let old = scan.paras[i]
             if !old.simple { fail DocxError.Unsupported }
+            if !place_marks(marks, old_rich.paragraphs, i, i + 1, new.paragraphs, i, i + 1, mut placed) { fail DocxError.Unsupported }
             out.push_bytes(data[done..old.start])
-            push_paragraph(mut out, scan.prefix, new, styled, i)
+            push_paragraph(mut out, scan.prefix, new, styled, i, placed)
             done = old.end
         }
     } else {
@@ -136,7 +171,7 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
                 if head > 0 { anchor.end } else { anchor.start }
             }
             out.push_bytes(data[done..at])
-            push_blocks(mut out, scan.prefix, new, styled, head, new_end)
+            push_blocks(mut out, scan.prefix, new, styled, head, new_end, placed)
             done = at
         } else {
             // What is replaced must be plain paragraphs and whole tables, side by side.
@@ -168,8 +203,9 @@ pub fn rewrite_body(data: [u8], new: Rich) -> Vec<u8> fails { DocxError } {
                 }
                 last = end
             }
+            if !place_marks(marks, old_rich.paragraphs, head, old_end, new.paragraphs, head, new_end, mut placed) { fail DocxError.Unsupported }
             out.push_bytes(data[done..from])
-            push_blocks(mut out, scan.prefix, new, styled, head, new_end)
+            push_blocks(mut out, scan.prefix, new, styled, head, new_end, placed)
             done = last
         }
     }
@@ -216,10 +252,10 @@ priv fn table_edge(data: [u8], scan: Scan, old: Rich, k: u64, end: bool) -> u64 
 }
 
 /// Writes paragraphs `from..to`, with the tables around those that are in cells.
-priv fn push_blocks(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, from: u64, to: u64) {
+priv fn push_blocks(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled: Written, from: u64, to: u64, marks: Vec<Marker>) {
     for k in from..to {
         out.push_str(table_opening(new, k, from, prefix))
-        push_paragraph(mut out, prefix, new, styled, k)
+        push_paragraph(mut out, prefix, new, styled, k, marks)
         out.push_str(table_closing(new, k, to, prefix))
     }
 }
@@ -443,7 +479,8 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     let carried = Rich { paragraphs: text.paragraphs.clone(), styles: text.styles.clone(), formats: text.formats.clone(), props: text.props.clone(), paras: text.paras.clone(), sheet: text.sheet.clone() }
     carried.sheet.tables = plain_tables(text.sheet.tables)
     for i in 0..carried.sheet.pictures.len() { carried.sheet.pictures[i].xml = "" }
-    push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len())
+    let no_marks: Vec<Marker> = []
+    push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len(), no_marks)
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
     body.push_str("<w:sectPr>${page_elements(page)}</w:sectPr></w:body></w:document>")
 

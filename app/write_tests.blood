@@ -60,8 +60,10 @@ test "a paragraph with a link is edited and removed, and keeps the link" {
 }
 
 test "changes that would lose content are refused" {
-    let comment = "<w:p><w:commentRangeStart w:id=\"0\"/><w:r><w:t>noted</w:t></w:r></w:p>"
-    assert (try rewrite(comment, ["edited"])) is .Err(.Unsupported)
+    let marked = "<w:p><w:r><w:t>abc</w:t></w:r><w:bookmarkStart w:id=\"0\" w:name=\"a\"/><w:r><w:t>def</w:t></w:r></w:p>"
+    assert (try rewrite(marked, ["something else"])) is .Err(.Unsupported)
+    let mixed = "<w:p><w:r><w:t>noted</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p>"
+    assert (try rewrite(mixed, ["edited"])) is .Err(.Unsupported)
     let page_break = "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>"
     assert (try rewrite(page_break, ["x"])) is .Err(.Unsupported)
     let section = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>end</w:t></w:r></w:p>"

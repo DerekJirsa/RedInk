@@ -18,6 +18,18 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] Comments
 - [ ] Track changes (last, since it affects every kind of edit)
 
+## Real Word documents (28), worst first
+
+- [x] Typing in paragraphs with bookmarks, comments or note references
+- [ ] Show strikethrough, superscript, subscript, small caps, character spacing and shading
+- [ ] Show paragraph borders and shading
+- [ ] Edit around fields (a table of contents, a date)
+- [ ] Next-page section breaks: show them and edit the paragraph that holds one
+- [ ] Edit the paragraph a floating picture or text box hangs from; show them
+- [ ] Show footnote numbers and notes, and comments
+- [ ] Tracked changes, equations, Enter in content controls, the checkbox in PDF
+- [ ] Try long documents written by people
+
 ## To try by hand
 
 These have automated tests or were built, but were not confirmed in a real window.
