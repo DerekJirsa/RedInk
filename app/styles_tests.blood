@@ -148,3 +148,11 @@ test "the space between paragraphs is the larger one, and none at a page's top" 
     assert lines[1].y == LINE_H + 20.0
     assert lines[2].page == 1 && lines[2].y == 0.0
 }
+
+test "the listed ids and names are those of RedInk's own stylesheet" {
+    let ours = builtin_sheet()
+    assert ours.list.len() == 17
+    for i in 0..17u64 {
+        assert ours.list[i].id == BUILTIN_IDS[i] && ours.list[i].name == BUILTIN_NAMES[i]
+    }
+}

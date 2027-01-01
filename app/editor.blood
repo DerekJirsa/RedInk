@@ -435,7 +435,8 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
 fn Editor.checkpoint(mut e: Editor, typed: bool) {
     if !(typed && e.typing && !e.has_selection()) {
         e.undone.push(e.snapshot())
-        if e.undone.len() > UNDO_LIMIT { e.undone = e.undone.slice(1, e.undone.len()) }
+        // Taken out in place: a slice would copy every snapshot that is kept.
+        if e.undone.len() > UNDO_LIMIT { let _ = try e.undone.remove(0) }
     }
     e.redone.clear()
     e.typing = typed

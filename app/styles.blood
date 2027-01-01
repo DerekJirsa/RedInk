@@ -219,6 +219,11 @@ fn data_root(data: str) -> str {
 
 pub fn builtin_sheet() -> Sheet { parse_sheet(builtin_styles_xml()) }
 
+// The ids and names in `builtin_sheet`, in its order. Asking for them happens on every
+// frame and keystroke, which parsing the sheet each time made slow; a test keeps them in step.
+pub const BUILTIN_IDS: [str; 17] = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph", "Header", "Footer", "TOCHeading", "TOC1", "TOC2", "TOC3", "Hyperlink", "FootnoteText", "FootnoteReference", "EndnoteText", "EndnoteReference"]
+pub const BUILTIN_NAMES: [str; 17] = ["Normal", "heading 1", "heading 2", "heading 3", "Title", "List Paragraph", "header", "footer", "TOC Heading", "toc 1", "toc 2", "toc 3", "Hyperlink", "footnote text", "footnote reference", "endnote text", "endnote reference"]
+
 pub fn Sheet.find(s: Sheet, id: str) -> Option<u64> {
     for i in 0..s.list.len() {
         if s.list[i].id == id { return .Some(i) }
@@ -237,9 +242,11 @@ pub fn Sheet.default_id(s: Sheet) -> str {
 /// The id this document uses for one of RedInk's styles. Word translates ids but not
 /// names, so the name decides.
 pub fn Sheet.local_id(s: Sheet, id: str) -> str {
-    let ours = builtin_sheet()
-    let .Some(at) = ours.find(id) else { return id.clone() }
-    let wanted = std.text.ascii_lower_str(ours.list[at].name)
+    let wanted = ""
+    for i in 0..17u64 {
+        if BUILTIN_IDS[i] == id { wanted = std.text.ascii_lower_str(BUILTIN_NAMES[i]) }
+    }
+    if wanted.is_empty() { return id.clone() }
     for i in 0..s.list.len() {
         if std.text.ascii_lower_str(s.list[i].name) == wanted { return s.list[i].id.clone() }
     }
@@ -248,11 +255,10 @@ pub fn Sheet.local_id(s: Sheet, id: str) -> str {
 
 /// RedInk's id for the style `id` of this document, empty when it is not one of ours.
 pub fn Sheet.builtin_id(s: Sheet, id: str) -> str {
-    let ours = builtin_sheet()
     let name = ""
     if s.find(id) is .Some(at) { name = std.text.ascii_lower_str(s.list[at].name) }
-    for i in 0..ours.list.len() {
-        if ours.list[i].id == id || std.text.ascii_lower_str(ours.list[i].name) == name { return ours.list[i].id.clone() }
+    for i in 0..17u64 {
+        if BUILTIN_IDS[i] == id || std.text.ascii_lower_str(BUILTIN_NAMES[i]) == name { return BUILTIN_IDS[i].clone() }
     }
     ""
 }
@@ -438,7 +444,6 @@ pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
     apply_ppr(mut look, table)
     apply_rpr(mut look, sheet.rpr_default)
 
-    let ours = builtin_sheet()
     let ppr: Vec<str> = []
     let rpr: Vec<str> = []
     let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
@@ -448,13 +453,13 @@ pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
             ppr.push(sheet.list[i].ppr.clone())
             rpr.push(sheet.list[i].rpr.clone())
             at = sheet.list[i].based_on.clone()
-        } else if ours.find(at) is .Some(i) {
+        } else {
+            let ours = builtin_sheet()
+            let .Some(i) = ours.find(at) else { break }
             ppr.push(ours.list[i].ppr.clone())
             rpr.push(ours.list[i].rpr.clone())
             // Its base is the document's own default style.
             at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
-        } else {
-            break
         }
     }
     // The base first, so that the style itself has the last word.
@@ -469,7 +474,6 @@ pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
 /// The `w:rPr` elements that apply to style `id` (empty for the default one), the
 /// weakest first: the defaults, then the styles it is based on, then the style.
 pub fn style_runs(sheet: Sheet, id: str) -> Vec<str> {
-    let ours = builtin_sheet()
     let chain: Vec<str> = []
     let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
     for _ in 0..12u64 {
@@ -477,11 +481,11 @@ pub fn style_runs(sheet: Sheet, id: str) -> Vec<str> {
         if sheet.find(at) is .Some(i) {
             chain.push(sheet.list[i].rpr.clone())
             at = sheet.list[i].based_on.clone()
-        } else if ours.find(at) is .Some(i) {
+        } else {
+            let ours = builtin_sheet()
+            let .Some(i) = ours.find(at) else { break }
             chain.push(ours.list[i].rpr.clone())
             at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
-        } else {
-            break
         }
     }
     let out: Vec<str> = [sheet.rpr_default.clone()]

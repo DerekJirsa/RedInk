@@ -17,6 +17,31 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
   all 20 were in the document and showed later): check by hand on a long file
 - [ ] Speed (49): keep the layout of unchanged paragraphs, so that longer files type as fast as Word
 
+## Code audit (2027-01-01)
+
+Done: undo no longer copies its history past 200 steps; RedInk's stylesheet is no longer parsed to
+answer for ids and names; reading a link keeps its notes, comments and fields.
+
+Speed:
+
+- [ ] A way to measure that repeats: timed tests of load, one keystroke and one frame (processor time
+  of the real window varies too much)
+- [ ] `modified()` and recovery: a revision number instead of copying and comparing the document
+- [ ] Spelling list updated in place; search and the navigation pane redone only when something changed
+- [ ] Recovery copy written once where it can be, then off the UI thread
+- [ ] Edit rows in place, group erasing into one undo step, undo by changed range
+- [ ] Keep unchanged paragraphs' layout between keystrokes; borrow headers and footers when drawing
+- [ ] Comment cards: one pass over the text, not one for each line and comment
+
+Structure:
+
+- [ ] `Format` copied with `clone` and one field changed (about 25 places list every field; check the
+  new-file writer, which leaves out `math`)
+- [ ] One XML helper file and one package-parts file for the repeated code
+- [ ] One layout pipeline for screen, PDF and table of contents
+- [ ] Folders (`model`, `docx`, `edit`, `layout`, `pdf`, `ui`, `app`); the namespace stays the same
+- [ ] Split `scan_body`, `State` with its `update`, `chrome.blood` and `editor_view.blood`
+
 ## Queue
 
 In this order:
@@ -172,6 +197,8 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
 ### Window and view (21, 22)
 
+- [ ] Toolbar (52): More Colors and gradient, theme colours saved as theme colours, Stop Highlighting,
+  the rest of the border list, one Breaks list with its own icons
 - [ ] Views other than Print Layout; pages side by side at small zooms
 - [ ] Ribbon that shrinks in a narrow window; tooltips beside the pointer
 - [ ] Ruler: tab stops, dragging margins, a side ruler that can be used

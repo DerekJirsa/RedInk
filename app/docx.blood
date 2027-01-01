@@ -718,7 +718,9 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             links.push(Link { url: if anchor.is_empty() { "" } else { "#${anchor}" }, open: link_tag.clone(), rid: move rid })
                             for k in link_from..row.len() {
                                 let old = row[k].to_u64()
-                                let format = Format { flags: formats[old].flags, set: formats[old].set, size: formats[old].size, rpr: formats[old].rpr.clone(), pic: formats[old].pic, link: links.len(), change: formats[old].change, math: formats[old].math }
+                                // Only the link is new: notes, comments and fields stay on the text.
+                                let format = formats[old].clone()
+                                format.link = links.len()
                                 row[k] = intern(mut formats, move format)
                             }
                             link_tag = ""

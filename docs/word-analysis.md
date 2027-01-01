@@ -1835,3 +1835,34 @@ continuous break, which Word does; tables are not narrowed to the column, and a 
 columns is shaded in one; floating objects are placed as if there were one column and text does not
 wrap around them inside columns; footnotes go across the page, not under their column; a non-breaking
 hyphen in a file is treated as a plain one and can now end a line.
+
+## 52. Ribbon buttons and drop-down galleries (2027-01-01)
+
+### What Word does (screenshots: `docs/evidence/experiment_toolbar.ps1`, 96 DPI, dark theme)
+
+- Small Home buttons with a list are split buttons, about 37 x 23: the button repeats the last choice,
+  the arrow opens the list. Large buttons have a picture of about 32 px over the name and a chevron
+  when they open a list.
+- Borders is a list of rows, each an icon and a name, in groups divided by lines. It is not a grid of
+  icons only. It also has diagonals, Horizontal Line, Draw Table, View Gridlines and a dialog.
+- Font Color: Automatic, then "Theme Colors" (ten columns: a base row, a gap, five rows of lighter and
+  darker shades), "Standard Colors" (C00000 EE0000 FFC000 FFFF00 92D050 00B050 00B0F0 0070C0 002060
+  7030A0), More Colors and Gradient. Shading has the same grids with No Color.
+- Text Highlight Color is a grid of five by three, with No Color and Stop Highlighting.
+- Margins, Orientation, Size and Columns are lists of icon and name, with the measurements under the
+  name in Margins and Size. Page Number is a list of icon rows. Breaks is one list with descriptions.
+
+### What RedInk does
+
+- Lists with an icon on each row for Borders, Margins, Orientation, Size, Columns and Page Number.
+- The theme and standard colour grids for Font Color and Shading; the five by three grid for highlight.
+- The border button shows the border it will apply. Large buttons have 32 px icons, and a chevron when
+  they open a list. Buttons in one group sit on the same rows.
+
+Tested: automated tests. In the real window: every tab and list looked at in screenshots; a font colour,
+a shading and All Borders applied from the new lists, then typing went on in the page.
+
+Limits: theme colours are saved as plain colours, so they do not follow a change of theme; no More
+Colors, Gradient or Stop Highlighting; the border list lacks Word's inside vertical and inside borders,
+diagonals, Horizontal Line, Draw Table and the dialog; breaks are still four buttons, three with the
+same icon; lists open at fixed places, as the interface library does not say where a button is.
