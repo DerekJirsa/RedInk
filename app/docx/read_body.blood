@@ -334,15 +334,15 @@ priv fn BodyReader.take_object(mut r: BodyReader, data: [u8], end: u64, name: st
         if !float.rid.is_empty() {
             let wide = (float.cx * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
             let tall = (float.cy * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
-            r.pictures.push(Picture { cx: wide, cy: tall, rid: float.rid.clone(), xml: element.clone() })
-        } else if float.words.is_empty() {
+            r.pictures.push(Picture { cx: wide, cy: tall, rid: float.rid.clone(), xml: element.clone(), look: pic_look(element) })
+        } else if float.words.is_empty() && float.figure is .None {
             // Another shape: kept, and not shown.
             r.other = true
         }
     } else if inline_picture(element) is .Some(found) {
         let (cx, cy, rid) = found
         let base = r.run.to_u64()
-        r.pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
+        r.pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone(), look: pic_look(element) })
         let format = r.formats[base].clone()
         format.pic = r.pictures.len()
         let id = intern(mut r.formats, move format)

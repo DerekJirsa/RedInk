@@ -1,0 +1,291 @@
+namespace redink
+
+// What a `wps:wsp` drawing says of a shape, and writing one as Word writes it
+// (docs/evidence/experiment_shapes.ps1). Colours are 0xRRGGBB, lengths pixels at 96 per inch.
+
+pub struct ShapeLook {
+    pub prst: str = "",
+    pub fill: Option<u32> = .None,
+    pub line: Option<u32> = .None,
+    /// The outline's width.
+    pub weight: f32 = 1.333,
+    /// Arrowheads at the line's start and end.
+    pub head: bool = false,
+    pub tail: bool = false,
+    pub flip_h: bool = false,
+    pub flip_v: bool = false,
+    /// Clockwise, in 60000ths of a degree.
+    pub rot: u64 = 0,
+    /// The colour of its text where a run states none.
+    pub ink: Option<u32> = .None,
+    /// Its text stands in the middle of its height.
+    pub middle: bool = false,
+}
+
+/// Word's own colours for an inserted shape.
+pub const SHAPE_FILL: u32 = 0x4472C4
+pub const SHAPE_EDGE: u32 = 0x172C51
+
+/// The theme colours of Office 2013, which the measured Word used for its shapes.
+priv fn theme_color(name: str) -> u32 {
+    if name == "accent1" { 0x4472C4u32 } else if name == "accent2" { 0xED7D31u32 } else if name == "accent3" { 0xA5A5A5u32 } else if name == "accent4" { 0xFFC000u32 } else if name == "accent5" { 0x5B9BD5u32 } else if name == "accent6" { 0x70AD47u32 } else if name == "lt1" || name == "bg1" { 0xFFFFFFu32 } else if name == "dk2" || name == "tx2" { 0x44546Au32 } else if name == "lt2" || name == "bg2" { 0xE7E6E6u32 } else { 0u32 }
+}
+
+priv fn hex_digits(value: str) -> u32 {
+    let out: u32 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0u8 }
+        out = out * 16u32 + digit.to_u32()
+    }
+    out
+}
+
+/// The part of `text` from `open` up to `close`, "" when it is not there.
+priv fn between(text: str, open: str, close: str) -> str {
+    let from = text.find(open) catch { _ => return "" }
+    let rest = text[from..text.len()]
+    let to = rest.find(close) catch { _ => return "" }
+    text[from..from + to + close.len()].clone()
+}
+
+priv fn darkened(rgb: u32, part: u64) -> u32 {
+    let p = (part % 1000000).to_u32()
+    let r = ((rgb >> 16) & 255u32) * p / 100000u32
+    let g = ((rgb >> 8) & 255u32) * p / 100000u32
+    let b = (rgb & 255u32) * p / 100000u32
+    (r << 16) | (g << 8) | b
+}
+
+/// The first colour an element names.
+priv fn color_in(element: str) -> Option<u32> {
+    let direct = tag_value(start_tag(element, "a:srgbClr"), "val")
+    if !direct.is_empty() { return .Some(hex_digits(direct)) }
+    let scheme = tag_value(start_tag(element, "a:schemeClr"), "val")
+    if scheme.is_empty() { return .None }
+    let rgb = theme_color(scheme)
+    let shade: u64 = std.num.parse_u64(tag_value(start_tag(element, "a:shade"), "val")) catch { _ => 100000 }
+    let lum: u64 = std.num.parse_u64(tag_value(start_tag(element, "a:lumMod"), "val")) catch { _ => 100000 }
+    .Some(darkened(darkened(rgb, if shade < 100000 { shade } else { 100000 }), if lum < 100000 { lum } else { 100000 }))
+}
+
+priv fn emu_number(value: str, other: u64) -> f32 {
+    let n: u64 = std.num.parse_u64(value) catch { _ => other }
+    n.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+}
+
+/// What the shape in this run or drawing looks like; None when it holds none.
+pub fn shape_look_of(run: str) -> Option<ShapeLook> {
+    let shape = between(run, "<wps:wsp", "</wps:wsp>")
+    if shape.is_empty() { return .None }
+    let prst = tag_value(start_tag(shape, "a:prstGeom"), "prst")
+    if prst.is_empty() { return .None }
+    let pr = between(shape, "<wps:spPr", "</wps:spPr>")
+    let styled = between(shape, "<wps:style", "</wps:style>")
+    let edge = between(pr, "<a:ln", "</a:ln>")
+    if edge.is_empty() { edge = start_tag(pr, "a:ln") }
+    let body = if edge.is_empty() { pr.clone() } else { pr.replace(edge, "") }
+    // A fill that is only remembered for later is not one.
+    let hidden = between(body, "<a:extLst", "</a:extLst>")
+    if !hidden.is_empty() { body = body.replace(hidden, "") }
+    let look = ShapeLook { prst: prst.clone() }
+
+    let fill_ref = between(styled, "<a:fillRef", "</a:fillRef>")
+    if !body.contains("<a:noFill") {
+        if body.contains("<a:solidFill") || body.contains("<a:gradFill") {
+            look.fill = color_in(body)
+        } else if tag_value(start_tag(fill_ref, "a:fillRef"), "idx") != "0" {
+            look.fill = color_in(fill_ref)
+        }
+    }
+    let line_ref = between(styled, "<a:lnRef", "</a:lnRef>")
+    let idx = tag_value(start_tag(line_ref, "a:lnRef"), "idx")
+    if !edge.contains("<a:noFill") {
+        if edge.contains("<a:solidFill") {
+            look.line = color_in(edge)
+        } else if idx != "0" {
+            look.line = color_in(line_ref)
+        }
+    }
+    look.weight = emu_number(tag_value(start_tag(edge, "a:ln"), "w"), if idx == "1" { 6350 } else if idx == "3" { 19050 } else { 12700 })
+    let head = tag_value(start_tag(edge, "a:headEnd"), "type")
+    let tail = tag_value(start_tag(edge, "a:tailEnd"), "type")
+    look.head = !head.is_empty() && head != "none"
+    look.tail = !tail.is_empty() && tail != "none"
+    let turned = pic_look(run)
+    look.flip_h = turned.flip_h
+    look.flip_v = turned.flip_v
+    look.rot = turned.rot
+    look.ink = color_in(between(styled, "<a:fontRef", "</a:fontRef>"))
+    look.middle = tag_value(start_tag(shape, "wps:bodyPr"), "anchor") == "ctr"
+    .Some(move look)
+}
+
+/// The pieces of a shape as it shows in a box `cx` by `cy`: mirrored and turned about the
+/// middle. A shape lying on its side was made the other way up.
+pub fn figure_parts(look: ShapeLook, cx: f32, cy: f32) -> Vec<Part> {
+    let lies = (look.rot >= 2700000 && look.rot < 8100000) || (look.rot >= 13500000 && look.rot < 18900000)
+    let w = if lies { cy } else { cx }
+    let h = if lies { cx } else { cy }
+    let parts = shape_parts(look.prst, w, h)
+    let angle = look.rot.to_f64().to_f32() / 60000.0 * 3.14159265 / 180.0
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    for i in 0..parts.len() {
+        let points: Vec<(f32, f32)> = []
+        for k in 0..parts[i].points.len() {
+            let (x, y) = parts[i].points[k]
+            let dx = (if look.flip_h { w - x } else { x }) - w / 2.0
+            let dy = (if look.flip_v { h - y } else { y }) - h / 2.0
+            points.push((cx / 2.0 + dx * c - dy * s, cy / 2.0 + dx * s + dy * c))
+        }
+        parts[i].points = move points
+    }
+    move parts
+}
+
+/// The corners of the arrowhead with its point at `tip`, coming from `from`.
+pub fn arrow_head(from: (f32, f32), tip: (f32, f32), weight: f32) -> Vec<(f32, f32)> {
+    let dx = tip.0 - from.0
+    let dy = tip.1 - from.1
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 0.5 { return [] }
+    let (ux, uy) = (dx / long, dy / long)
+    let size = weight * 3.0 + 4.0
+    let (bx, by) = (tip.0 - ux * size, tip.1 - uy * size)
+    [tip, (bx - uy * size * 0.5, by + ux * size * 0.5), (bx + uy * size * 0.5, by - ux * size * 0.5)]
+}
+
+// ---------- writing
+
+priv fn six(rgb: u32) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let out = ""
+    for k in 0..6u32 {
+        let at = ((rgb >> (20u32 - k * 4u32)) & 15u32).to_u64()
+        out.push(digits[at..at + 1])
+    }
+    move out
+}
+
+priv fn emu_of(px: f32) -> u64 { if px > 0.0 { (px * EMU_PER_PX.to_f64().to_f32() + 0.5).to_f64().to_u64() } else { 0 } }
+
+/// The fill and outline of `look`, as `wps:spPr` holds them.
+priv fn paint_xml(look: ShapeLook) -> str {
+    let fill = match look.fill {
+        .Some(rgb) => "<a:solidFill><a:srgbClr val=\"${six(rgb)}\"/></a:solidFill>",
+        .None => "<a:noFill/>",
+    }
+    let edge = match look.line {
+        .Some(rgb) => "<a:solidFill><a:srgbClr val=\"${six(rgb)}\"/></a:solidFill>",
+        .None => "<a:noFill/>",
+    }
+    let head = if look.head { "<a:headEnd type=\"triangle\"/>" } else { "" }
+    let tail = if look.tail { "<a:tailEnd type=\"triangle\"/>" } else { "" }
+    "${fill}<a:ln w=\"${emu_of(look.weight)}\">${edge}${head}${tail}</a:ln>"
+}
+
+/// `drawing` with the fill, outline and arrowheads of `look`.
+pub fn restyled(drawing: str, look: ShapeLook) -> str {
+    let after = "</a:prstGeom>"
+    let from = drawing.find(after) catch { _ => return drawing.clone() }
+    let to = drawing.find("</wps:spPr>") catch { _ => return drawing.clone() }
+    if to < from { return drawing.clone() }
+    "${drawing[0..from + after.len()]}${paint_xml(look)}${drawing[to..drawing.len()]}"
+}
+
+/// The text a shape holds, a line for each of its paragraphs.
+pub fn shape_text(drawing: str) -> str {
+    // Without the box's own tag, which starts as a text's does.
+    let held = between(drawing, "<w:txbxContent>", "</w:txbxContent>").replace("<w:txbxContent>", "")
+    let out = ""
+    let pieces = held.split("</w:p>")
+    for i in 0..pieces.len() {
+        let line = ""
+        let runs = pieces[i].split("</w:t>")
+        for k in 0..runs.len() {
+            if k + 1 == runs.len() { break }
+            let run = runs[k]
+            let at = run.find("<w:t") catch { _ => continue }
+            let rest = run[at..run.len()]
+            let open = rest.find(">") catch { _ => continue }
+            line.push(rest[open + 1..rest.len()])
+        }
+        if i + 1 == pieces.len() { break }
+        if i > 0 { out.push("\n") }
+        out.push(line.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"))
+    }
+    move out
+}
+
+/// `drawing` holding `text`, centred; no text box for none.
+pub fn with_words(drawing: str, text: str) -> str {
+    let look = shape_look_of(drawing) ?? ShapeLook {}
+    let out = drawing.clone()
+    let held = between(out, "<wps:txbx>", "</wps:txbx>")
+    if !held.is_empty() { out = out.replace(held, "") }
+    if text.is_empty() { return move out }
+    let color = if look.fill is .Some(_) { "FFFFFF" } else { "000000" }
+    let words = ""
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        words.push("<w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:color w:val=\"${color}\"/></w:rPr><w:t xml:space=\"preserve\">${xml_escape(lines[i])}</w:t></w:r></w:p>")
+    }
+    let at = out.find("<wps:bodyPr") catch { _ => return move out }
+    "${out[0..at]}<wps:txbx><w:txbxContent>${words}</w:txbxContent></wps:txbx>${out[at..out.len()]}"
+}
+
+/// A run holding a new shape of preset `prst` (or `arrow`, `doubleArrow`), `w` by `h` at
+/// (`x`, `y`) from its column and paragraph, mirrored as asked.
+pub fn shape_run(prst: str, x: f32, y: f32, w: f32, h: f32, flip_h: bool, flip_v: bool, id: u64) -> str {
+    let liner = is_line_shape(prst) || prst == "arrow" || prst == "doubleArrow"
+    let look = ShapeLook {
+        prst: if liner { "line" } else { prst.clone() },
+        fill: if liner { .None } else { .Some(SHAPE_FILL) },
+        line: .Some(if liner { SHAPE_FILL } else { SHAPE_EDGE }),
+        weight: if liner { 6350.0 / 9525.0 } else { 12700.0 / 9525.0 },
+        head: prst == "doubleArrow",
+        tail: prst == "arrow" || prst == "doubleArrow",
+    }
+    let cx = emu_of(w)
+    let cy = emu_of(h)
+    let across = if x < 0.0 { "-${emu_of(0.0 - x)}" } else { "${emu_of(x)}" }
+    let down = if y < 0.0 { "-${emu_of(0.0 - y)}" } else { "${emu_of(y)}" }
+    let mirror = "${if flip_h { " flipH=\"1\"" } else { "" }}${if flip_v { " flipV=\"1\"" } else { "" }}"
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    let main = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    let shapes = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+    let kind = if liner { "<wps:cNvCnPr/>" } else { "<wps:cNvSpPr/>" }
+    let refs = if liner {
+        "<a:lnRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:lnRef><a:fillRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:fillRef><a:effectRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"tx1\"/></a:fontRef>"
+    } else {
+        "<a:lnRef idx=\"2\"><a:schemeClr val=\"accent1\"><a:shade val=\"15000\"/></a:schemeClr></a:lnRef><a:fillRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:fillRef><a:effectRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef>"
+    }
+    let inside = if liner { "<wps:bodyPr/>" } else { "<wps:bodyPr rot=\"0\" wrap=\"square\" lIns=\"91440\" tIns=\"45720\" rIns=\"91440\" bIns=\"45720\" anchor=\"ctr\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr>" }
+    let height = 251659264u64 + id * 1024
+    "<w:r><w:drawing><wp:anchor xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"${height}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>${across}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>${down}</wp:posOffset></wp:positionV><wp:extent cx=\"${cx}\" cy=\"${cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"${id}\" name=\"Shape ${id}\"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"${main}\"><a:graphicData uri=\"${shapes}\"><wps:wsp xmlns:wps=\"${shapes}\">${kind}<wps:spPr><a:xfrm${mirror}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${cx}\" cy=\"${cy}\"/></a:xfrm><a:prstGeom prst=\"${look.prst}\"><a:avLst/></a:prstGeom>${paint_xml(look)}</wps:spPr><wps:style>${refs}</wps:style>${inside}</wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+}
+
+/// The run without Word's wrapper for older readers, so that its drawing can be changed.
+pub fn bare_shape_run(run: str) -> str {
+    let whole_part = between(run, "<mc:AlternateContent", "</mc:AlternateContent>")
+    if whole_part.is_empty() { return run.clone() }
+    let drawing = between(whole_part, "<w:drawing>", "</w:drawing>")
+    if drawing.is_empty() || !drawing.contains("<wps:wsp") { return run.clone() }
+    run.replace(whole_part, drawing)
+}
+
+/// Of the floating objects a paragraph holds, the shapes RedInk wrote, which need nothing
+/// else in the file and so go into a new one.
+pub fn own_shapes(anchors: str) -> str {
+    if anchors.is_empty() { return "" }
+    let out = ""
+    let runs = anchors.split(ANCHOR_GAP)
+    for i in 0..runs.len() {
+        let run = runs[i]
+        if !run.contains("<wps:wsp xmlns:wps=") || run.contains("AlternateContent") || run.contains("r:embed") || run.contains("r:id=") { continue }
+        if !out.is_empty() { out.push(ANCHOR_GAP) }
+        out.push(run)
+    }
+    move out
+}

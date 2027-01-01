@@ -1,0 +1,263 @@
+namespace redink
+
+// AutoCorrect and AutoFormat As You Type, with the choices Word 16.0 has on by default
+// (docs/evidence/experiment_typing_keys.ps1). Each correction is a step of its own, so
+// Undo takes back the correction and leaves what was typed.
+
+// What is replaced as its last character is typed.
+priv const SIGNS_TYPED: [str; 12] = ["(c)", "(r)", "(tm)", "...", "-->", "<--", "==>", "<==", "<=>", ":)", ":(", ":|"]
+priv const SIGNS_SHOWN: [str; 12] = ["\u{A9}", "\u{AE}", "\u{2122}", "\u{2026}", "\u{2192}", "\u{2190}", "\u{21D2}", "\u{21D0}", "\u{21D4}", "\u{263A}", "\u{2639}", "\u{1F610}"]
+
+// Common slips. RedInk's own short list, not Word's.
+priv const SLIPS: [str; 20] = ["teh", "adn", "taht", "thier", "recieve", "seperate", "definately", "occured", "untill", "wich", "becuase", "beleive", "dont", "cant", "wont", "isnt", "didnt", "doesnt", "i", "alot"]
+priv const FIXED: [str; 20] = ["the", "and", "that", "their", "receive", "separate", "definitely", "occurred", "until", "which", "because", "believe", "don\u{2019}t", "can\u{2019}t", "won\u{2019}t", "isn\u{2019}t", "didn\u{2019}t", "doesn\u{2019}t", "I", "a lot"]
+
+priv const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+// A full stop after one of these does not end a sentence.
+priv const SHORTENED: [str; 12] = ["e.g.", "i.e.", "etc.", "vs.", "mr.", "mrs.", "ms.", "dr.", "prof.", "no.", "fig.", "approx."]
+
+/// Puts `text` in place of bytes `lo..hi` of paragraph `p`, in the look of the first of
+/// them, as a step of its own.
+priv fn Editor.swap_text(mut e: Editor, p: u64, lo: u64, hi: u64, text: str) {
+    e.checkpoint(false)
+    let old = e.paragraphs[p].clone()
+    let row = e.styles[p].clone()
+    let next: Vec<u32> = []
+    for k in 0..lo { next.push(row[k]) }
+    for _ in 0..text.len() { next.push(row[lo]) }
+    for k in hi..old.len() + 1 { next.push(row[k]) }
+    e.paragraphs[p] = "${old[0..lo]}${text}${old[hi..old.len()]}"
+    e.styles[p] = move next
+    if e.caret.para == p && e.caret.off >= hi {
+        e.caret = Pos { para: p, off: e.caret.off - (hi - lo) + text.len() }
+        e.anchor = e.caret
+    }
+}
+
+priv fn is_break(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" }
+
+/// Where the word that ends at `end` starts.
+priv fn word_from(text: str, end: u64) -> u64 {
+    let lo = end
+    while lo > 0 && !is_break(text[prev_off(text, lo)..lo]) { lo = prev_off(text, lo) }
+    lo
+}
+
+priv fn code_at(text: str, off: u64) -> u32 {
+    let out: u32 = 0
+    for c in text[off..next_off(text, off)].chars() {
+        let one: u32 = c
+        out = one
+    }
+    out
+}
+
+priv fn lower_code(c: u32) -> u32 {
+    if (c >= 65u32 && c <= 90u32) || (c >= 0xC0u32 && c <= 0xDEu32 && c != 0xD7u32) { c + 32u32 } else { c }
+}
+
+priv fn is_upper_code(c: u32) -> bool { lower_code(c) != c }
+
+priv fn is_lower_code(c: u32) -> bool { capital(c) != c }
+
+/// True when every character of `word` is a small letter or an apostrophe.
+priv fn all_small(word: str) -> bool {
+    let off: u64 = 0
+    while off < word.len() {
+        let c = code_at(word, off)
+        if !is_lower_code(c) && c != 39u32 && c != 0x2019u32 { return false }
+        off = next_off(word, off)
+    }
+    !word.is_empty()
+}
+
+priv fn with_capital(word: str) -> str {
+    if word.is_empty() { return "" }
+    let first = next_off(word, 0)
+    "${std.text.from_scalar(capital(code_at(word, 0)))}${word[first..word.len()]}"
+}
+
+/// What the Caps Lock left on by mistake gives: "hELLO" for "Hello"; else empty.
+priv fn unlocked(word: str) -> str {
+    if word.len() < 3 || !is_lower_code(code_at(word, 0)) { return "" }
+    let out = std.text.from_scalar(capital(code_at(word, 0)))
+    let off = next_off(word, 0)
+    while off < word.len() {
+        let c = code_at(word, off)
+        if !is_upper_code(c) { return "" }
+        out.push(std.text.from_scalar(lower_code(c)))
+        off = next_off(word, off)
+    }
+    out
+}
+
+/// "THis" for "This": two capitals and then small letters; else empty.
+priv fn one_capital(word: str) -> str {
+    if word.len() < 3 { return "" }
+    let second = next_off(word, 0)
+    let third = next_off(word, second)
+    if third >= word.len() || !is_upper_code(code_at(word, 0)) || !is_upper_code(code_at(word, second)) { return "" }
+    if !all_small(word[third..word.len()].clone()) { return "" }
+    "${word[0..second]}${std.text.from_scalar(lower_code(code_at(word, second)))}${word[third..word.len()]}"
+}
+
+/// True when a word starting at `lo` starts a sentence.
+priv fn opens_sentence(text: str, lo: u64) -> bool {
+    let at = lo
+    while at > 0 && is_break(text[prev_off(text, at)..at]) { at = prev_off(text, at) }
+    if at == 0 { return true }
+    if at == lo { return false }
+    let mark = text[prev_off(text, at)..at]
+    if mark != "." && mark != "!" && mark != "?" { return false }
+    let last = text[word_from(text, at)..at].clone()
+    let low = ""
+    let off: u64 = 0
+    while off < last.len() {
+        low.push(std.text.from_scalar(lower_code(code_at(last, off))))
+        off = next_off(last, off)
+    }
+    for i in 0..12u64 {
+        if low == SHORTENED[i] { return false }
+    }
+    true
+}
+
+/// "st", "nd", "rd" or "th", whichever `digits` takes.
+priv fn ordinal_of(digits: str) -> str {
+    let n = digits.len()
+    let last = code_at(digits, n - 1)
+    let teen = n > 1 && code_at(digits, n - 2) == '1'
+    if !teen && last == '1' { return "st" }
+    if !teen && last == '2' { return "nd" }
+    if !teen && last == '3' { return "rd" }
+    "th"
+}
+
+priv fn all_digits(text: str) -> bool {
+    let off: u64 = 0
+    while off < text.len() {
+        let c = code_at(text, off)
+        if c < 48u32 || c > 57u32 { return false }
+        off = next_off(text, off)
+    }
+    !text.is_empty()
+}
+
+/// Corrects the word that ends at `end` of the caret's paragraph, its delimiter typed.
+priv fn Editor.correct_word(mut e: Editor, end: u64) {
+    let p = e.caret.para
+    let text = e.paragraphs[p].clone()
+    let lo = word_from(text, end)
+    if lo >= end { return }
+    let word = text[lo..end].clone()
+    // Linked text and addresses are left as typed.
+    if e.link_at(p, lo) != 0 || word.contains("@") || word.contains("://") || word.starts_with("www.") { return }
+    if word == "1/2" || word == "1/4" || word == "3/4" {
+        e.swap_text(p, lo, end, if word == "1/2" { "\u{BD}" } else if word == "1/4" { "\u{BC}" } else { "\u{BE}" })
+        return
+    }
+    if word.len() > 2 && word.is_char_boundary(word.len() - 2) {
+        let digits = word[0..word.len() - 2].clone()
+        if all_digits(digits) && word[word.len() - 2..word.len()] == ordinal_of(digits) {
+            e.checkpoint(false)
+            let row = e.styles[p].clone()
+            for k in end - 2..end { row[k] = e.with_mark(p, row[k], MARK_SUPER, true) }
+            e.styles[p] = move row
+            return
+        }
+    }
+    // A dash typed between words.
+    if word.contains("--") && word.len() > 2 && !word.starts_with("-") && !word.ends_with("-") {
+        e.swap_text(p, lo, end, word.replace("--", "\u{2014}"))
+        return
+    }
+    if lo >= 3 && text[lo - 1..lo] == " " {
+        let dash_end = lo - 1
+        let dash_from = word_from(text, dash_end)
+        let dash = text[dash_from..dash_end]
+        if (dash == "-" || dash == "--") && dash_from > 1 {
+            e.swap_text(p, dash_from, dash_end, "\u{2013}")
+            return
+        }
+    }
+    let better = ""
+    for i in 0..20u64 {
+        if word == SLIPS[i] { better = FIXED[i].clone() }
+    }
+    if better.is_empty() { better = unlocked(word) }
+    if better.is_empty() { better = one_capital(word) }
+    let now = if better.is_empty() { word.clone() } else { better }
+    for i in 0..7u64 {
+        if now == DAYS[i] { now = with_capital(now) }
+    }
+    // The slip list's own words keep their apostrophe; the first of a sentence gets a capital.
+    if opens_sentence(text, lo) && is_lower_code(code_at(now, 0)) && (all_small(now) || now.contains(" ")) { now = with_capital(now) }
+    if now != word { e.swap_text(p, lo, end, now) }
+}
+
+/// "* ", "- " or "1. " at the start of a paragraph makes it an item of a list.
+priv fn Editor.start_list(mut e: Editor) -> bool {
+    let p = e.caret.para
+    let head = e.paragraphs[p][0..e.caret.off].clone()
+    let kind = if head == "* " || head == "- " || head == "> " { BULLETS } else if head == "1. " || head == "1) " { NUMBERS } else { NO_LIST }
+    if kind == NO_LIST || e.list_kind(p) != NO_LIST || e.cell(p) != 0 { return false }
+    e.checkpoint(false)
+    let length = e.paragraphs[p].len()
+    let row = e.styles[p].clone()
+    let next: Vec<u32> = []
+    for k in head.len()..length + 1 { next.push(row[k]) }
+    e.paragraphs[p] = e.paragraphs[p][head.len()..length].clone()
+    e.styles[p] = move next
+    e.caret = Pos { para: p, off: 0 }
+    e.anchor = e.caret
+    e.toggle_list(kind)
+    true
+}
+
+/// Applies what Word would to the text just typed, `typed`, which ends at the caret.
+pub fn Editor.autotype(mut e: Editor, typed: str) {
+    if e.sheet.tracking || e.has_selection() || typed.is_empty() || next_off(typed, 0) != typed.len() { return }
+    let p = e.caret.para
+    let end = e.caret.off
+    if end < typed.len() { return }
+    let text = e.paragraphs[p].clone()
+    let from = end - typed.len()
+    if typed == "\"" || typed == "'" {
+        let before = if from == 0 { " " } else { text[prev_off(text, from)..from].clone() }
+        let opening = is_break(before) || before == "(" || before == "[" || before == "{" || before == "-" || before == "\u{2013}" || before == "\u{2014}" || (before == "\u{201C}" && typed == "'") || (before == "\u{2018}" && typed == "\"")
+        let curly = if typed == "\"" { if opening { "\u{201C}" } else { "\u{201D}" } } else { if opening { "\u{2018}" } else { "\u{2019}" } }
+        e.swap_text(p, from, end, curly)
+        return
+    }
+    if typed == " " && e.start_list() { return }
+    for i in 0..12u64 {
+        let sign = SIGNS_TYPED[i]
+        if end >= sign.len() && text.is_char_boundary(end - sign.len()) && text[end - sign.len()..end] == sign {
+            e.swap_text(p, end - sign.len(), end, SIGNS_SHOWN[i])
+            return
+        }
+    }
+    if typed == " " || typed == "." || typed == "," || typed == ";" || typed == ":" || typed == "!" || typed == "?" {
+        // A full stop inside a word, as in "e.g.", is not its end.
+        if typed != " " && typed != "!" && typed != "?" && text[word_from(text, from)..from].contains(".") { return }
+        e.correct_word(from)
+    }
+}
+
+/// What Enter does besides: corrects the last word. True when it was a border line, which
+/// then takes the place of the Enter.
+pub fn Editor.autotype_enter(mut e: Editor) -> bool {
+    if e.sheet.tracking || e.has_selection() { return false }
+    let p = e.caret.para
+    let text = e.paragraphs[p].clone()
+    if (text == "---" || text == "___" || text == "===") && e.caret.off == text.len() && p > 0 && e.cell(p) == 0 && e.cell(p - 1) == 0 {
+        e.swap_text(p, 0, text.len(), "")
+        let side = if text == "===" { "<w:bottom w:val=\"double\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/>" } else if text == "___" { "<w:bottom w:val=\"single\" w:sz=\"12\" w:space=\"1\" w:color=\"auto\"/>" } else { "<w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"auto\"/>" }
+        let rest = e.paras[e.props[p - 1].to_u64()].rest.clone()
+        e.keep(p - 1, with_child(rest, "pBdr", "<w:pBdr>${side}</w:pBdr>"))
+        return true
+    }
+    e.correct_word(e.caret.off)
+    false
+}

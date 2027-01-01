@@ -9,6 +9,8 @@ fn part_of_saved(data: [u8], path: str) -> str {
 fn target(s: State, p: u64, off: u64) -> str { s.ed.address(s.ed.link_at(p, off)) }
 
 fn key_by_key(mut s: State, text: str) {
+    // These tests are about links, not about what typing corrects.
+    s.autocorrect = false
     for i in 0..text.len() { apply(mut s, 0, Act.Type { text: text[i..i + 1].clone() }) }
 }
 

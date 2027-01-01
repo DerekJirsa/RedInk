@@ -2030,3 +2030,227 @@ the page.
 Tested: in the window, the File, Home, Insert, Layout, References, Review, View and Table Layout tabs;
 the drop-downs on Home, Layout and Insert Table; widths of 860, 660 and 480 pixels and the panels of
 folded groups. Not tried: hover.
+
+## 59. Pictures: wrapping, turning, cropping and nudging (2027-01-01)
+
+Static: [scan_wrap_crop.js](evidence/scan_wrap_crop.js) over `WWLIB.DLL` names `wrapSquare`,
+`wrapTight`, `wrapTopAndBottom`, `wrapNone`, `behindDoc`, `effectExtent`, `flipH` and `flipV`, and the
+commands `DrawNudgeUp`, `DrawNudgeUpPixel` and their three siblings: two step sizes.
+
+Experiment: [experiment_wrap_crop.ps1](evidence/experiment_wrap_crop.ps1), a hidden Word.
+
+| Case | What Word writes or does |
+|---|---|
+| In line to floating | `wp:anchor`, placed from the column and the paragraph, 9 pt kept free at the sides |
+| Square, tight, top and bottom | `wp:wrapSquare`, `wp:wrapTight` with a polygon, `wp:wrapTopAndBottom` |
+| In front of, behind the text | `wp:wrapNone`, `behindDoc` 0 or 1 |
+| Crop | `a:srcRect` in 100000ths, and a smaller `wp:extent`; a later resize keeps the crop |
+| Flip | `flipH` or `flipV` on `a:xfrm` |
+| Quarter turn | `rot` on `a:xfrm`; the extent stays, `wp:effectExtent` takes what sticks out above and below |
+
+Word's object model ignored a request to rotate, so turned pictures were written by hand and opened:
+Word lays an in-line one out as its extent plus `wp:effectExtent`, and writes only positive values.
+
+RedInk: a Picture Format tab appears while a picture is picked, with Wrap Text, Rotate, Crop and Reset
+Crop; the right-click menu on a picture offers the wraps, Rotate Right and Crop. The arrow keys move a
+floating picture by 9 pt, with Ctrl by one pixel. Crop, turns and flips are made in the pixels for the
+screen and the PDF, and the drawing XML keeps them as Word writes them.
+
+Tested: 330 automated tests. In the window: Square, Tight, Top and Bottom, Behind Text and back in line,
+arrow keys, rotating and cropping a floating and an in-line picture, the right-click menu, Undo, saving.
+Word opened both saved files with the same size, turn and crop. Not tried: PDF export, flips in the
+window, dragging with a real mouse.
+
+Limits:
+
+- The 9 pt step is Word's default drawing grid as commonly documented, not measured.
+- Angles other than quarter turns are kept in the file and shown unturned.
+- Tight wraps as square. Track Changes does not record these changes.
+- A floating picture's paragraph can change when the arrows move it past another, as with dragging.
+- The ruler shows the narrow width of a line that goes round a picture when the caret is on it.
+
+## 60. Renaming from the name at the top (2027-01-01)
+
+Static: [scan_rename.js](evidence/scan_rename.js) over `WWLIB.DLL` finds no command for a title-bar
+rename, only `RenameStyle` and field renames; the box is presumably in Office's shared libraries, which
+were not searched. RedInk follows Word's title box as commonly known: a File Name box under the name.
+Not measured.
+
+RedInk: the name stands in a bordered box with a pencil, which lights up under the pointer, so that it
+is seen to be editable; a long name is cut short. A click opens Rename under it, with the name and the folder. Enter or OK
+renames the file where it is, keeping unsaved changes unsaved; Escape cancels. A name Windows would not
+take, or one already in the folder, is refused. A document never saved goes to Save As with the name
+typed.
+
+Tested: 332 automated tests, and in the window a rename with Enter (the file on disk took the new name)
+and Escape. Not tried: the never-saved route, which opens a system dialog.
+
+## 61. Exporting to other formats (2027-01-01)
+
+Measured: [experiment_export.ps1](evidence/experiment_export.ps1) saved one sample from Word 16.0 as
+plain text, Unicode text, Rich Text, filtered web page and template.
+
+- Plain text is Windows-1252 with CR LF; bullets are "* " and numbers "1. "; a lone CR ends each table
+  cell; a footnote's number stands in the line and its text at the end; the header's text follows.
+- The filtered web page is Windows-1252 with a style block, and its pictures in a folder beside it.
+- A template differs from a document in the content type of its main part
+  (`...wordprocessingml.template.main+xml`).
+- Word reads footnotes from Rich Text only when the file says `\fet0\ftnbj` (`\fet2` with endnotes),
+  found by opening small variants.
+
+RedInk: File, Export has Plain Text, Web Page, Template and Rich Text beside PDF. Each writes a copy
+and leaves the open document, its name and its unsaved state as they were.
+
+- Plain text: UTF-8 with a byte order mark; a table row is one line with tabs between cells; the header
+  is left out.
+- Web page: one UTF-8 `.htm` file with its pictures inside it; floating pictures go at the start of
+  their paragraph; footnotes at the end.
+- Template: the document as Save would write it, marked as a template. Open takes `.dotx` too, as a new
+  untitled document.
+- Rich Text: heading styles, text and paragraph formatting, lists as typed markers with a hanging
+  indent, tables, pictures (cropped and turned as shown), links, footnotes and endnotes.
+
+Left out of text, web page and Rich Text: headers and footers, comments, text boxes and deleted text
+of tracked changes.
+
+Tested: 339 automated tests. Word 16.0 opened RedInk's export of the sample in all four formats and made
+a new document from the template; the web page was rendered in Edge; the buttons were looked at in the
+window, also narrow. Not tried: clicking a button through the system Save dialog.
+
+## 62. Inserting shapes (2027-01-01)
+
+Measured: [experiment_shapes.ps1](evidence/experiment_shapes.ps1) had Word 16.0 add about forty shapes,
+lines, a recoloured one and an unfilled one, and saved the document.
+[scan_shapes.js](evidence/scan_shapes.js) looked for preset names in the strings of WWLIB.DLL and found
+some of them (`WedgeRectCallout`, `DownArrow`); this does not show how Word draws them.
+
+- A shape is a `wps:wsp` drawing in a floating `wp:anchor`, wrapped in `mc:AlternateContent`. It is placed
+  from the column and the paragraph, in front of the text.
+- The outline is named, not drawn: `a:prstGeom prst="ellipse"`.
+- Its colours are often not written on the shape. `wps:style` points into the theme: accent 1 for the
+  fill, a darker shade of it for the edge, light text.
+- Defaults seen: fill 4472C4, edge 172C51 at 1 pt; a line is 4472C4 at 0.5 pt.
+- A line is a connector (`wps:cNvCnPr`) that may be flipped; an arrow is its `a:tailEnd`.
+- Text in a shape is ordinary paragraphs in `wps:txbx`, centred both ways.
+
+RedInk: Insert, Shapes shows 42 presets in eight groups. Drag on the page to draw one, or click for one
+an inch across. A selected shape has a Shape Format tab: Shape Fill, Outline (colour and weight), Add
+Text, Wrap Text and Rotate. It is moved, resized and deleted like a floating picture. RedInk draws the
+outlines itself, on screen and in the PDF, and writes the anchor without `mc:AlternateContent`.
+
+Tested: automated tests; in the window, drawing, Add Text, fill, outline weight, move, resize, rotate,
+delete, undo and save. Word 16.0 opened a file saved by RedInk and reported the eight shapes with their
+kinds, sizes and text, and after editing, the red fill and quarter turn. A document of Word's shapes
+displayed in RedInk. Not tried: PDF export of shapes in the window.
+
+## 63. Keys lost in a burst (2027-01-01)
+
+Blood 0.0.28's window keeps at most 256 events waiting and takes 64 of them each turn of its loop; what
+does not fit is dropped without a word. Measured by posting characters with no delay: of 1,024, exactly
+256 were saved. The two figures are inferred from the counts (256; then 320 with 200 handed over at
+once), as the library has no source to read.
+
+RedInk now forwards at most 48 keys per turn and holds the rest on the window, in order
+(`program/system_window.blood`). Afterwards 1,024 of 1,024 arrived, and 150 words typed in one burst,
+each with Backspace and Enter, came out right. Pointer messages are not held back.
+
+Not explained: earlier runs lost short runs of characters at 60 ms a key, too slow to fill the queue
+unless the window had stalled for seconds. With every message logged, 8 runs of 384 characters, and 12
+more on the normal build and at 5 ms a key, lost nothing. Loss of focus and minimising lose nothing
+either.
+
+## 64. Typing in long documents (2027-01-01)
+
+Timed in the window on 2,000 paragraphs (167 pages, Cambria): a redraw after a key took about 53 ms.
+Working out each paragraph's look (25 ms) and breaking lines (14 ms) were done again for the whole text.
+Now both are kept for unchanged paragraphs (`layout/reuse.blood`), and a redraw takes about 13 ms. The
+first layout of an opened document is unchanged (48 ms).
+
+Laid out anew every time: table cells, paragraphs with a picture or a note number, and the whole text
+after a change of styles or when the document has comments (so those documents gain less from the
+first step). Headers and footers being edited keep nothing.
+
+Tested: reused results against fresh ones in automated tests; in the window, typing, Enter, Backspace,
+bold and undo on three samples, then each saved file reopened and compared picture by picture.
+
+## 65. Typing and editing commands (2027-01-01)
+
+### What Word does (measured: `docs/evidence/experiment_typing_keys.ps1`, `experiment_typing_behaviour.ps1`)
+
+- Next case (Shift+F3): all capitals become lower case; all lower case becomes Capitalize Each
+  Word, or Sentence case when the text ends a sentence; anything else becomes all capitals.
+  With a caret inside a word it applies to the word.
+- Capitalize Each Word and Sentence case leave a word written all in capitals; a hyphen starts
+  a new word for the former.
+- Clear All Formatting with a caret or a whole paragraph gives Normal and drops direct
+  formatting; with part of a paragraph it drops only the characters'. Highlighting stays.
+- Ctrl+Space drops direct character formatting and keeps the paragraph.
+- Format painter: from a caret or a whole paragraph it takes the characters' and the
+  paragraph's formatting, from part of a paragraph the characters' only. Onto a caret it
+  formats the word and the paragraph, onto part of a paragraph the selected characters,
+  onto a whole paragraph both. Highlighting is taken too.
+- Smart cut removes the doubled space left by a deleted word.
+- As you type: quotes, symbols, ordinals, fractions, links, lists, borders and capitals are on
+  by default, headings are off; there are 926 replacement entries. The results were not
+  measured: keys sent to a hidden Word did not arrive reliably.
+
+### What RedInk does
+
+- The commands above follow the measured rules. Format painter, Change Case, Clear All
+  Formatting and Insert Symbol are on the ribbon; the rest of Word's editing keys are bound.
+- Ctrl+Shift+Z drops character formatting, as in Word; it no longer redoes.
+- Mouse: margin click (line, paragraph, everything), Ctrl+click for a sentence, dragging by
+  words from a double-click, and dragging selected text to move it (with Ctrl, to copy).
+  Words cut, deleted or dropped keep single spaces between them.
+- As you type: AutoCorrect is on by default, switched on the Review tab, and does nothing
+  while changes are tracked. Undo takes back only the correction. The list of misspellings
+  is short, not Word's 926 entries.
+- Not done: several selections at once and column selection. The editor keeps one selection
+  from an anchor to a caret.
+
+## 66. Text effects, theme colours and styles (2027-01-01)
+
+Measured with `evidence/experiment_text_styles.ps1` in a hidden Word.
+
+- A theme colour is written with its value and its name:
+  `<w:color w:val="D9E2F3" w:themeColor="accent1" w:themeTint="33"/>`. Shading uses
+  `w:fill`, `w:themeFill` and `w:themeFillTint`.
+- The palette has a column per theme colour and five shades under each. White darkens by
+  F2, D8, BF, A5, 7F; black lightens by 7F, A5, BF, D8, F2; the second background darkens by
+  E5, BF, 7F, 3F, 19; the others lighten by 33, 66, 99 and darken by BF, 7F.
+- Text effects are `w14` elements in the run properties: glow, shadow, reflection,
+  textOutline and textFill.
+- A new style has `w:customStyle="1"`, a based-on style and a linked character style.
+- Deleting a style sends its paragraphs to Normal, whatever it was based on.
+
+### What RedInk does
+
+- The pickers show the document's theme colours and shades, and write the theme name with
+  the value. The values can differ from Word's by one step in a channel.
+- A new document carries a theme part, and declares `w14` where effects are used.
+- Styles can be added, modified, updated from the selection and deleted (the user's own
+  only). Only the fields that changed are rewritten; the rest of the style is kept.
+- Checked: Word opens a new document and an edited one without repair, and reports the
+  custom styles, their base styles, the theme colours and the effects.
+
+## 67. List galleries, restart and continue (2027-01-01)
+
+Static: `evidence/scan_lists.js` finds the commands `RestartNumbering`, `ContinueNumbering` and
+`SetNumberingValue` in `WWLIB.DLL`. Behaviour: `evidence/experiment_list_gallery.ps1`.
+
+- Libraries: bullets Symbol dot, `o`, square, a picture, four diamonds, arrowhead, tick; numbers
+  `1.` `1)` `I.` `A.` `a)` `a.` `i.`; seven multilevel lists, four tied to Heading 1 to 9.
+- A heading list puts `w:numPr` in the heading styles; the paragraphs carry only the style.
+- Picking a library entry with the caret in a list changes the whole list; levels stay.
+- Restart at 1 moves the item and all that follows it in its list to a new list; Continue
+  Numbering moves them to the list above.
+- A list that begins on level 2 counts level 1 as started, so the next level 1 item is 2.
+
+### What RedInk does
+
+- The same entries with the measured levels, except the picture bullet.
+- Restart is written as a second `w:num` over the same definition with `w:startOverride`. Word
+  instead copies the definition; it shows RedInk's file with the same numbers.
+- Lists from an opened file are now carried into a new document as written.
+- Bullets the PDF fonts lack are drawn as shapes.
+- Checked: Word opens an edited and a new document without repair and shows the same markers.

@@ -45,13 +45,19 @@ priv const ROW_FONT: u8 = 26
 priv const ROW_PARAGRAPH: u8 = 27
 priv const ROW_SELECT_TABLE: u8 = 28
 priv const ROW_DROP_TABLE: u8 = 29
+/// The six ways to wrap a picture, from `ROW_WRAP` on.
+priv const ROW_WRAP: u8 = 30
+priv const ROW_TURN: u8 = 36
+priv const ROW_CROP: u8 = 37
+priv const ROW_RESTART: u8 = 38
+priv const ROW_CONTINUE: u8 = 39
 
 priv const CONTEXT_W: f32 = 240.0
 priv const CONTEXT_ROW: f32 = 24.0
 priv const CONTEXT_LINE: f32 = 7.0
 
 priv fn context_name(what: u8) -> str {
-    let names: [str; 30] = [
+    let names: [str; 40] = [
         "", "(no spelling suggestions)", "Ignore All", "Add to Dictionary", "Delete Repeated Word",
         "Cut", "Copy", "Paste", "Paste: Merge Formatting", "Paste: Keep Text Only",
         "Insert Row Above", "Insert Row Below", "Insert Column Left", "Insert Column Right",
@@ -59,8 +65,10 @@ priv fn context_name(what: u8) -> str {
         "Increase Indent", "Decrease Indent", "Update Field",
         "Link...", "Open Link", "Edit Link...", "Remove Link", "New Comment",
         "Font...", "Paragraph...", "Select Table", "Delete Table",
+        "In Line with Text", "Square", "Tight", "Top and Bottom", "Behind Text", "In Front of Text",
+        "Rotate Right 90\u{b0}", "Crop", "Restart at 1", "Continue Numbering",
     ]
-    names[what.to_u64() % 30].clone()
+    names[what.to_u64() % 40].clone()
 }
 
 /// The rows for where the caret is.
@@ -82,6 +90,12 @@ priv fn context_rows(s: State) -> Vec<ContextRow> {
     rows.push(ContextRow { what: ROW_PASTE, icon: .Paste, live: true, parted: false })
     rows.push(ContextRow { what: ROW_MERGE, icon: .PasteMerge, live: true, parted: false })
     rows.push(ContextRow { what: ROW_TEXT, icon: .PasteText, live: true, parted: false })
+    if picture_chosen(s) {
+        for i in 0..6u64 { rows.push(ContextRow { what: ROW_WRAP + i.to_u32().to_u8(), icon: .Wrap, live: true, parted: i == 0 }) }
+        rows.push(ContextRow { what: ROW_TURN, icon: .Rotate, live: true, parted: true })
+        rows.push(ContextRow { what: ROW_CROP, icon: .Crop, live: true, parted: false })
+        return rows
+    }
     rows.push(ContextRow { what: ROW_FONT, icon: .FontLetter, live: true, parted: true })
     rows.push(ContextRow { what: ROW_PARAGRAPH, icon: .Justify, live: true, parted: false })
     // A header or footer holds text only.
@@ -101,6 +115,10 @@ priv fn context_rows(s: State) -> Vec<ContextRow> {
     if s.ed.list_kind(s.ed.caret.para) != 0u8 {
         rows.push(ContextRow { what: ROW_INDENT, icon: .Indent, live: true, parted: true })
         rows.push(ContextRow { what: ROW_OUTDENT, icon: .Outdent, live: true, parted: false })
+        if s.ed.list_kind(s.ed.caret.para) == NUMBERS {
+            rows.push(ContextRow { what: ROW_RESTART, icon: .Numbers, live: true, parted: false })
+            rows.push(ContextRow { what: ROW_CONTINUE, icon: .Numbers, live: s.ed.list_before(s.ed.caret.para) is .Some(_), parted: false })
+        }
     }
     if in_contents(s) || s.ed.caret_field() != 0 { rows.push(ContextRow { what: ROW_UPDATE, icon: .Redo, live: true, parted: true }) }
     let (link, _, _) = s.ed.link_around()
@@ -136,7 +154,10 @@ priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui
         ROW_DROP_TABLE => TableAct.Delete,
         _ => TableAct.Split,
     }
+    if what >= ROW_WRAP && what < ROW_TURN { return Msg.PictureDo { act: .Wrap { flow: what - ROW_WRAP }, page: page } }
     match what {
+        ROW_TURN => Msg.PictureDo { act: .TurnRight, page: page },
+        ROW_CROP => Msg.PictureDo { act: .Crop, page: page },
         ROW_SUGGESTION => Msg.Correct { word: s.spell.offers[offer].clone(), page: page },
         ROW_IGNORE => Msg.Learn { forever: false, page: page },
         ROW_LEARN => Msg.Learn { forever: true, page: page },
@@ -148,6 +169,8 @@ priv fn context_message(s: State, what: u8, offer: u64, page: ui.Id, address: ui
         ROW_TEXT => Msg.Clip { what: ClipKind.PasteText, top: top, page: .Some(page) },
         ROW_INDENT => Msg.Command { act: Act.Indent { more: true }, page: page },
         ROW_OUTDENT => Msg.Command { act: Act.Indent { more: false }, page: page },
+        ROW_RESTART => Msg.Command { act: Act.RestartList, page: page },
+        ROW_CONTINUE => Msg.Command { act: Act.ContinueList, page: page },
         ROW_UPDATE => Msg.Command { act: if in_contents(s) { Act.Contents { update: true } } else { Act.UpdateFields }, page: page },
         ROW_LINK | ROW_EDIT_LINK => Msg.LinkOpen { field: address },
         ROW_OPEN_LINK => {

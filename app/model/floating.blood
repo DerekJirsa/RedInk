@@ -42,6 +42,13 @@ pub struct Float {
     pub pic: u64 = 0,
     /// The paragraphs of a text box, as XML.
     pub words: str = "",
+    /// How the picture is cropped and turned. `cx` and `cy` are what it shows, and when it
+    /// lies down `shift_x` and `shift_y` lead from its unturned corner to the shown one.
+    pub look: PicLook = PicLook {},
+    pub shift_x: f32 = 0.0,
+    pub shift_y: f32 = 0.0,
+    /// For a shape, its preset and paint.
+    pub figure: Option<ShapeLook> = .None,
 }
 
 /// Where one float is on the pages.
@@ -153,6 +160,15 @@ pub fn float_of(run: str) -> Option<Float> {
         }
     }
     if !anchored { return .None }
+    f.look = pic_look(run)
+    f.figure = shape_look_of(run)
+    if lies_down(f.look) {
+        let (wide, tall) = (f.cy, f.cx)
+        f.shift_x = (tall - wide) / 2.0
+        f.shift_y = (wide - tall) / 2.0
+        f.cx = wide
+        f.cy = tall
+    }
     let open = "<w:txbxContent>"
     if find_in(run, open, 0) is .Some(at) {
         if find_in(run, "</w:txbxContent>", at) is .Some(end) { f.words = run[at + open.len()..end].clone() }
@@ -185,7 +201,7 @@ pub fn floats_of(text: Rich) -> Vec<Float> {
             let .Some(f) = float_of(run) else { continue }
             f.para = p
             for i in 0..text.sheet.pictures.len() {
-                if text.sheet.pictures[i].rid == f.rid { f.pic = i + 1 }
+                if text.sheet.pictures[i].rid == f.rid && (f.pic == 0 || look_key(text.sheet.pictures[i].look) == look_key(f.look)) { f.pic = i + 1 }
             }
             out.push(move f)
         }
@@ -231,7 +247,8 @@ pub fn float_place(f: Float, page: Geometry, para_top: f32) -> (f32, f32) {
         above = page.text_h
         tall = page.height - page.top - page.text_h
     }
-    (x, lined_up(above, tall, f.cy, f.v_align, f.v_off))
+    let y = lined_up(above, tall, f.cy, f.v_align, f.v_off)
+    (if f.h_align.is_empty() { x + f.shift_x } else { x }, if f.v_align.is_empty() { y + f.shift_y } else { y })
 }
 
 /// Places the floats of paragraph `p`, and keeps text out of those that ask for it.
@@ -319,6 +336,8 @@ pub struct Drawn {
     pub comment: str = "",
     /// For a floating object of the body, one more than its place among them.
     pub shape: u64 = 0,
+    /// For a shape, its preset and paint.
+    pub figure: Option<ShapeLook> = .None,
 }
 
 /// The text of a text box, with the document's styles.
@@ -363,8 +382,29 @@ pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: 
             }
             d.inks = laid.inks.clone()
             d.paragraphs = words.paragraphs.clone()
+            if floats[n].figure is .Some(figure) { dress(mut d, figure, floats[n].cy) }
         }
+        if floats[n].figure is .Some(figure) { d.figure = .Some(figure.clone()) }
         out.push(move d)
     }
     out
+}
+
+/// A shape's text takes the shape's text colour where it states none, and stands in the
+/// middle of the shape's height when the shape says so.
+priv fn dress(mut d: Drawn, figure: ShapeLook, tall: f32) {
+    if figure.ink is .Some(rgb) {
+        for i in 0..d.inks.len() {
+            let row = d.inks[i].clone()
+            for k in 0..row.len() {
+                if row[k].color == 0u32 { row[k].color = rgb }
+            }
+            d.inks[i] = move row
+        }
+    }
+    if !figure.middle || d.lines.is_empty() { return }
+    let last = d.lines[d.lines.len() - 1]
+    let spare = tall - (last.y + last.h - d.y - BOX_TOP) - BOX_TOP * 2.0
+    if spare <= 0.0 { return }
+    for i in 0..d.lines.len() { d.lines[i].y += spare / 2.0 }
 }

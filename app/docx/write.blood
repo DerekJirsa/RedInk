@@ -169,6 +169,9 @@ priv fn push_paragraph(mut out: std.bytes.Bytes, prefix: str, new: Rich, styled:
             if xml_text.is_empty() {
                 // An id no picture Word numbered is likely to have.
                 out.push_str(drawing_xml(new.sheet.pictures[picture - 1], prefix, 100000 + k * 1000 + from))
+            } else if prefix != "w" {
+                // One RedInk made for a picture that floated and came back in line.
+                out.push_str(xml_text.replace("<w:drawing>", "<${prefix}:drawing>").replace("</w:drawing>", "</${prefix}:drawing>"))
             } else {
                 out.push_str(xml_text)
             }
@@ -468,7 +471,9 @@ fn add_missing_lists(mut archive: zip.Archive, body_path: str, text: Rich) fails
             if !found { wanted.push(fresh[i]) }
         }
         if wanted.is_empty() { return }
-        let (abstracts, nums) = list_definitions(text.sheet.numbering, wanted)
+        let held: Vec<u64> = []
+        for k in 0..have.abstracts.len() { held.push(have.abstracts[k].id) }
+        let (abstracts, nums) = list_definitions(text.sheet.numbering, wanted, held)
         // Abstract lists go before the first list that uses one.
         let at = existing.find("<w:num ") catch { _ => existing.find("</w:numbering>") catch { _ => fail DocxError.Unsupported } }
         let with_abstracts = "${existing[0..at]}${abstracts}${existing[at..existing.len()]}"
@@ -479,7 +484,8 @@ fn add_missing_lists(mut archive: zip.Archive, body_path: str, text: Rich) fails
 }
 
 priv fn numbering_xml(n: Numbering, ids: Vec<u64>) -> str {
-    let (abstracts, nums) = list_definitions(n, ids)
+    let none: Vec<u64> = []
+    let (abstracts, nums) = list_definitions(n, ids, none)
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:numbering xmlns:w=\"${WORD_NS}\">${abstracts}${nums}</w:numbering>"
 }
 
@@ -594,8 +600,9 @@ pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
         sync_comments(mut archive, path, text)?
         sync_notes(mut archive, path, text)?
     }
+    sync_styles(mut archive, path, text.sheet)?
     sync_tracking(mut archive, path, text.sheet.tracking)?
-    zip.Archive.to_bytes(archive)
+    declare_effects(zip.Archive.to_bytes(archive))?
 }
 
 /// A new .docx on the default page.
@@ -614,13 +621,17 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
         let format = text.formats[i].clone()
         format.rpr = new_file_rpr(text.formats[i].rpr)
         format.section = without_references(text.formats[i].section)
-        format.anchors = ""
+        format.anchors = own_shapes(format.anchors)
         format.math = 0
         formats.push(move format)
     }
     let kinds: Vec<ParaFormat> = []
     for i in 0..text.paras.len() {
         let id = text.sheet.builtin_id(text.paras[i].style)
+        // A style made here goes into the new file with its definition.
+        for k in 0..text.sheet.styled.len() {
+            if text.sheet.styled[k] == text.paras[i].style { id = text.paras[i].style.clone() }
+        }
         kinds.push(ParaFormat { style: if id == "Normal" { "" } else { move id }, rest: kept_settings(text.paras[i].rest), cell: text.paras[i].cell })
     }
     let styled = Written { runs: looks(formats, "w"), paras: para_looks(kinds, "w"), edges: comment_marks(text, "w") }
@@ -665,5 +676,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     }
     sync_notes(mut archive, "word/document.xml", carried)?
     sync_tracking(mut archive, "word/document.xml", text.sheet.tracking)?
-    zip.Archive.to_bytes(archive)
+    sync_styles(mut archive, "word/document.xml", text.sheet)?
+    add_theme(mut archive, "word/document.xml", text.sheet.theme)?
+    declare_effects(zip.Archive.to_bytes(archive))?
 }

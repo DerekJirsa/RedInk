@@ -1,0 +1,72 @@
+namespace redink
+
+/// True when no channel of the two colours is more than one apart.
+priv fn next_to(a: str, b: str) -> bool {
+    let x = hex_value(a)
+    let y = hex_value(b)
+    for shift in [16u32, 8u32, 0u32] {
+        let one = (x >> shift) & 255u32
+        let other = (y >> shift) & 255u32
+        if one > other + 1u32 || other > one + 1u32 { return false }
+    }
+    true
+}
+
+test "theme colours shade as word does" {
+    let office: Vec<u32> = []
+    assert theme_spec(office, 4, 4) == "2F5496/accent1/S/BF"
+    assert theme_spec(office, 5, 0) == "ED7D31/accent2"
+    // What Word wrote for every colour of its palette; it rounds a step apart from itself.
+    let want: [str; 50] = ["F2F2F2","D8D8D8","BFBFBF","A5A5A5","7F7F7F", "808080","5A5A5A","404040","272727","0D0D0D", "CFCDCD","AEAAAA","747070","393737","161616", "D5DCE4","ACB9CA","8496B0","323E4F","212934", "D9E2F3","B4C6E7","8EAADB","2F5496","1F3763", "FBE4D5","F7CAAC","F4B083","C45911","823B0B", "EDEDED","DBDBDB","C9C9C9","7B7B7B","525252", "FFF2CC","FFE599","FFD966","BF8F00","7F5F00", "DEEAF6","BDD6EE","9CC2E5","2E74B5","1F4D78", "E2EFD9","C5E0B3","A8D08D","538135","375623"]
+    for c in 0..10u64 {
+        for r in 0..5u64 { assert next_to(spec_rgb(theme_spec(office, c, r + 1)), want[c * 5 + r]) }
+    }
+}
+
+test "a theme colour is written with the name it follows" {
+    assert with_color("", "D9E2F3/accent1/T/33") == "<w:rPr><w:color w:val=\"D9E2F3\" w:themeColor=\"accent1\" w:themeTint=\"33\"/></w:rPr>"
+    assert with_shading("", "FBE4D5/accent2/T/33") == "<w:rPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FBE4D5\" w:themeFill=\"accent2\" w:themeFillTint=\"33\"/></w:rPr>"
+    assert with_color("", "FF0000") == "<w:rPr><w:color w:val=\"FF0000\"/></w:rPr>"
+}
+
+test "the colour scheme of a theme is read" {
+    let made = theme_colors(theme_xml(OFFICE_THEME_LIST()))
+    assert made.len() == 10 && made[4] == 0x4472C4u32 && made[0] == 0xFFFFFFu32 && made[1] == 0u32
+}
+
+priv fn OFFICE_THEME_LIST() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..10u64 { out.push(OFFICE_THEME[i]) }
+    move out
+}
+
+test "effects are read and replace one another" {
+    let office: Vec<u32> = []
+    let glowing = with_effect("<w:rPr><w:b/></w:rPr>", FX_GLOW)
+    assert effects_of(glowing, office).glow != 0u32 && glowing.contains("<w:b/>")
+    let both = with_effect(glowing, FX_SHADOW)
+    let seen = effects_of(both, office)
+    assert seen.glow != 0u32 && seen.shade != 0u32 && seen.dx > 0.0 && seen.dy > 0.0
+    // Word's order: the glow before the shadow.
+    assert (both.find("w14:glow") catch { _ => 999u64 }) < (both.find("w14:shadow") catch { _ => 0u64 })
+    let hollow = effects_of(with_effect("", FX_OUTLINE), office)
+    assert hollow.hollow && hollow.edge != 0u32
+    assert effects_of(with_effect("", FX_EMBOSS), office).dx < 0.0
+    assert with_effect(both, FX_NONE) == "<w:rPr><w:b/></w:rPr>"
+}
+
+test "effects survive a save and a new file" {
+    let e = Editor.open(["Shining words"])
+    e.select_all()
+    e.set_effect(FX_GLOW)
+    e.set_color("2F5496/accent1/S/BF")
+    let data = new_docx(e.rich()) catch { _ => Vec<u8>.new() }
+    assert data.len() > 0
+    let back = read_docx(data.view_of()) catch { _ => return assert false }
+    let rich = back.rich()
+    let rpr = rich.formats[rich.styles[0][0].to_u64()].rpr.clone()
+    assert rpr.contains("w14:glow") && rpr.contains("w:themeColor=\"accent1\"")
+    assert rich.sheet.theme.len() == 10
+    let again = save_docx(data.view_of(), rich) catch { _ => Vec<u8>.new() }
+    assert again.len() > 0
+}

@@ -10,6 +10,8 @@ pub const GRAB_BODY: u8 = 9
 /// A table's border: between columns, and under a row.
 pub const GRAB_COLUMN: u8 = 10
 pub const GRAB_ROW: u8 = 11
+/// A new shape being dragged out.
+pub const GRAB_NEW: u8 = 12
 
 /// The smallest a picture is dragged to.
 priv const LEAST_SIDE: f32 = 8.0
@@ -125,12 +127,25 @@ pub fn Editor.resize_picture(mut e: Editor, at: Pos, w: f32, h: f32) {
     let n = e.picture_number(at)
     if n == 0 { return }
     let old = e.sheet.pictures[n - 1].xml.clone()
+    let per = EMU_PER_PX.to_f64().to_f32()
+    let look = e.sheet.pictures[n - 1].look
+    let (wide, tall) = (w, h)
+    // A turned picture's box is not its size: both lengths go by as much as the box did.
+    if lies_down(look) {
+        let (bw, bh) = box_size(look, e.sheet.pictures[n - 1].cx, e.sheet.pictures[n - 1].cy)
+        let across = w * per / bw.to_f64().to_f32()
+        let down = h * per / bh.to_f64().to_f32()
+        wide = e.sheet.pictures[n - 1].cx.to_f64().to_f32() / per * down
+        tall = e.sheet.pictures[n - 1].cy.to_f64().to_f32() / per * across
+    }
+    let next_xml = if old.is_empty() { "" } else if lies_down(look) { with_room(resized_xml(old, wide, tall)) } else { resized_xml(old, wide, tall) }
     let picture = Picture {
-        cx: (w * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64(),
-        cy: (h * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64(),
+        cx: (wide * per).to_f64().to_u64(),
+        cy: (tall * per).to_f64().to_u64(),
         rid: e.sheet.pictures[n - 1].rid.clone(),
         data: e.sheet.pictures[n - 1].data.clone(),
-        xml: if old.is_empty() { "" } else { resized_xml(old, w, h) },
+        look: pic_look(next_xml),
+        xml: move next_xml,
     }
     e.checkpoint(false)
     // The registry only grows, so that Undo finds the old size.
@@ -178,7 +193,7 @@ pub fn Editor.move_picture(mut e: Editor, from: Pos, to: Pos) {
 
 /// The paragraph that holds floating object `n` (from 1, as `floats_of` lists them), its
 /// runs, and which of them it is.
-priv fn Editor.float_run(e: Editor, n: u64) -> Option<(u64, Vec<str>, u64)> {
+fn Editor.float_run(e: Editor, n: u64) -> Option<(u64, Vec<str>, u64)> {
     let seen: u64 = 0
     for p in 0..e.paragraphs.len() {
         let held = e.anchors_of(p)
@@ -195,7 +210,7 @@ priv fn Editor.float_run(e: Editor, n: u64) -> Option<(u64, Vec<str>, u64)> {
     .None
 }
 
-priv fn joined_runs(runs: Vec<str>, skip: u64) -> str {
+fn joined_runs(runs: Vec<str>, skip: u64) -> str {
     let out = ""
     for i in 0..runs.len() {
         if i == skip { continue }
@@ -210,7 +225,10 @@ priv fn joined_runs(runs: Vec<str>, skip: u64) -> str {
 pub fn Editor.reshape_float(mut e: Editor, n: u64, w: f32, h: f32, h_off: f32, v_off: f32, para: u64) -> u64 {
     let .Some((p, runs, r)) = e.float_run(n) else { return 0 }
     if para >= e.paragraphs.len() { return 0 }
-    let run = moved_xml(resized_xml(runs[r], w, h), h_off, v_off)
+    let look = pic_look(runs[r])
+    // `w` and `h` are what shows; a picture that lies down is stored the other way up.
+    let sized = if lies_down(look) { with_room(resized_xml(runs[r], h, w)) } else { resized_xml(runs[r], w, h) }
+    let run = moved_xml(sized, h_off, v_off)
     e.checkpoint(false)
     if para == p {
         runs[r] = move run
@@ -242,6 +260,7 @@ pub fn Editor.delete_float(mut e: Editor, n: u64) {
 // ---------- the mouse
 
 /// The picked picture on the pages: a floating one, or the inline one that is selected.
+/// While cropping, the image itself rather than the room round it.
 pub fn shape_area(s: State) -> Option<Area> {
     if s.part != 0 { return .None }
     let page = s.view.page
@@ -254,7 +273,8 @@ pub fn shape_area(s: State) -> Option<Area> {
         return .None
     }
     let .Some(at) = s.ed.picked_picture() else { return .None }
-    inline_area(s, at)
+    let area = inline_area(s, at)?
+    .Some(if s.cropping { image_area(area, chosen_drawing(s)) } else { area })
 }
 
 /// Where the inline picture at `at` is drawn.
@@ -274,6 +294,21 @@ pub fn inline_area(s: State, at: Pos) -> Option<Area> {
 
 /// What the pointer does to a picture: `stage` 1 takes hold, 2 moves, 3 lets go.
 pub fn shape_pointer(mut s: State, grab: u8, stage: u8, x: f32, y: f32, float: u64, at: Pos) {
+    if stage == 1u8 && grab == GRAB_NEW {
+        s.picked = 0
+        s.shaping = grab
+        s.shape_from = Area { x: x, y: y }
+        s.shape_to = s.shape_from
+        return
+    }
+    if s.shaping == GRAB_NEW {
+        s.shape_to = Area { x: x, y: y }
+        if stage == 3u8 {
+            insert_shape(mut s)
+            s.shaping = GRAB_NONE
+        }
+        return
+    }
     if stage == 1u8 && (grab == GRAB_COLUMN || grab == GRAB_ROW) {
         s.picked = 0
         s.sized = float
@@ -284,6 +319,8 @@ pub fn shape_pointer(mut s: State, grab: u8, stage: u8, x: f32, y: f32, float: u
         return
     }
     if stage == 1u8 {
+        // Taking the picture itself, not a square, ends cropping.
+        if grab == GRAB_BODY { s.cropping = false }
         s.picked = float
         if float == 0 {
             if s.ed.picked_picture() is .None || grab == GRAB_BODY {
@@ -302,16 +339,15 @@ pub fn shape_pointer(mut s: State, grab: u8, stage: u8, x: f32, y: f32, float: u
     if s.shaping == GRAB_NONE { return }
     s.shape_to = Area { x: x, y: y }
     if stage == 2u8 { return }
-    finish_shape(mut s, at)
+    // A click picks and changes nothing.
+    if apart(x, s.shape_from.x) >= 3.0 || apart(y, s.shape_from.y) >= 3.0 { finish_shape(mut s, at) }
     s.shaping = GRAB_NONE
 }
 
 /// Applies a finished drag. `drop` is the text position under the pointer.
-priv fn finish_shape(mut s: State, drop: Pos) {
+pub fn finish_shape(mut s: State, drop: Pos) {
     let dx = s.shape_to.x - s.shape_from.x
     let dy = s.shape_to.y - s.shape_from.y
-    // A click picks and changes nothing.
-    if apart(dx, 0.0) < 3.0 && apart(dy, 0.0) < 3.0 { return }
     if s.shaping == GRAB_COLUMN {
         s.stale = true
         s.ed.move_column_border(s.sized_at.para, s.sized, (dx * 15.0).to_f64().to_i64())
@@ -323,6 +359,10 @@ priv fn finish_shape(mut s: State, drop: Pos) {
         // The box takes in the border, which the row's height does not.
         let high = (s.view.boxes[s.sized].h + dy) * 15.0 - 10.0
         s.ed.set_row_height(s.sized_at.para, if high > 20.0 { high.to_f64().to_u64() } else { 20 })
+        return
+    }
+    if s.cropping && s.shaping != GRAB_BODY {
+        finish_crop(mut s, dx, dy)
         return
     }
     let .Some(area) = shape_area(s) else { return }
@@ -362,6 +402,11 @@ priv fn finish_shape(mut s: State, drop: Pos) {
     bare.h_off = 0.0
     bare.v_align = ""
     bare.v_off = 0.0
+    // What lies down leans from its unturned corner by the new size.
+    if lies_down(bare.look) {
+        bare.shift_x = (next.h - next.w) / 2.0
+        bare.shift_y = (next.w - next.h) / 2.0
+    }
     let (base_x, base_y) = float_place(bare, page, 0.0)
     let v_off = y - base_y
     if from_text {
@@ -369,7 +414,7 @@ priv fn finish_shape(mut s: State, drop: Pos) {
         let top: f32 = 0.0
         if para == floats[n].para && floats[n].v_align.is_empty() {
             for i in 0..s.view.floats.len() {
-                if s.view.floats[i].shape == s.picked { top = s.view.floats[i].y - floats[n].v_off }
+                if s.view.floats[i].shape == s.picked { top = s.view.floats[i].y - floats[n].v_off - floats[n].shift_y }
             }
         } else {
             for i in 0..s.view.lines.len() {

@@ -1,0 +1,206 @@
+namespace redink
+
+priv fn all_of(text: str, how: u8) -> str {
+    let e = Editor.open([text.clone()])
+    e.select_all()
+    e.change_case(how)
+    e.paragraphs[0].clone()
+}
+
+const CASES: str = "hELLO wORLD. second ONE, don't STOP-here (now) 2nd i"
+
+test "change case matches word" {
+    assert all_of(CASES, CASE_LOWER) == "hello world. second one, don't stop-here (now) 2nd i"
+    assert all_of(CASES, CASE_UPPER) == "HELLO WORLD. SECOND ONE, DON'T STOP-HERE (NOW) 2ND I"
+    assert all_of(CASES, CASE_TITLE) == "Hello World. Second ONE, Don't STOP-Here (Now) 2nd I"
+    assert all_of(CASES, CASE_SENTENCE) == "Hello world. Second ONE, don't STOP-here (now) 2nd i"
+    assert all_of(CASES, CASE_TOGGLE) == "Hello World. SECOND one, DON'T stop-HERE (NOW) 2ND I"
+}
+
+test "shift f3 goes round" {
+    assert all_of("hello world", CASE_NEXT) == "Hello World"
+    assert all_of("Hello World", CASE_NEXT) == "HELLO WORLD"
+    assert all_of("HELLO WORLD", CASE_NEXT) == "hello world"
+    assert all_of("hello world. again here", CASE_NEXT) == "Hello world. Again here"
+    assert all_of("Hello world. Again here", CASE_NEXT) == "HELLO WORLD. AGAIN HERE"
+}
+
+test "a caret in a word changes the word" {
+    let e = Editor.open(["alpha beta gamma"])
+    e.place(Pos { para: 0, off: 8 }, false)
+    e.change_case(CASE_NEXT)
+    assert e.paragraphs[0] == "alpha Beta gamma"
+    assert e.caret.off == 8
+    e.undo()
+    assert e.paragraphs[0] == "alpha beta gamma"
+}
+
+priv fn dressed() -> Editor {
+    let e = Editor.open(["first line here", "second line here"])
+    e.set_style("Heading1")
+    e.align(CENTER)
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 5 }, true)
+    e.toggle(ITALIC)
+    e.set_color("FF0000")
+    e.set_highlight("yellow")
+    e
+}
+
+priv fn italic_at(e: Editor, p: u64, k: u64) -> bool {
+    let (flags, _) = e.effective(p, e.styles[p][k])
+    (flags & ITALIC) != 0u8
+}
+
+test "clearing part of a paragraph keeps the paragraph" {
+    let e = dressed()
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.place(Pos { para: 0, off: 3 }, true)
+    e.clear_formatting()
+    assert e.style_of(0) != ""
+    assert !italic_at(e, 0, 1) && italic_at(e, 0, 0)
+    assert e.formats[e.styles[0][1].to_u64()].rpr.contains("yellow")
+}
+
+test "clearing at a caret gives normal" {
+    let e = dressed()
+    e.place(Pos { para: 0, off: 2 }, false)
+    e.clear_formatting()
+    assert e.style_of(0) == ""
+    assert !italic_at(e, 0, 0)
+    assert !e.formats[e.styles[0][0].to_u64()].rpr.contains("FF0000")
+    assert e.formats[e.styles[0][0].to_u64()].rpr.contains("yellow")
+}
+
+test "the painter takes characters and paragraph from a caret" {
+    let e = dressed()
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.set_style("Normal")
+    e.place(Pos { para: 0, off: 2 }, false)
+    let held = e.pick_format()
+    e.place(Pos { para: 1, off: 3 }, false)
+    e.paint_format(held)
+    assert e.style_of(1) == e.style_of(0)
+    assert italic_at(e, 1, 0) && italic_at(e, 1, 5)
+    assert !italic_at(e, 1, 7)
+}
+
+test "the painter takes only characters from part of a paragraph" {
+    let e = dressed()
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.set_style("Normal")
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 5 }, true)
+    let held = e.pick_format()
+    e.place(Pos { para: 1, off: 1 }, false)
+    e.place(Pos { para: 1, off: 4 }, true)
+    e.paint_format(held)
+    assert e.style_of(1) == ""
+    assert italic_at(e, 1, 1) && !italic_at(e, 1, 4)
+}
+
+test "capitals and underlines switch and survive a save" {
+    let e = Editor.open(["some words"])
+    e.select_all()
+    e.emphasize(MARK_CAPS)
+    assert e.shown_mark(MARK_CAPS)
+    e.emphasize(MARK_SMALL_CAPS)
+    assert e.shown_mark(MARK_SMALL_CAPS) && !e.shown_mark(MARK_CAPS)
+    e.emphasize(MARK_DOUBLE_LINE)
+    assert e.shown_mark(MARK_DOUBLE_LINE)
+    e.emphasize(MARK_DOUBLE_LINE)
+    assert !e.shown_mark(MARK_DOUBLE_LINE)
+    assert (e.shown_flags() & UNDERLINE) == 0u8
+}
+
+test "a sentence is selected with its spaces" {
+    let e = Editor.open(["One two. Three four! Five? e.g. six."])
+    e.select_sentence(Pos { para: 0, off: 11 })
+    assert e.selected_text() == "Three four! "
+    e.select_sentence(Pos { para: 0, off: 1 })
+    assert e.selected_text() == "One two. "
+}
+
+test "alt x goes both ways" {
+    let e = Editor.open(["pi 03C0"])
+    e.place(Pos { para: 0, off: 7 }, false)
+    e.toggle_code()
+    assert e.paragraphs[0] == "pi \u{3C0}"
+    e.toggle_code()
+    assert e.paragraphs[0] == "pi 03C0"
+}
+
+test "control up and down go by paragraphs" {
+    let e = Editor.open(["one", "two", "three"])
+    e.place(Pos { para: 1, off: 2 }, false)
+    let up = e.paragraph_step(false)
+    assert up.para == 1 && up.off == 0
+    e.place(up, false)
+    assert e.paragraph_step(false).para == 0
+    assert e.paragraph_step(true).para == 2
+}
+
+test "a double click takes the space after the word" {
+    let e = Editor.open(["one two three, four"])
+    e.select_word(Pos { para: 0, off: 5 })
+    assert e.selected_text() == "two "
+}
+
+priv fn without(from: u64, to: u64) -> str {
+    let e = Editor.open(["one two three, four"])
+    e.place(Pos { para: 0, off: from }, false)
+    e.place(Pos { para: 0, off: to }, true)
+    e.smart_erase(true, false)
+    e.paragraphs[0].clone()
+}
+
+test "smart cut leaves one space" {
+    assert without(4, 7) == "one three, four"
+    assert without(8, 13) == "one two, four"
+    assert without(0, 3) == "two three, four"
+    assert without(5, 6) == "one to three, four"
+}
+
+test "a selection moves and copies as one step" {
+    let e = Editor.open(["one two three"])
+    e.select_word(Pos { para: 0, off: 1 })
+    assert e.move_selection(Pos { para: 0, off: 8 }, false)
+    assert e.paragraphs[0] == "two one three"
+    assert e.selected_text() == "one "
+    e.undo()
+    assert e.paragraphs[0] == "one two three"
+    e.select_word(Pos { para: 0, off: 1 })
+    assert e.move_selection(Pos { para: 0, off: 13 }, true)
+    assert e.paragraphs[0] == "one two three one "
+    // Nothing goes into itself.
+    e.select_word(Pos { para: 0, off: 1 })
+    assert !e.move_selection(Pos { para: 0, off: 2 }, false)
+}
+
+test "a whole paragraph moved into another leaves no empty one" {
+    let e = Editor.open(["Alpha", "Beta", "Gamma"])
+    e.select_paragraph(1)
+    assert e.move_selection(Pos { para: 0, off: 5 }, false)
+    assert e.paragraphs.len() == 2 && e.paragraphs[0] == "Alpha Beta" && e.paragraphs[1] == "Gamma"
+    e.undo()
+    assert e.paragraphs.len() == 3 && e.paragraphs[1] == "Beta"
+    // Downwards, and the last one.
+    e.select_paragraph(0)
+    assert e.move_selection(Pos { para: 2, off: 5 }, false)
+    assert e.paragraphs.len() == 2 && e.paragraphs[1] == "Gamma Alpha"
+    e.select_paragraph(1)
+    assert e.move_selection(Pos { para: 0, off: 4 }, false)
+    assert e.paragraphs.len() == 1
+}
+
+test "a whole paragraph dropped at the start of a line stays a paragraph" {
+    let e = Editor.open(["Alpha", "Beta", "Gamma"])
+    e.select_paragraph(1)
+    assert e.move_selection(Pos { para: 0, off: 0 }, false)
+    assert e.paragraphs.len() == 3 && e.paragraphs[0] == "Beta" && e.paragraphs[1] == "Alpha" && e.paragraphs[2] == "Gamma"
+    e.undo()
+    assert e.paragraphs[0] == "Alpha" && e.paragraphs[1] == "Beta"
+    e.select_paragraph(0)
+    assert e.move_selection(Pos { para: 2, off: 0 }, false)
+    assert e.paragraphs.len() == 3 && e.paragraphs[0] == "Beta" && e.paragraphs[1] == "Alpha"
+}

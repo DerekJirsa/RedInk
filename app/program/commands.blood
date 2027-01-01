@@ -10,6 +10,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
     // Moving about leaves the layout as it is; anything else may change the text.
     let moves = match act {
         .Arrow { .. } | .Vertical { .. } | .Jump { .. } | .Press { .. } | .Drag { .. } | .Release => true,
+        .SelectSentence { .. } | .SelectLine { .. } | .Hold { .. } | .SwitchAutoCorrect | .Extend { .. } | .Brush | .CopyFormat | .GoBack => true,
         .SelectWord { .. } | .SelectPara { .. } | .PickCell { .. } | .PickRow { .. } | .PickColumn { .. } | .SelectAll | .Scroll { .. } | .Grab { .. } | .Zoom { .. } | .Pan { .. } => true,
         _ => false,
     }
@@ -30,7 +31,48 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         s.status = "Page breaks and tables go in the body"
         return
     }
+    let changes = !moves
+    let again = repeatable(s, act)
+    // Anything typed or edited ends extend mode; moving about keeps it.
+    if changes { s.extending = 0u8 }
     match move act {
+        .SelectSentence { at } => s.ed.select_sentence(at),
+        .Extend { wider } => {
+            if wider {
+                s.extending = if s.extending < 5u8 { s.extending + 1u8 } else { 5u8 }
+                let level = s.extending
+                s.ed.widen(level)
+            } else if s.extending > 1u8 {
+                s.extending -= 1u8
+                let level = s.extending
+                let at = s.ed.caret
+                if level > 1u8 { s.ed.widen(level) } else { s.ed.place(at, false) }
+            }
+        }
+        .ChangeCase { how } => s.ed.change_case(how),
+        .Effect { kind } => s.ed.set_effect(kind),
+        .UpdateStyle { id } => s.ed.update_style(id),
+        .PickList { library, entry } => s.ed.pick_list(library, entry),
+        .RestartList => { let _ = s.ed.restart_list() }
+        .ContinueList => { let _ = s.ed.continue_list() }
+        .DeleteStyle { id } => { let _ = s.ed.delete_style(id) }
+        .ClearFormatting => s.ed.clear_formatting(),
+        .ResetCharacters => s.ed.reset_characters(),
+        // The first press is for one use; a second keeps it on, as a double click does in Word.
+        .Brush => {
+            if s.brush == 0u8 { s.painter = s.ed.pick_format() }
+            s.brush = if s.brush >= 2u8 { 0u8 } else { s.brush + 1u8 }
+            s.status = if s.brush == 0u8 { "" } else { "Format painter: select the text to format" }
+        }
+        .CopyFormat => {
+            s.painter = s.ed.pick_format()
+            s.status = "Formatting copied"
+        }
+        .PasteFormat => s.ed.paint_format(s.painter),
+        .Repeat => repeat_last(mut s),
+        .GoBack => go_back(mut s),
+        .ToggleCode => s.ed.toggle_code(),
+        .Symbol { text } => s.ed.insert(text),
         .Story { kind, page } => enter_story(mut s, kind, page),
         .Body => leave_story(mut s),
         .PageNumbers { kind, total } => add_page_numbers(mut s, kind, total),
@@ -55,12 +97,14 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Setup { page } => change_page(mut s, page),
         .Type { text } => {
             let ends = text == " "
-            s.ed.insert(text)
+            s.ed.insert(text.clone())
             if ends && s.part == 0 && s.ed.caret.off > 0 { s.ed.autolink(s.ed.caret.off - 1) }
+            if s.autocorrect { s.ed.autotype(text) }
         }
         .Enter => {
             if s.part == 0 && !s.ed.has_selection() { s.ed.autolink(s.ed.caret.off) }
-            s.ed.enter()
+            let lined = s.autocorrect && s.ed.autotype_enter()
+            if !lined { s.ed.enter() }
         }
         .LineBreak => s.ed.insert("\n"),
         .ColumnBreak => s.ed.column_break(),
@@ -68,7 +112,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .SectionBreak { kind } => {
             if s.part != 0 || !s.ed.insert_section(kind) { s.status = "A section break cannot be put in a table, a header or a control" }
         }
-        .Erase { forward, word } => s.ed.erase(forward, word),
+        .Erase { forward, word } => s.ed.smart_erase(forward, word),
         .Arrow { forward, word, extend } => s.ed.arrow(forward, word, extend),
         .Vertical { at, extend, goal: x } => {
             s.ed.place(at, extend)
@@ -78,16 +122,85 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Press { at, extend } => {
             s.ed.place(at, extend)
             s.dragging = true
+            s.drag_by = 0u8
         }
-        .Drag { at } => s.ed.place(at, true),
+        .Drag { at } => {
+            if s.held is .Some(_) {
+                s.drop = .Some(at)
+                s.follow = false
+            } else if s.drag_by == 1u8 {
+                let from = s.base_from
+                let to = s.base_to
+                s.ed.drag_words(from, to, at)
+            } else if s.drag_by == 2u8 {
+                // By lines: to the start or the end of the one under the pointer.
+                let line = s.view.lines[line_of(s.view.lines, at)]
+                let up = line.para < s.base_from.para || (line.para == s.base_from.para && line.start < s.base_from.off)
+                s.ed.place(if up { s.base_to } else { s.base_from }, false)
+                s.ed.place(Pos { para: line.para, off: if up { line.start } else { line.end } }, true)
+            } else {
+                s.ed.place(at, true)
+            }
+        }
+        .SelectLine { from, to } => {
+            s.ed.place(from, false)
+            s.ed.place(to, true)
+            s.base_from = from
+            s.base_to = to
+            s.drag_by = 2u8
+            s.dragging = true
+            s.follow = false
+        }
+        .Hold { at } => {
+            s.held = .Some(at)
+            s.drop = .None
+            s.dragging = true
+            s.follow = false
+        }
+        .Drop { copy } => {
+            let from = s.held
+            let to = s.drop
+            s.held = .None
+            s.drop = .None
+            s.dragging = false
+            if to is .Some(place) {
+                if !s.ed.move_selection(place, copy) { s.status = "The text cannot be dropped there" }
+            } else if from is .Some(place) {
+                // No drag: an ordinary click.
+                s.ed.place(place, false)
+            }
+        }
+        .SwitchAutoCorrect => {
+            s.autocorrect = !s.autocorrect
+            s.status = if s.autocorrect { "AutoCorrect is on" } else { "AutoCorrect is off" }
+        }
         .Release => {
+            // The painter formats what the pointer has just selected.
+            if s.dragging && s.brush != 0u8 {
+                s.ed.paint_format(s.painter)
+                s.stale = true
+                if s.brush == 1u8 {
+                    s.brush = 0u8
+                    s.status = ""
+                }
+            }
             s.dragging = false
             goal = s.goal
         }
-        .SelectWord { at } => s.ed.select_word(at),
+        .SelectWord { at } => {
+            s.ed.select_word(at)
+            let (from, to) = s.ed.ordered()
+            s.base_from = from
+            s.base_to = to
+            s.drag_by = 1u8
+            s.dragging = true
+        }
         .SelectPara { para } => s.ed.select_paragraph(para),
         .SelectAll => s.ed.select_all(),
-        .Cut => s.ed.delete_selection(),
+        .Cut => {
+            let (from, to) = s.ed.ordered()
+            if from.para == to.para && s.ed.block() is .None { s.ed.smart_erase(false, false) } else { s.ed.delete_selection() }
+        }
         .Paste { text } => s.ed.paste(text),
         .PasteCopied => s.ed.paste_copied(s.copied),
         .PasteHtml { html, text, how } => if !s.ed.paste_html(html, how) { s.ed.paste(text) },
@@ -137,8 +250,15 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .PickRow { para } => s.ed.pick_row(para),
         .PickColumn { para } => s.ed.pick_column(para),
         .NudgeTable { up } => s.ed.nudge_table(up),
+        .NudgePicture { dx, dy } => {
+            // The view stays where it is.
+            s.follow = false
+            goal = s.goal
+            nudge(mut s, dx, dy)
+        }
         .Undo => s.ed.undo(),
-        .Redo => s.ed.redo(),
+        // With nothing to redo, Word's Ctrl+Y repeats.
+        .Redo => if s.ed.can_redo() { s.ed.redo() } else { repeat_last(mut s) },
         .Scroll { to } => {
             s.top = to
             s.follow = false
@@ -160,6 +280,85 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         }
     }
     s.goal = goal
+    if again is .Some(done) { remember(mut s, done) }
+    if changes { note_edit(mut s) }
+}
+
+/// What F4 would do again after `act`, `.None` when that stays as it was.
+priv fn repeatable(s: State, act: Act) -> Option<Act> {
+    match act {
+        .Type { .. } | .Enter | .LineBreak | .PageBreak | .Paste { .. } | .PasteCopied | .Symbol { .. } => .Some(act.clone()),
+        .Toggle { .. } | .Emphasize { .. } | .Border { .. } | .Shade { .. } | .Size { .. } | .SizeTo { .. } | .Style { .. } | .Font { .. } => .Some(act.clone()),
+        .Align { .. } | .Indent { .. } | .Hang { .. } | .Spacing { .. } | .List { .. } | .PickList { .. } | .RestartList | .ContinueList | .Color { .. } | .Highlight { .. } => .Some(act.clone()),
+        .ChangeCase { .. } | .Effect { .. } | .UpdateStyle { .. } | .DeleteStyle { .. } | .ClearFormatting | .ResetCharacters | .PasteFormat | .InsertTable { .. } => .Some(act.clone()),
+        _ => .None,
+    }
+}
+
+priv fn remember(mut s: State, move done: Act) {
+    // A run of typing repeats as a whole.
+    if done is .Type { .. } && s.last is .Some(_) {
+        let joined = match s.last ?? .Enter {
+            .Type { text } => match done {
+                .Type { text: more } => "${text}${more}",
+                _ => "",
+            },
+            _ => "",
+        }
+        if !joined.is_empty() && s.typing_run {
+            s.last = .Some(Act.Type { text: move joined })
+            return
+        }
+    }
+    s.typing_run = done is .Type { .. }
+    s.last_on = switched_on(s, done)
+    s.last = .Some(move done)
+}
+
+/// Whether the switch `act` works is on at the caret.
+priv fn switched_on(s: State, act: Act) -> bool {
+    match act {
+        .Toggle { bit } => (s.ed.shown_flags() & bit) != 0u8,
+        .Emphasize { what } => s.ed.shown_mark(what),
+        _ => false,
+    }
+}
+
+priv fn repeat_last(mut s: State) {
+    let .Some(kept) = s.last else { return }
+    let act = kept.clone()
+    // Word repeats the result: bold again on bold text leaves it bold.
+    let switches = act is .Toggle { .. } || act is .Emphasize { .. }
+    if switches && switched_on(s, act) == s.last_on { return }
+    apply(mut s, s.top, move act)
+    s.typing_run = false
+}
+
+/// Keeps the last three places edited for Shift+F5.
+priv fn note_edit(mut s: State) {
+    let here = s.ed.caret
+    let n = s.edits.len()
+    if n > 0 && s.edits[n - 1].para == here.para {
+        s.edits[n - 1] = here
+    } else {
+        s.edits.push(here)
+        if s.edits.len() > 4 {
+            let kept: Vec<Pos> = []
+            for i in 1..s.edits.len() { kept.push(s.edits[i]) }
+            s.edits = move kept
+        }
+    }
+    s.back = 0
+}
+
+priv fn go_back(mut s: State) {
+    let n = s.edits.len()
+    if n == 0 { return }
+    // The first step back from elsewhere is to the latest place edited.
+    if s.back == 0 && s.edits[n - 1].para == s.ed.caret.para && s.edits[n - 1].off == s.ed.caret.off { s.back = 1 }
+    let at = s.edits[n - 1 - s.back % n]
+    s.back += 1
+    s.ed.place(at, false)
 }
 
 /// A new table at the caret, its columns `column` twips wide, or with 0 sharing the

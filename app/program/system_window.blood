@@ -7,6 +7,11 @@ namespace redink
 // out again from in there (it does so only for a screen that never asks how big it is):
 // the old picture is stretched until the button is let go. So the press on an edge is kept
 // from Windows, and the window loop moves the edge itself, redrawing at each step.
+//
+// Blood's window also keeps at most 256 events waiting, takes 64 of them each turn of the
+// loop (as measured) and drops what does not fit without a word, so a burst of keys (a text expander, voice typing, typing while the
+// window is busy) loses text. Keys past `KEY_ROOM` in one turn are held back here, on the
+// window, and handed over in order on the following turns.
 
 @repr(C) @derive(Copy)
 pub struct ScreenPoint { pub x: i32 = 0, pub y: i32 = 0 }
@@ -47,6 +52,21 @@ priv const PROP_PROC: u64 = 0x7A01
 priv const PROP_EDGE: u64 = 0x7A02
 priv const PROP_AT: u64 = 0x7A03
 
+/// Keys handed over since the last turn, and the queue of those held back: where it starts
+/// and ends, and from `KEY_SLOTS` on, two names for each key.
+priv const PROP_TAKEN: u64 = 0x7A04
+priv const PROP_FIRST: u64 = 0x7A05
+priv const PROP_END: u64 = 0x7A06
+priv const KEY_SLOTS: u64 = 0x8000
+/// How many can be held back at once: far more than a burst of typing.
+priv const KEY_HELD: u64 = 4096
+/// Keys handed over in one turn: under the 64 a turn takes, so that the queue never fills,
+/// leaving room for the pointer and the rest.
+priv const KEY_ROOM: u64 = 48
+/// `WM_KEYDOWN` to `WM_UNICHAR`: key presses and the characters they make.
+priv const WM_KEY_FIRST: u32 = 0x0100
+priv const WM_KEY_LAST: u32 = 0x0109
+
 priv const GWLP_WNDPROC: i32 = -4
 priv const WM_NCLBUTTONDOWN: u32 = 0x00A1
 /// A change of setting that Blood's window answers by waking its loop.
@@ -83,7 +103,41 @@ pub fn redink_window_proc(window: u64, message: u32, wide: u64, long: u64) -> i6
         let _ = WinWindow.post(window, WM_SETTINGCHANGE, SPI_ANIMATION, 0)
         return 0
     }
+    if message >= WM_KEY_FIRST && message <= WM_KEY_LAST {
+        let taken = WinWindow.get_prop(window, PROP_TAKEN)
+        let first = WinWindow.get_prop(window, PROP_FIRST)
+        let end = WinWindow.get_prop(window, PROP_END)
+        // Once one key waits, all later ones wait behind it.
+        if (taken >= KEY_ROOM || first != end) && end - first < KEY_HELD {
+            let slot = KEY_SLOTS + (end % KEY_HELD) * 2
+            let _ = WinWindow.set_prop(window, slot, message.to_u64() * 4294967296 + wide % 4294967296)
+            let _ = WinWindow.set_prop(window, slot + 1, long)
+            let _ = WinWindow.set_prop(window, PROP_END, end + 1)
+            return 0
+        }
+        let _ = WinWindow.set_prop(window, PROP_TAKEN, taken + 1)
+    }
     WinWindow.call_proc(WinWindow.get_prop(window, PROP_PROC), window, message, wide, long)
+}
+
+/// Call before each wait for events: starts a new turn's count and hands over keys held
+/// back, waking the loop again while more remain.
+pub fn hand_over_keys(window: u64) needs { WinWindow } {
+    if window == 0 { return }
+    let first = WinWindow.get_prop(window, PROP_FIRST)
+    let end = WinWindow.get_prop(window, PROP_END)
+    let many = if end - first < KEY_ROOM { end - first } else { KEY_ROOM }
+    let _ = WinWindow.set_prop(window, PROP_TAKEN, many)
+    if many == 0 { return }
+    let old = WinWindow.get_prop(window, PROP_PROC)
+    for i in 0..many {
+        let slot = KEY_SLOTS + ((first + i) % KEY_HELD) * 2
+        let key = WinWindow.remove_prop(window, slot)
+        let long = WinWindow.remove_prop(window, slot + 1)
+        let _ = WinWindow.call_proc(old, window, (key / 4294967296).to_u32(), key % 4294967296, long)
+    }
+    let _ = WinWindow.set_prop(window, PROP_FIRST, first + many)
+    let _ = WinWindow.post(window, WM_SETTINGCHANGE, SPI_ANIMATION, 0)
 }
 
 /// Puts `redink_window_proc` before the window's own procedure. False when there is no

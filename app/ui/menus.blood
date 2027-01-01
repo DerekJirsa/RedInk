@@ -3,13 +3,13 @@ namespace redink
 // The drop-down lists and galleries of the ribbon, and the menus at the pointer.
 
 // Where the lists of the Home tab open, under their arrows.
-priv const MARKER_X: f32 = 300.0
+priv const MARKER_X: f32 = 293.0
 
-priv const COLOR_X: f32 = 342.0
+priv const COLOR_X: f32 = 335.0
 
-priv const SHADE_X: f32 = 523.0
+priv const SHADE_X: f32 = 543.0
 
-priv const BORDER_X: f32 = 567.0
+priv const BORDER_X: f32 = 587.0
 
 /// Office's standard colours.
 priv const STANDARD_COLORS: [str; 10] = ["C00000", "EE0000", "FFC000", "FFFF00", "92D050", "00B050", "00B0F0", "0070C0", "002060", "7030A0"]
@@ -48,12 +48,26 @@ pub const MENU_SPACING: u8 = 16
 
 pub const MENU_TABLE: u8 = 17
 
+pub const MENU_WRAP: u8 = 18
+
+pub const MENU_ROTATE: u8 = 19
+pub const MENU_SHAPES: u8 = 20
+pub const MENU_FILL: u8 = 21
+pub const MENU_OUTLINE: u8 = 22
+pub const MENU_CASE: u8 = 23
+pub const MENU_SYMBOL: u8 = 24
+pub const MENU_EFFECTS: u8 = 25
+pub const MENU_STYLES: u8 = 26
+pub const MENU_BULLETS: u8 = 27
+pub const MENU_NUMBERING: u8 = 28
+pub const MENU_MULTILEVEL: u8 = 29
+
 priv const GRID_ACROSS: u64 = 10
 priv const GRID_DOWN: u64 = 8
 priv const GRID_SQUARE: f32 = 20.0
 
 /// Where the spacing button is, from the left of the window.
-priv const SPACING_X: f32 = 545.0
+priv const SPACING_X: f32 = 593.0
 
 /// The fonts the list offers.
 const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"]
@@ -62,7 +76,8 @@ const FONT_CHOICES: [str; 10] = ["Aptos", "Arial", "Calibri", "Cambria", "Consol
 priv const SIZE_CHOICES: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
 
 /// Six hex digits as a colour; black when they are not.
-fn swatch_color(hex: str) -> ui.Color {
+fn swatch_color(spec: str) -> ui.Color {
+    let hex = spec_rgb(spec)
     let n: u32 = 0
     for i in 0..hex.len() {
         let c = hex.byte(i)
@@ -136,6 +151,59 @@ fn border_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     if i == 4 || i == 7 { menu_line(mut v, 20 + i, w - 8.0) }
                     let what = order[i]
                     menu_item(mut v, i, border_icon(what), BORDER_NAMES[what].clone(), "", w - 8.0, what == s.border.to_u64(), Msg.Command { act: Act.Border { what: what.to_u32().to_u8() }, page: page })
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// Word's names for how the text treats a picture, in the order of `FLOW_INLINE` and on.
+const FLOW_NAMES: [str; 6] = ["In Line with Text", "Square", "Tight", "Top and Bottom", "Behind Text", "In Front of Text"]
+
+fn flow_name(flow: u8) -> str { FLOW_NAMES[flow.to_u64() % 6].clone() }
+
+fn wrap_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 200.0
+    let shaped = shape_chosen(s)
+    let left_at = if shaped { menu_left(s, 1, group_left(full_fold(TAB_SHAPE, false), 1) + 8.0, w, v.vp().w) } else { menu_left(s, 0, 14.0, w, v.vp().w) }
+    let now = flow_of(chosen_drawing(s))
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + 72.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left_at, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..6u64 {
+                    // A shape is not put in line here.
+                    if i == 0 && shaped { continue }
+                    if i == 1 && !shaped { menu_line(mut v, 20 + i, w - 8.0) }
+                    let flow = i.to_u32().to_u8()
+                    menu_item(mut v, i, .Wrap, flow_name(flow), "", w - 8.0, flow == now, Msg.PictureDo { act: .Wrap { flow: flow }, page: page })
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+fn rotate_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 200.0
+    let left_at = if shape_chosen(s) { menu_left(s, 1, group_left(full_fold(TAB_SHAPE, false), 1) + 88.0, w, v.vp().w) } else { menu_left(s, 0, 94.0, w, v.vp().w) }
+    let names: [str; 4] = ["Rotate Right 90\u{b0}", "Rotate Left 90\u{b0}", "Flip Vertical", "Flip Horizontal"]
+    let acts: [PictureAct; 4] = [PictureAct.TurnRight, PictureAct.TurnLeft, PictureAct.FlipDown, PictureAct.FlipAcross]
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + 72.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left_at, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v =>
+                for i in 0..4u64 {
+                    menu_item(mut v, i, .Rotate, names[i].clone(), "", w - 8.0, false, Msg.PictureDo { act: acts[i], page: page })
                 }
             }
         }
@@ -278,17 +346,6 @@ priv fn colour_row(mut v: ui.View<Msg>, key: str, text: str, shown: ui.Color, w:
     v.on_click(move msg)
 }
 
-// Word's theme colours, as its list showed them: each colour, then five shades of it,
-// row by row.
-priv const THEME_COLORS: [str; 60] = [
-    "FFFFFF", "000000", "E7E6E6", "44546A", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47",
-    "F2F2F2", "7F7F7F", "D0CECE", "D6DCE4", "D9E2F3", "FBE5D5", "EDEDED", "FFF2CC", "DEEBF6", "E2EFD9",
-    "D8D8D8", "595959", "AEABAB", "ADB9CA", "B4C6E7", "F7CBAC", "DBDBDB", "FEE599", "BDD7EE", "C5E0B3",
-    "BFBFBF", "3F3F3F", "757070", "8496B0", "8EAADB", "F4B183", "C9C9C9", "FFD965", "9CC3E5", "A8D08D",
-    "A5A5A5", "262626", "3A3838", "323F4F", "2F5496", "C55A11", "7B7B7B", "BF9000", "2E75B5", "538135",
-    "7F7F7F", "0C0C0C", "171616", "222A35", "1F3864", "833C0B", "525252", "7F6000", "1E4E79", "375623",
-]
-
 priv fn colour_act(shading: bool, hex: str) -> Act {
     if shading { Act.Shade { fill: hex.clone() } } else { Act.Color { color: hex.clone() } }
 }
@@ -327,14 +384,17 @@ fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     if !shading { colour_row(mut v, "auto", "Automatic", grey(0u8), w - 8.0, Msg.Command { act: Act.Color { color: "auto" }, page: page }) }
                     band(mut v, "theme", "Theme Colors", w - 8.0)
                     v.row("base", ui.Box {}) { mut v =>
-                        for c in 0..10u64 { swatch(mut v, c, swatch_color(THEME_COLORS[c]), cell, cell, Msg.Command { act: colour_act(shading, THEME_COLORS[c]), page: page }) }
+                        for c in 0..10u64 {
+                            let spec = theme_spec(s.ed.sheet.theme, c, 0)
+                            swatch(mut v, c, swatch_color(spec), cell, cell, Msg.Command { act: colour_act(shading, spec), page: page })
+                        }
                     }
                     v.col("shades", ui.Box {}) { mut v =>
                         for r in 1..6u64 {
                             v.row_ix(r, ui.Box {}) { mut v =>
                                 for c in 0..10u64 {
-                                    let hex = THEME_COLORS[r * 10 + c]
-                                    swatch(mut v, c, swatch_color(hex), cell, 16.0, Msg.Command { act: colour_act(shading, hex), page: page })
+                                    let spec = theme_spec(s.ed.sheet.theme, c, r)
+                                    swatch(mut v, c, swatch_color(spec), cell, 16.0, Msg.Command { act: colour_act(shading, spec), page: page })
                                 }
                             }
                         }
@@ -457,7 +517,7 @@ fn numbers_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let count: u64 = if editing { 7 } else { 5 }
     let names: [str; 7] = ["Top of page", "Bottom of page", "Top: Page X of Y", "Bottom: Page X of Y", "Remove page numbers", "Number at the caret", "Page count at the caret"]
     let w: f32 = 210.0
-    let left_at = menu_left(s, 5, 580.0, w, v.vp().w)
+    let left_at = menu_left(s, 5, 640.0, w, v.vp().w)
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
@@ -555,4 +615,108 @@ fn menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
         }
     }
     v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// A panel that hangs below the ribbon at `left`, over a sheet that closes it.
+priv fn hanging(s: State, mut v: ui.View<Msg>, page: ui.Id, left: f32, w: f32, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + 72.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), gap: 2.0, style: panel }) { mut v => body(mut v) }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+priv const GALLERY_ACROSS: u64 = 10
+priv const GALLERY_CELL: f32 = 28.0
+
+/// Insert, Shapes: the presets in Word's groups.
+fn shapes_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w = GALLERY_ACROSS.to_f64().to_f32() * GALLERY_CELL + 8.0
+    let left = menu_left(s, 2, 150.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "shapes") { mut v =>
+        for g in 0..8u64 {
+            v.col_ix(g, ui.Box { gap: 2.0 }) { mut v =>
+                band(mut v, "group", SHAPE_GROUPS[g], w - 8.0)
+                let in_group: Vec<u64> = []
+                for i in 0..SHAPE_COUNT {
+                    if shape_group(i) == g { in_group.push(i) }
+                }
+                let rows = (in_group.len() + GALLERY_ACROSS - 1) / GALLERY_ACROSS
+                for r in 0..rows {
+                    v.row_ix(r, ui.Box {}) { mut v =>
+                        for c in 0..GALLERY_ACROSS {
+                            let at = r * GALLERY_ACROSS + c
+                            if at >= in_group.len() { break }
+                            let i = in_group[at]
+                            let look = pressable(mut v, false)
+                            v.col_ix(c, ui.Box { w: ui.Sizing.Fixed { pt: GALLERY_CELL }, h: ui.Sizing.Fixed { pt: GALLERY_CELL }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                                preset_picture(mut v, "shape", SHAPE_PRESETS[i])
+                            }
+                            v.on_click(Msg.PlaceShape { kind: i + 1, page: page })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The outline widths offered, in quarters of a point, and their names.
+priv const WIDTH_QUARTERS: [u64; 7] = [1, 2, 4, 6, 9, 12, 24]
+priv const WIDTH_NAMES: [str; 7] = ["\u{bc}", "\u{bd}", "1", "1\u{bd}", "2\u{bc}", "3", "6"]
+
+priv fn paint_act(outline: bool, color: Option<u32>) -> ShapeAct {
+    if outline { ShapeAct.Outline { color: color } } else { ShapeAct.Fill { color: color } }
+}
+
+priv fn hex_number(hex: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..hex.len() {
+        let c = hex.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 0 }
+        n = n * 16u32 + digit.to_u32()
+    }
+    n
+}
+
+/// Shape Fill and Shape Outline.
+fn shape_paint_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let outline = s.menu == MENU_OUTLINE
+    let cell: f32 = 22.0
+    let w: f32 = 10.0 * cell + 8.0
+    let left = menu_left(s, 0, if outline { 90.0 } else { 14.0 }, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "paint") { mut v =>
+        band(mut v, "theme", "Theme Colors", w - 8.0)
+        for r in 0..6u64 {
+            v.row_ix(r, ui.Box {}) { mut v =>
+                for c in 0..10u64 {
+                    let hex = spec_rgb(theme_spec(s.ed.sheet.theme, c, r))
+                    swatch(mut v, c, swatch_color(hex), cell, if r == 0 { cell } else { 16.0 }, Msg.ShapeDo { act: paint_act(outline, .Some(hex_number(hex))), page: page })
+                }
+            }
+        }
+        band(mut v, "standard", "Standard Colors", w - 8.0)
+        v.row("standard_row", ui.Box {}) { mut v =>
+            for c in 0..10u64 { swatch(mut v, c, swatch_color(STANDARD_COLORS[c]), cell, cell, Msg.ShapeDo { act: paint_act(outline, .Some(hex_number(STANDARD_COLORS[c]))), page: page }) }
+        }
+        colour_row(mut v, "none", if outline { "No Outline" } else { "No Fill" }, grey(45u8), w - 8.0, Msg.ShapeDo { act: paint_act(outline, .None), page: page })
+        if outline {
+            band(mut v, "weight", "Weight (points)", w - 8.0)
+            v.row("weights", ui.Box {}) { mut v =>
+                for i in 0..7u64 {
+                    let look = pressable(mut v, false)
+                    v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 31.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                        label(mut v, "w", WIDTH_NAMES[i], 30.0, 18.0, grey(230u8), ui.Font.sized(12.0, VIEW_FACE))
+                    }
+                    v.on_click(Msg.ShapeDo { act: .Weight { quarters: WIDTH_QUARTERS[i] }, page: page })
+                }
+            }
+        }
+    }
 }

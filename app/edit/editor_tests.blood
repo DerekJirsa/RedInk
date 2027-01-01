@@ -54,7 +54,7 @@ test "Ctrl movement and deletion work by words" {
     assert e.paragraphs[0] == "alpha gamma"
     e.select_word(Pos { para: 0, off: 2 })
     let (from, to) = e.ordered()
-    assert from.off == 0 && to.off == 5
+    assert from.off == 0 && to.off == 6
 }
 
 test "undo takes back a run of typing as one step, and redo returns it" {

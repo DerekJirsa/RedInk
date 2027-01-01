@@ -1,0 +1,22 @@
+namespace redink
+
+// Putting shapes into the text and changing their paint and words.
+
+/// Hangs `run`, an anchored shape, from paragraph `para`, and returns the number it floats
+/// under.
+pub fn Editor.add_shape(mut e: Editor, para: u64, run: str) -> u64 {
+    if para >= e.paragraphs.len() { return 0 }
+    e.checkpoint(false)
+    e.set_anchors(para, joined_anchors(e.anchors_of(para), run))
+    // It is the last of the floats that hang up to here.
+    let seen: u64 = 0
+    for q in 0..para + 1 {
+        let held = e.anchors_of(q)
+        if held.is_empty() { continue }
+        let split = held.split(ANCHOR_GAP)
+        for k in 0..split.len() {
+            if float_of(split[k].clone()) is .Some(_) { seen += 1 }
+        }
+    }
+    seen
+}

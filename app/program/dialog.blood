@@ -8,6 +8,13 @@ pub const DIALOG_NONE: u8 = 0
 pub const DIALOG_FONT: u8 = 1
 pub const DIALOG_PARAGRAPH: u8 = 2
 pub const DIALOG_TABLE: u8 = 3
+pub const DIALOG_RENAME: u8 = 4
+/// The text inside a shape.
+pub const DIALOG_SHAPE_TEXT: u8 = 5
+/// Go To a page.
+pub const DIALOG_GOTO: u8 = 6
+pub const DIALOG_NEW_STYLE: u8 = 7
+pub const DIALOG_STYLE: u8 = 8
 
 // The Insert Table dialog's boxes.
 pub const TT_COLUMNS: u64 = 0
@@ -204,6 +211,14 @@ pub fn open_dialog(mut s: State, kind: u8) {
     if kind == DIALOG_TABLE {
         // Word offers five columns and two rows; an empty width is "Auto".
         d.text = ["5", "2", ""]
+    } else if kind == DIALOG_GOTO || kind == DIALOG_NEW_STYLE {
+        d.text = [""]
+    } else if kind == DIALOG_STYLE {
+        style_shown(mut d, s.ed)
+    } else if kind == DIALOG_RENAME {
+        d.text = [document_name(s.path)]
+    } else if kind == DIALOG_SHAPE_TEXT {
+        d.text = [shape_text(s.ed.float_drawing(s.picked))]
     } else if kind == DIALOG_FONT { font_shown(mut d, s.ed) } else { paragraph_shown(mut d, s.ed) }
     d.was_text = d.text.clone()
     d.was_pick = d.pick.clone()
@@ -430,4 +445,44 @@ priv fn table_ok(mut s: State) {
     add_table(mut s, r, c, w)
     s.stale = true
     s.follow = true
+}
+
+/// The page the caret is on, from 0.
+fn caret_page(s: State) -> u64 {
+    if s.view.lines.is_empty() { return 0 }
+    s.view.lines[line_of(s.view.lines, s.ed.caret)].page
+}
+
+/// Puts the caret at the start of page `page`, from 0, or of the last one.
+pub fn go_to_page(mut s: State, page: u64) {
+    if s.view.lines.is_empty() { return }
+    let found: u64 = 0
+    for i in 0..s.view.lines.len() {
+        if s.view.lines[i].page > s.view.lines[found].page && s.view.lines[i].page <= page { found = i }
+    }
+    let at = Pos { para: s.view.lines[found].para, off: s.view.lines[found].start }
+    s.ed.place(at, false)
+    s.follow = true
+}
+
+/// Ctrl+Page Up and Down with nothing searched for.
+pub fn step_page(mut s: State, forward: bool) {
+    let now = caret_page(s)
+    go_to_page(mut s, if forward { now + 1 } else if now > 0 { now - 1 } else { 0 })
+}
+
+/// The Go To box: a page number, or with a sign that many pages on or back.
+pub fn goto_ok(mut s: State) {
+    let typed = s.dialog.text[0].trim()
+    let sign: u8 = if typed.starts_with("+") { 1u8 } else if typed.starts_with("-") { 2u8 } else { 0u8 }
+    let digits = if sign == 0u8 { typed.clone() } else { typed[1..typed.len()].clone() }
+    let n = std.num.parse_u64(digits) catch { _ => 0 }
+    if digits.is_empty() || digits.len() > 6 || (n == 0 && sign == 0u8) {
+        s.status = "Type a page number, or + or - and a number of pages"
+        return
+    }
+    let now = caret_page(s)
+    let to = if sign == 1u8 { now + n } else if sign == 2u8 { if now > n { now - n } else { 0 } } else { n - 1 }
+    go_to_page(mut s, to)
+    s.dialog.kind = DIALOG_NONE
 }

@@ -167,15 +167,94 @@ priv fn table_body(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// The open dialog, in the middle of the window.
+priv fn rename_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "File name:", 80.0)
+        dialog_box(mut v, s, "f0", "File name", 0, DIALOG_W - 120.0)
+    }
+    let small = v.style(ui.Style { color: .Some(grey(170u8)), font: ui.Font.sized(11.0, VIEW_FACE) })
+    let place = if s.path.is_empty() { "Not saved yet: OK asks where to save it." } else { folder_part(s.path) }
+    v.text_box("where", place, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 16.0 }, small)
+}
+
+priv fn shape_text_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Text:", 50.0)
+        dialog_box(mut v, s, "f0", "Text in the shape", 0, DIALOG_W - 90.0)
+    }
+}
+
+priv fn goto_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Page number:", 100.0)
+        dialog_box(mut v, s, "f0", "Page number", 0, 140.0)
+    }
+}
+
+priv fn new_style_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Name:", 70.0)
+        dialog_box(mut v, s, "f0", "Style name", 0, 300.0)
+    }
+}
+
+priv fn style_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Font:", 90.0)
+        dialog_box(mut v, s, "f0", "Font", ST_FONT, 220.0)
+        dialog_label(mut v, "s", "Size:", 40.0)
+        dialog_box(mut v, s, "f1", "Size", ST_SIZE, 52.0)
+    }
+    dialog_row(mut v, "face") { mut v =>
+        dialog_label(mut v, "l", "Style:", 90.0)
+        let names: [str; 4] = ["Regular", "Italic", "Bold", "Bold Italic"]
+        for i in 0..4u64 { dialog_choice(mut v, i, names[i].clone(), 88.0, d.pick[SP_FACE] == i.to_u32().to_u8(), Msg.DialogPick { which: SP_FACE, value: i.to_u32().to_u8() }) }
+    }
+    dialog_check(mut v, 0, "Underline", 200.0, d.flag[0], 0)
+    dialog_row(mut v, "align") { mut v =>
+        dialog_label(mut v, "l", "Alignment:", 90.0)
+        let names: [str; 4] = ["Left", "Centered", "Right", "Justified"]
+        for i in 0..4u64 { dialog_choice(mut v, i, names[i].clone(), 88.0, d.pick[SP_ALIGN] == i.to_u32().to_u8(), Msg.DialogPick { which: SP_ALIGN, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "theme") { mut v =>
+        dialog_label(mut v, "l", "Theme color:", 90.0)
+        for i in 0..10u64 { style_swatch(mut v, i, swatch_color(theme_spec(s.ed.sheet.theme, i, 0)), d.pick[SP_COLOR], STYLE_THEME + i.to_u32().to_u8()) }
+    }
+    dialog_row(mut v, "color") { mut v =>
+        dialog_label(mut v, "l", "Color:", 90.0)
+        for i in 1..13u64 { style_swatch(mut v, i, swatch_color(DIALOG_COLORS[i]), d.pick[SP_COLOR], i.to_u32().to_u8()) }
+    }
+    dialog_row(mut v, "space") { mut v =>
+        dialog_label(mut v, "l", "Before (pt):", 90.0)
+        dialog_box(mut v, s, "f2", "Space before", ST_BEFORE, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "After (pt):", 80.0)
+        dialog_box(mut v, s, "f3", "Space after", ST_AFTER, 70.0)
+    }
+}
+
+priv fn style_swatch(mut v: ui.View<Msg>, ix: u64, color: ui.Color, picked: u8, value: u8) {
+    let on = picked == value
+    let look = v.style(ui.Style { bg: .Some(color), border: .Some(if on { accent() } else { grey(140u8) }), border_w: if on { 3.0 } else { 1.0 } })
+    v.col_ix(ix, ui.Box { w: ui.Sizing.Fixed { pt: 22.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, style: look }) { mut v => v.rect("in", sized_box(1.0, 1.0)) }
+    v.on_click(Msg.DialogPick { which: SP_COLOR, value: value })
+}
+
+/// The open dialog, in the middle of the window; Rename opens under the document's name.
 fn dialog_view(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let font = s.dialog.kind == DIALOG_FONT
     let table = s.dialog.kind == DIALOG_TABLE
-    let tall: f32 = if font { 470.0 } else if table { 180.0 } else { 380.0 }
+    let renaming = s.dialog.kind == DIALOG_RENAME
+    let wording = s.dialog.kind == DIALOG_SHAPE_TEXT
+    let going = s.dialog.kind == DIALOG_GOTO
+    let naming = s.dialog.kind == DIALOG_NEW_STYLE
+    let styling = s.dialog.kind == DIALOG_STYLE
+    let tall: f32 = if font { 470.0 } else if table { 180.0 } else if wording || going || naming { 130.0 } else { 380.0 }
     let across = v.vp().w
     let down = v.vp().h
     let left = if across > DIALOG_W { (across - DIALOG_W) * 0.5 } else { 0.0 }
-    let top = if down > tall { (down - tall) * 0.5 } else { 0.0 }
+    let top = if renaming { QUICK_H } else if down > tall { (down - tall) * 0.5 } else { 0.0 }
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("dialog", ui.Box { w: ui.Sizing.Fixed { pt: across }, h: ui.Sizing.Fixed { pt: down }, style: backdrop }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DialogCancel { page: page })
@@ -186,8 +265,8 @@ fn dialog_view(s: State, mut v: ui.View<Msg>, page: ui.Id) {
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(130u8)), border_w: 1.0, radius: 6.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.6 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: DIALOG_W }, pad: ui.Insets.all(16.0), gap: 6.0, style: panel }) { mut v =>
                 let title = v.style(ui.Style { color: .Some(grey(245u8)), font: ui.Font.sized(15.0, VIEW_FACE + 1u8) })
-                v.text_box("title", if font { "Font" } else if table { "Insert Table" } else { "Paragraph" }, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
-                if font { font_body(s, mut v) } else if table { table_body(s, mut v) } else { paragraph_body(s, mut v) }
+                v.text_box("title", if naming { "New Style" } else if styling { "Modify Style" } else if going { "Go To" } else if renaming { "Rename" } else if font { "Font" } else if table { "Insert Table" } else if wording { "Add Text" } else { "Paragraph" }, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
+                if naming { new_style_body(s, mut v) } else if styling { style_body(s, mut v) } else if going { goto_body(s, mut v) } else if renaming { rename_body(s, mut v) } else if font { font_body(s, mut v) } else if table { table_body(s, mut v) } else if wording { shape_text_body(s, mut v) } else { paragraph_body(s, mut v) }
                 dialog_row(mut v, "buttons") { mut v =>
                     v.rect("push", sized_box(DIALOG_W - 200.0, 1.0))
                     dialog_choice(mut v, 0, "OK", 76.0, false, Msg.DialogOk { page: page })

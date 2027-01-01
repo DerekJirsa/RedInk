@@ -86,7 +86,14 @@ priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 s.picked = 0
                 s.stale = true
             } else {
-                if !scrolls { s.picked = 0 }
+                let nudges = match act {
+                    .NudgePicture { .. } => true,
+                    _ => false,
+                }
+                if !scrolls && !nudges {
+                    s.picked = 0
+                    s.cropping = false
+                }
                 // Pointer releases and the wheel do not withdraw the question.
                 let keeps = match act {
                     .Release | .Scroll | .Grab | .Zoom | .Pan => true,
@@ -114,9 +121,32 @@ priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             choose_save(mut s)
             cmds.focus(page)
         }
+        .StopShape => start_shape(mut s, 0),
+        .PlaceShape { kind, page } => {
+            s.pending = .Nothing
+            start_shape(mut s, kind)
+            cmds.focus(page)
+        }
+        .ShapeDo { act, page } => {
+            s.menu = 0u8
+            s.pending = .Nothing
+            shape_do(mut s, act)
+            cmds.focus(page)
+        }
+        .PictureDo { act, page } => {
+            s.menu = 0u8
+            s.pending = .Nothing
+            picture_do(mut s, act)
+            cmds.focus(page)
+        }
         .Command { act, page } => {
             s.pending = .Nothing
             apply(mut s, s.top, move act)
+            cmds.focus(page)
+        }
+        .ExportAs { kind, page } => {
+            s.pending = .Nothing
+            choose_export_copy(mut s, kind)
             cmds.focus(page)
         }
         .Export { page } => {
@@ -159,7 +189,7 @@ priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
 }
 
 /// The bars under the ribbon: link, comment, note, tab stops and margins, and reviewing.
-priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
     match move msg {
         .LinkOpen { field } => {
             s.menu = 0u8
@@ -248,7 +278,7 @@ priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DialogFlag { which } => dialog_flag(mut s, which),
         .DialogTab { tab } => { s.dialog.tab = tab }
         .DialogOk { page } => {
-            dialog_ok(mut s)
+            if s.dialog.kind == DIALOG_NEW_STYLE { new_style_ok(mut s) } else if s.dialog.kind == DIALOG_STYLE { style_ok(mut s) } else if s.dialog.kind == DIALOG_GOTO { goto_ok(mut s) } else if s.dialog.kind == DIALOG_RENAME { rename_ok(mut s) } else if s.dialog.kind == DIALOG_SHAPE_TEXT { shape_text_ok(mut s) } else { dialog_ok(mut s) }
             if s.dialog.kind == DIALOG_NONE { cmds.focus(page) }
         }
         .DialogCancel { page } => {
@@ -275,12 +305,19 @@ priv fn comes_before(a: Pos, b: Pos) -> bool { a.para < b.para || (a.para == b.p
 /// The right-click menu, and what it says about a misspelled word.
 priv fn spell_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .ContextMenu { x, y, at, from, to, wrong, doubled } => {
+        .ContextMenu { x, y, at, from, to, wrong, doubled, float, picture } => {
             // As in Word, a right-click inside the selection keeps it; elsewhere it
             // moves the caret, and on a misspelled word it takes the word.
             let (first, last) = s.ed.ordered()
             let inside = s.ed.has_selection() && !comes_before(at, first) && comes_before(at, last)
-            if !inside {
+            // A picture is picked rather than the text beside it.
+            s.picked = float
+            s.cropping = false
+            if picture {
+                s.ed.place(at, false)
+                s.ed.place(Pos { para: at.para, off: at.off + PICTURE.len() }, true)
+            }
+            if !inside && !picture && float == 0 {
                 apply(mut s, s.top, Act.Press { at: if wrong { from } else { at }, extend: false })
                 if wrong { apply(mut s, s.top, Act.Press { at: to, extend: true }) }
                 apply(mut s, s.top, Act.Release)
@@ -332,6 +369,12 @@ priv fn view_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if stage == 3u8 { s.follow = false }
         }
         .Menu { which, page } => {
+            // Escape also puts the painter down and leaves extend mode.
+            if which == 0u8 && s.menu == 0u8 {
+                if s.brush != 0u8 { s.status = "" }
+                s.brush = 0u8
+                s.extending = 0u8
+            }
             s.menu = if s.menu == which { 0u8 } else { which }
             cmds.focus(page)
         }
@@ -373,7 +416,8 @@ priv fn view_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             cmds.focus(page)
         }
         .FindStep { forward, page } => {
-            find_step(mut s, forward)
+            // As in Word, these keys go by pages until something has been searched for.
+            if s.search.query.is_empty() { step_page(mut s, forward) } else { find_step(mut s, forward) }
             cmds.focus(page)
         }
         .ReplaceOne { page } => {

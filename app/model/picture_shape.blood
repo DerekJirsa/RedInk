@@ -1,0 +1,337 @@
+namespace redink
+
+// How a picture is cropped, turned and wrapped (docs/word-analysis.md section 59), read
+// from and patched into its `w:drawing`, which is otherwise kept as it was read.
+
+/// A quarter turn in DrawingML's 60000ths of a degree, and a whole one.
+priv const QUARTER: u64 = 5400000
+priv const WHOLE: u64 = 21600000
+/// A crop is in 100000ths of the image.
+pub const CROP_ALL: u64 = 100000
+
+/// How the text treats a picture.
+pub const FLOW_INLINE: u8 = 0
+pub const FLOW_SQUARE: u8 = 1
+pub const FLOW_TIGHT: u8 = 2
+pub const FLOW_BLOCK: u8 = 3
+pub const FLOW_BEHIND: u8 = 4
+pub const FLOW_FRONT: u8 = 5
+
+/// What of the image is shown and how it is turned. `crop` is left, top, right, bottom of
+/// the image as stored; the turn comes after the flips.
+@derive(Copy)
+pub struct PicLook {
+    pub crop_l: u64 = 0,
+    pub crop_t: u64 = 0,
+    pub crop_r: u64 = 0,
+    pub crop_b: u64 = 0,
+    pub rot: u64 = 0,
+    pub flip_h: bool = false,
+    pub flip_v: bool = false,
+    pub inline: bool = false,
+    /// `wp:effectExtent`: what the picture takes beyond its size, in EMU.
+    pub more_l: i64 = 0,
+    pub more_t: i64 = 0,
+    pub more_r: i64 = 0,
+    pub more_b: i64 = 0,
+}
+
+/// Clockwise quarter turns. Any other angle is kept in the file and shown unturned.
+pub fn quarter_turns(look: PicLook) -> u64 { if look.rot % QUARTER == 0 { (look.rot / QUARTER) % 4 } else { 0 } }
+
+pub fn lies_down(look: PicLook) -> bool { quarter_turns(look) % 2 == 1 }
+
+/// What tells two looks apart.
+pub fn look_key(look: PicLook) -> str {
+    let flips = (if look.flip_h { 1u64 } else { 0u64 }) + (if look.flip_v { 2u64 } else { 0u64 })
+    let shape = if look.inline && lies_down(look) { "${look.more_l} ${look.more_t}" } else { "" }
+    "${look.crop_l} ${look.crop_t} ${look.crop_r} ${look.crop_b} ${look.rot} ${flips} ${shape}"
+}
+
+priv fn drawing_number(value: str) -> i64 {
+    let minus = value.starts_with("-")
+    let digits = if minus { value[1..value.len()].clone() } else { value.clone() }
+    let found: u64 = std.num.parse_u64(digits) catch { _ => 0 }
+    // Larger than any page is not a length or an angle.
+    if found > 1000000000 { return 0 }
+    let n = found.to_i64()
+    if minus { 0 - n } else { n }
+}
+
+/// The value of ` key="` in a start tag, "" when it is not there.
+pub fn tag_value(tag: str, key: str) -> str {
+    let marker = " ${key}=\""
+    if !tag.contains(marker) { return "" }
+    let at = tag.find(marker) catch { _ => return "" }
+    let rest = tag[at + marker.len()..tag.len()]
+    if !rest.contains("\"") { return "" }
+    let end = rest.find("\"") catch { _ => return "" }
+    rest[0..end].clone()
+}
+
+/// Where the start tag of element `name` is: its first byte and one past its last.
+priv fn tag_span(text: str, name: str) -> Option<(u64, u64)> {
+    let parts: [str; 3] = [" ", "/", ">"]
+    let best: Option<u64> = .None
+    for i in 0..3u64 {
+        let open = "<${name}${parts[i]}"
+        if !text.contains(open) { continue }
+        let at = text.find(open) catch { _ => continue }
+        if best is .None || at < (best ?? 0) { best = .Some(at) }
+    }
+    let at = best?
+    let rest = text[at..text.len()]
+    if !rest.contains(">") { return .None }
+    let end = rest.find(">") catch { _ => return .None }
+    .Some((at, at + end + 1))
+}
+
+/// The start tag of element `name`, "" when there is none.
+pub fn start_tag(text: str, name: str) -> str {
+    let .Some((from, to)) = tag_span(text, name) else { return "" }
+    text[from..to].clone()
+}
+
+priv fn crop_side(tag: str, key: str) -> u64 {
+    let n = drawing_number(tag_value(tag, key))
+    if n > 0 && n < 100000 { n.to_u64() } else { 0 }
+}
+
+priv fn is_on(value: str) -> bool { value == "1" || value == "true" }
+
+pub fn pic_look(drawing: str) -> PicLook {
+    let crop = start_tag(drawing, "a:srcRect")
+    let turn = start_tag(drawing, "a:xfrm")
+    let more = start_tag(drawing, "wp:effectExtent")
+    let angle = drawing_number(tag_value(turn, "rot"))
+    let rot = if angle >= 0 { angle.to_u64() % WHOLE } else { (WHOLE - (0 - angle).to_u64() % WHOLE) % WHOLE }
+    PicLook {
+        crop_l: crop_side(crop, "l"), crop_t: crop_side(crop, "t"), crop_r: crop_side(crop, "r"), crop_b: crop_side(crop, "b"),
+        rot: rot, flip_h: is_on(tag_value(turn, "flipH")), flip_v: is_on(tag_value(turn, "flipV")),
+        inline: drawing.contains("<wp:inline"),
+        more_l: drawing_number(tag_value(more, "l")), more_t: drawing_number(tag_value(more, "t")), more_r: drawing_number(tag_value(more, "r")), more_b: drawing_number(tag_value(more, "b")),
+    }
+}
+
+/// The size the turned picture shows, in the unit of `cx` and `cy`.
+pub fn shown_size(look: PicLook, cx: u64, cy: u64) -> (u64, u64) { if lies_down(look) { (cy, cx) } else { (cx, cy) } }
+
+priv fn grown(size: u64, by: i64) -> u64 {
+    let n = size.to_i64() + by
+    if n > 0 { n.to_u64() } else { size }
+}
+
+/// The room an inline picture takes in its line. Word lays out its unturned size and
+/// `wp:effectExtent`.
+pub fn box_size(look: PicLook, cx: u64, cy: u64) -> (u64, u64) {
+    if !lies_down(look) { return (cx, cy) }
+    (grown(cx, look.more_l + look.more_r), grown(cy, look.more_t + look.more_b))
+}
+
+// ---------- patching the XML
+
+/// `drawing` with its crop replaced; all zero takes it out.
+pub fn with_crop(drawing: str, l: u64, t: u64, r: u64, b: u64) -> str {
+    let text = drawing.clone()
+    if tag_span(text, "a:srcRect") is .Some(span) {
+        let (from, to) = span
+        text = "${text[0..from]}${text[to..text.len()]}".replace("</a:srcRect>", "")
+    }
+    if l == 0 && t == 0 && r == 0 && b == 0 { return text }
+    let element = "<a:srcRect l=\"${l}\" t=\"${t}\" r=\"${r}\" b=\"${b}\"/>"
+    // Before how the image fills its frame.
+    let after: [str; 3] = ["<a:stretch", "<a:tile", "</pic:blipFill>"]
+    for i in 0..3u64 {
+        if !text.contains(after[i]) { continue }
+        let at = text.find(after[i]) catch { _ => continue }
+        return "${text[0..at]}${element}${text[at..text.len()]}"
+    }
+    text
+}
+
+/// `drawing` with the room it takes beyond its size set for its turn, as Word writes it:
+/// what the turned picture sticks out by, never less than nothing.
+pub fn with_room(drawing: str) -> str {
+    let extent = start_tag(drawing, "wp:extent")
+    if extent.is_empty() { return drawing.clone() }
+    let cx = drawing_number(tag_value(extent, "cx"))
+    let cy = drawing_number(tag_value(extent, "cy"))
+    let across: i64 = 0
+    let down: i64 = 0
+    if lies_down(pic_look(drawing)) {
+        if cy > cx { across = (cy - cx) / 2 }
+        if cx > cy { down = (cx - cy) / 2 }
+    }
+    let element = "<wp:effectExtent l=\"${across}\" t=\"${down}\" r=\"${across}\" b=\"${down}\"/>"
+    if tag_span(drawing, "wp:effectExtent") is .Some(span) {
+        let (from, to) = span
+        return "${drawing[0..from]}${element}${drawing[to..drawing.len()]}"
+    }
+    let .Some((_, end)) = tag_span(drawing, "wp:extent") else { return drawing.clone() }
+    "${drawing[0..end]}${element}${drawing[end..drawing.len()]}"
+}
+
+/// `drawing` turned to `rot` with these flips.
+pub fn with_turn(drawing: str, rot: u64, flip_h: bool, flip_v: bool) -> str {
+    let .Some((from, to)) = tag_span(drawing, "a:xfrm") else { return drawing.clone() }
+    let tag = "<a:xfrm"
+    if rot % WHOLE != 0 { tag.push(" rot=\"${rot % WHOLE}\"") }
+    if flip_h { tag.push(" flipH=\"1\"") }
+    if flip_v { tag.push(" flipV=\"1\"") }
+    tag.push(if drawing[from..to].ends_with("/>") { "/>" } else { ">" })
+    with_room("${drawing[0..from]}${tag}${drawing[to..drawing.len()]}")
+}
+
+/// A quarter turn, clockwise or back.
+pub fn turned_rot(rot: u64, clockwise: bool) -> u64 { (rot + if clockwise { QUARTER } else { WHOLE - QUARTER }) % WHOLE }
+
+/// The angle after the picture as seen is mirrored.
+pub fn mirrored_rot(rot: u64) -> u64 { (WHOLE - rot % WHOLE) % WHOLE }
+
+// ---------- wrapping
+
+pub fn flow_of(drawing: str) -> u8 {
+    let anchor = start_tag(drawing, "wp:anchor")
+    if anchor.is_empty() { return FLOW_INLINE }
+    if drawing.contains("<wp:wrapSquare") { return FLOW_SQUARE }
+    if drawing.contains("<wp:wrapTight") || drawing.contains("<wp:wrapThrough") { return FLOW_TIGHT }
+    if drawing.contains("<wp:wrapTopAndBottom") { return FLOW_BLOCK }
+    let behind = tag_value(anchor, "behindDoc")
+    if behind == "1" || behind == "true" { FLOW_BEHIND } else { FLOW_FRONT }
+}
+
+priv fn wrap_element(flow: u8) -> str {
+    if flow == FLOW_SQUARE { return "<wp:wrapSquare wrapText=\"bothSides\"/>" }
+    if flow == FLOW_TIGHT { return "<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"0\"><wp:start x=\"0\" y=\"0\"/><wp:lineTo x=\"0\" y=\"21600\"/><wp:lineTo x=\"21600\" y=\"21600\"/><wp:lineTo x=\"21600\" y=\"0\"/><wp:lineTo x=\"0\" y=\"0\"/></wp:wrapPolygon></wp:wrapTight>" }
+    if flow == FLOW_BLOCK { return "<wp:wrapTopAndBottom/>" }
+    "<wp:wrapNone/>"
+}
+
+/// `drawing` without its wrap element.
+priv fn unwrapped(drawing: str) -> str {
+    let names: [str; 5] = ["wp:wrapNone", "wp:wrapSquare", "wp:wrapTight", "wp:wrapThrough", "wp:wrapTopAndBottom"]
+    let text = drawing.clone()
+    for i in 0..5u64 {
+        let .Some((from, to)) = tag_span(text, names[i]) else { continue }
+        let end = to
+        if !text[from..to].ends_with("/>") {
+            let close = "</${names[i]}>"
+            if !text.contains(close) { continue }
+            end = (text.find(close) catch { _ => continue }) + close.len()
+        }
+        text = "${text[0..from]}${text[end..text.len()]}"
+    }
+    text
+}
+
+/// The namespaces a start tag declares, each with the space before it.
+priv fn names_of(tag: str) -> str {
+    let parts = tag.split(" ")
+    let out = ""
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        if !part.starts_with("xmlns:") { continue }
+        if part.ends_with(">") { part = part[0..part.len() - 1].clone() }
+        if part.ends_with("/") { part = part[0..part.len() - 1].clone() }
+        out.push(" ")
+        out.push(part)
+    }
+    out
+}
+
+/// A `w:drawing` of one picture, wrapped as `flow`. `across` and `down` are EMU from the
+/// column and the paragraph, and count only when an inline picture starts to float.
+pub fn reflowed(drawing: str, flow: u8, across: i64, down: i64) -> Option<str> {
+    let inline = drawing.contains("<wp:inline")
+    let open_name = if inline { "wp:inline" } else { "wp:anchor" }
+    let (from, head_end) = tag_span(drawing, open_name)?
+    let close = "</${open_name}>"
+    let graphic = "</a:graphic>"
+    if !drawing.contains(close) || !drawing.contains(graphic) { return .None }
+    let close_at = drawing.find(close) catch { _ => return .None }
+    let lead = drawing[0..from].clone()
+    let tail = drawing[close_at + close.len()..drawing.len()].clone()
+    let names = names_of(drawing[from..head_end])
+    let extent_at = drawing.find("<wp:extent") catch { _ => return .None }
+    let graphic_end = (drawing.find(graphic) catch { _ => return .None }) + graphic.len()
+    if extent_at > graphic_end { return .None }
+    // The size, the name and the picture: what both kinds hold.
+    let body = unwrapped(drawing[extent_at..graphic_end].clone())
+    if flow == FLOW_INLINE {
+        return .Some("${lead}<wp:inline${names} distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">${body}</wp:inline>${tail}")
+    }
+    if !body.contains("<wp:docPr") { return .None }
+    let name_at = body.find("<wp:docPr") catch { _ => return .None }
+    let held = "${body[0..name_at]}${wrap_element(flow)}${body[name_at..body.len()]}"
+    let behind = if flow == FLOW_BEHIND { "1" } else { "0" }
+    if !inline {
+        // Its place and everything else about it stay.
+        let tag = drawing[from..head_end].clone()
+        let old = tag_value(tag, "behindDoc")
+        tag = tag.replace(" behindDoc=\"${old}\"", " behindDoc=\"${behind}\"")
+        let inside = drawing[head_end..extent_at].clone()
+        return .Some("${lead}${tag}${inside}${held}${drawing[graphic_end..drawing.len()]}")
+    }
+    let position = "<wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>${across}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>${down}</wp:posOffset></wp:positionV>"
+    .Some("${lead}<wp:anchor${names} distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"251659264\" behindDoc=\"${behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">${position}${held}</wp:anchor>${tail}")
+}
+
+// ---------- the pixels
+
+/// The image as it shows: cropped, flipped and turned. An inline picture that lies down
+/// gets clear room round it, so that it fills the room its line gives it.
+pub fn baked(move full: image.Image, look: PicLook, cx: u64, cy: u64) -> image.Image {
+    let turns = quarter_turns(look)
+    let cropped = look.crop_l != 0 || look.crop_t != 0 || look.crop_r != 0 || look.crop_b != 0
+    if turns == 0 && !cropped && !look.flip_h && !look.flip_v { return move full }
+    let w = full.w.to_u64()
+    let h = full.h.to_u64()
+    let x0 = w * look.crop_l / CROP_ALL
+    let y0 = h * look.crop_t / CROP_ALL
+    let cut_r = w * look.crop_r / CROP_ALL
+    let cut_b = h * look.crop_b / CROP_ALL
+    if x0 + cut_r >= w || y0 + cut_b >= h { return move full }
+    let cw = w - x0 - cut_r
+    let ch = h - y0 - cut_b
+    let tw = if turns % 2 == 1 { ch } else { cw }
+    let th = if turns % 2 == 1 { cw } else { ch }
+    // The canvas, larger than the picture only where its line gives it more room.
+    let ow = tw
+    let oh = th
+    if look.inline && turns % 2 == 1 && cx > 0 && cy > 0 {
+        let (bw, bh) = box_size(look, cx, cy)
+        if bw > cy { ow = tw * bw / cy }
+        if bh > cx { oh = th * bh / cx }
+    }
+    let left = (ow - tw) / 2
+    let top = (oh - th) / 2
+    let pixels: Vec<u8> = []
+    for y in 0..oh {
+        for x in 0..ow {
+            if x < left || y < top || x >= left + tw || y >= top + th {
+                for _ in 0..4u64 { pixels.push(0u8) }
+                continue
+            }
+            let tx = x - left
+            let ty = y - top
+            // Back from the turned picture to the flipped one, then to the stored one.
+            let sx = tx
+            let sy = ty
+            if turns == 1 {
+                sx = ty
+                sy = ch - 1 - tx
+            } else if turns == 2 {
+                sx = cw - 1 - tx
+                sy = ch - 1 - ty
+            } else if turns == 3 {
+                sx = cw - 1 - ty
+                sy = tx
+            }
+            if look.flip_h { sx = cw - 1 - sx }
+            if look.flip_v { sy = ch - 1 - sy }
+            let at = ((y0 + sy) * w + x0 + sx) * 4
+            for c in 0..4u64 { pixels.push(full.pixels[at + c]) }
+        }
+    }
+    image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels: move pixels }
+}

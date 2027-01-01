@@ -17,9 +17,16 @@ pub fn same_widths(w: Widths) -> Widths { Widths { advance: w.advance.clone(), o
 /// Breaks `text` into lines and pages. `looks` and `inks` come from `rich_looks_in`, with
 /// `fit_looks` done; list marks and indents are settled in `looks` here.
 pub fn break_pages(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, page: Geometry, fonts: Vec<Family>) -> Broken {
+    let from: Vec<u64> = []
+    let was = Wraps {}
+    break_again(text, mut looks, inks, w, page, fonts, from, mut was)
+}
+
+/// `break_pages`, reusing the lines of `was` as `wrap_again` does.
+pub fn break_again(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, page: Geometry, fonts: Vec<Family>, from: Vec<u64>, mut was: Wraps) -> Broken {
     let floats = floats_of(text)
     let marks = list_marks(text, mut looks, inks, w)
-    let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
+    let lines = wrap_again(text.paragraphs, inks, looks, page.text_w, w, from, mut was)
     make_room(mut lines, marks)
     let rooms = footnote_rooms(text, page, fonts, w)
     // Only floating objects read the text while pages are made, and copying the look of

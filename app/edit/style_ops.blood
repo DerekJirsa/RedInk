@@ -1,0 +1,270 @@
+namespace redink
+
+// Word's style commands: a new style from the formatting at the caret, Update to Match
+// Selection, Modify Style and Delete. A changed style is remembered in `Sheet.styled` or
+// `Sheet.dropped`, which is what saving writes into `styles.xml`.
+
+/// What the Modify Style box sets. An empty text or a size of 0 leaves that as it is.
+pub struct StyleValues {
+    pub font: str = "",
+    /// In half-points.
+    pub size: u16 = 0,
+    pub bold: Option<bool> = .None,
+    pub italic: Option<bool> = .None,
+    pub underline: Option<bool> = .None,
+    pub color: str = "",
+    /// LEFT, CENTER, RIGHT or JUSTIFY; 4 leaves it.
+    pub align: u8 = 4u8,
+    /// Space before and after in twentieths of a point, as text; empty leaves it.
+    pub before: str = "",
+    pub after: str = "",
+}
+
+/// The styles the Styles list offers, as their places in the sheet.
+pub fn Sheet.offered(s: Sheet) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.list.len() {
+        if s.list[i].character || !s.list[i].table_style.is_empty() { continue }
+        let name = std.text.ascii_lower_str(s.list[i].name)
+        if name.starts_with("toc") || name == "header" || name == "footer" || name.ends_with("note text") { continue }
+        if s.list[i].quick || s.list[i].custom || s.list[i].is_default { out.push(i) }
+    }
+    move out
+}
+
+priv fn Sheet.named(s: Sheet, name: str) -> bool {
+    let wanted = std.text.ascii_lower_str(name)
+    for i in 0..s.list.len() {
+        if std.text.ascii_lower_str(s.list[i].name) == wanted { return true }
+    }
+    false
+}
+
+/// An id for a style of that name: its letters and digits, and a number if that is taken.
+priv fn Sheet.free_id(s: Sheet, name: str) -> str {
+    let stem = ""
+    for c in name.chars() {
+        let code: u32 = c
+        let plain = (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')
+        if plain { stem.push(std.text.from_scalar(code)) }
+    }
+    if stem.is_empty() { stem = "Style" }
+    let id = stem.clone()
+    for n in 1..1000u64 {
+        if s.find(id) is .None { break }
+        id = "${stem}${n}"
+    }
+    id
+}
+
+fn noted(mut ids: Vec<str>, id: str) {
+    for i in 0..ids.len() {
+        if ids[i] == id { return }
+    }
+    ids.push(id.clone())
+}
+
+/// The place of style `id`, adding RedInk's own when the document lacks it.
+fn Editor.style_at(mut e: Editor, id: str) -> Option<u64> {
+    if e.sheet.find(id) is .Some(at) { return .Some(at) }
+    let ours = builtin_sheet()
+    let found = ours.find(id)?
+    e.sheet.list.push(ours.list[found].clone())
+    .Some(e.sheet.list.len() - 1)
+}
+
+/// The id the caret's paragraph has, naming the default style too.
+pub fn Editor.style_here(e: Editor) -> str {
+    let id = e.style_of(e.caret.para)
+    if id.is_empty() { e.sheet.default_id() } else { move id }
+}
+
+/// The direct formatting at the start of the selection, or before the caret: the run's
+/// properties and the paragraph's.
+priv fn Editor.direct_here(e: Editor) -> (str, str) {
+    let (from, _) = e.ordered()
+    let p = from.para
+    let at: u64 = if e.has_selection() || from.off == 0 { from.off } else { from.off - 1 }
+    let all = looks(e.formats, "w")
+    let run = all[e.styles[p][at].to_u64()].clone()
+    let rest = e.paras[e.props[p].to_u64()].rest.clone()
+    (move run, move rest)
+}
+
+/// `rpr` with the children of `more` that a style can carry.
+priv fn runs_merged(rpr: str, more: str) -> str {
+    let out = rpr.clone()
+    let kids = children(more)
+    for i in 0..kids.len() {
+        let name = kids[i].name.clone()
+        if name == "rStyle" || name == "ins" || name == "del" { continue }
+        let element = more[kids[i].start..kids[i].end].clone()
+        // Word's effects keep their own place at the end.
+        if element.starts_with("<w14:") { continue }
+        out = with_element(out, name, element)
+    }
+    move out
+}
+
+priv fn settings_merged(ppr: str, rest: str) -> str {
+    let inside = settings_inside(ppr)
+    let kids = children("<w:pPr>${rest}</w:pPr>")
+    for i in 0..kids.len() {
+        let name = kids[i].name.clone()
+        if name == "pStyle" || name == "sectPr" || name == "rPr" { continue }
+        inside = with_child(inside, name, setting(rest, name))
+    }
+    if inside.is_empty() { "" } else { "<w:pPr>${inside}</w:pPr>" }
+}
+
+/// Paragraph `p` with style `id` and nothing set on top of it.
+priv fn Editor.plainly(mut e: Editor, p: u64, id: str) {
+    let shown = if id == e.sheet.default_id() { "" } else { id.clone() }
+    let next = ParaFormat { style: move shown, rest: "", cell: e.cell(p), control: e.control(p) }
+    e.props[p] = intern_para(mut e.paras, move next)
+    let row = e.styles[p].clone()
+    for k in 0..row.len() {
+        let next = e.formats[row[k].to_u64()].clone()
+        next.flags = 0
+        next.set = 0
+        next.size = 0
+        next.rpr = ""
+        row[k] = intern(mut e.formats, move next)
+    }
+    e.styles[p] = move row
+}
+
+/// Remembers the style definitions too, for a change to one of them.
+fn Editor.checkpoint_styles(mut e: Editor) {
+    let now = e.snapshot()
+    now.sheet_styles = e.sheet.list.clone()
+    now.styled = e.sheet.styled.clone()
+    now.dropped = e.sheet.dropped.clone()
+    e.undone.push(move now)
+    e.redone.clear()
+    e.typing = false
+}
+
+/// A new style called `name` with the formatting at the caret, put on the selection's
+/// paragraphs. False when there is no name or it is taken.
+pub fn Editor.new_style(mut e: Editor, name: str) -> bool {
+    let name = name.trim().clone()
+    if name.is_empty() || e.sheet.named(name) { return false }
+    let (run, rest) = e.direct_here()
+    let base = e.style_here()
+    let id = e.sheet.free_id(name)
+    e.checkpoint_styles()
+    let _ = e.style_at(base)
+    e.sheet.list.push(Style { id: id.clone(), name: xml_escape(name), based_on: base.clone(), ppr: settings_merged("", rest), rpr: runs_merged("", run), custom: true, quick: true })
+    noted(mut e.sheet.styled, id)
+    let (from, to) = e.ordered()
+    for p in from.para..to.para + 1 {
+        if e.picks(p) { e.plainly(p, id) }
+    }
+    e.pending = .None
+    true
+}
+
+/// Word's Update to Match Selection: the style takes the formatting at the caret, and
+/// every paragraph of that style follows.
+pub fn Editor.update_style(mut e: Editor, id: str) {
+    let (run, rest) = e.direct_here()
+    let (from, to) = e.ordered()
+    e.checkpoint_styles()
+    let .Some(at) = e.style_at(id) else { return }
+    e.sheet.list[at].rpr = runs_merged(e.sheet.list[at].rpr, run)
+    e.sheet.list[at].ppr = settings_merged(e.sheet.list[at].ppr, rest)
+    noted(mut e.sheet.styled, id)
+    for p in from.para..to.para + 1 {
+        if e.picks(p) { e.plainly(p, id) }
+    }
+    e.pending = .None
+}
+
+priv fn switch_in(rpr: str, name: str, on: bool) -> str {
+    let element = if name == "u" {
+        if on { "<w:u w:val=\"single\"/>" } else { "<w:u w:val=\"none\"/>" }
+    } else if on { "<w:${name}/>" } else { "<w:${name} w:val=\"0\"/>" }
+    with_element(rpr, name, element)
+}
+
+/// Sets what the Modify Style box says on style `id`.
+pub fn Editor.modify_style(mut e: Editor, id: str, v: StyleValues) {
+    e.checkpoint_styles()
+    let .Some(at) = e.style_at(id) else { return }
+    let rpr = e.sheet.list[at].rpr.clone()
+    if !v.font.is_empty() { rpr = with_font(rpr, v.font) }
+    if v.bold is .Some(on) { rpr = switch_in(rpr, "b", on) }
+    if v.italic is .Some(on) { rpr = switch_in(rpr, "i", on) }
+    if v.underline is .Some(on) { rpr = switch_in(rpr, "u", on) }
+    if !v.color.is_empty() { rpr = with_color(rpr, v.color) }
+    if v.size != 0u16 {
+        let size = v.size.to_u64()
+        rpr = with_element(rpr, "sz", "<w:sz w:val=\"${size}\"/>")
+        rpr = with_element(rpr, "szCs", "<w:szCs w:val=\"${size}\"/>")
+    }
+    e.sheet.list[at].rpr = move rpr
+    let rest = ""
+    if v.align < 4u8 {
+        let names: [str; 4] = ["left", "center", "right", "both"]
+        let val = names[v.align.to_u64()]
+        rest.push("<w:jc w:val=\"${val}\"/>")
+    }
+    let ppr = settings_merged(e.sheet.list[at].ppr, rest)
+    if !v.before.is_empty() || !v.after.is_empty() {
+        let inside = settings_inside(ppr)
+        let old = setting(inside, "spacing")
+        let before = if v.before.is_empty() { attr_text(old, "before") } else { v.before.clone() }
+        let after = if v.after.is_empty() { attr_text(old, "after") } else { v.after.clone() }
+        let element = "<w:spacing"
+        if !before.is_empty() { element.push(" w:before=\"${before}\"") }
+        if !after.is_empty() { element.push(" w:after=\"${after}\"") }
+        let line = attr_text(old, "line")
+        if !line.is_empty() {
+            let rule = attr_text(old, "lineRule")
+            element.push(" w:line=\"${line}\"")
+            if !rule.is_empty() { element.push(" w:lineRule=\"${rule}\"") }
+        }
+        element.push("/>")
+        ppr = "<w:pPr>${with_child(inside, "spacing", element)}</w:pPr>"
+    }
+    e.sheet.list[at].ppr = move ppr
+    noted(mut e.sheet.styled, id)
+}
+
+/// What stands between the tags of a `w:pPr` element.
+fn settings_inside(ppr: str) -> str {
+    if ppr.is_empty() || ppr.ends_with("/></w:pPr>") == false && !ppr.ends_with("</w:pPr>") { return "" }
+    let open = ppr.find(">") catch { _ => return "" }
+    let close = ppr.find("</w:pPr>") catch { _ => return "" }
+    ppr[open + 1..close].clone()
+}
+
+/// Removes a style the user made. As in Word its paragraphs go to Normal; styles based on
+/// it move to the style it was based on.
+pub fn Editor.delete_style(mut e: Editor, id: str) -> bool {
+    let .Some(at) = e.sheet.find(id) else { return false }
+    if !e.sheet.list[at].custom { return false }
+    let base = e.sheet.list[at].based_on.clone()
+    e.checkpoint_styles()
+    let kept: Vec<Style> = []
+    for i in 0..e.sheet.list.len() {
+        if i == at { continue }
+        let style = e.sheet.list[i].clone()
+        if style.based_on == id {
+            style.based_on = base.clone()
+            noted(mut e.sheet.styled, style.id)
+        }
+        if style.next == id { style.next = "" }
+        kept.push(move style)
+    }
+    e.sheet.list = move kept
+    noted(mut e.sheet.dropped, id)
+    for p in 0..e.paragraphs.len() {
+        if e.style_of(p) != id { continue }
+        let next = ParaFormat { style: "", rest: e.paras[e.props[p].to_u64()].rest.clone(), cell: e.cell(p), control: e.control(p) }
+        e.props[p] = intern_para(mut e.paras, move next)
+    }
+    e.pending = .None
+    true
+}

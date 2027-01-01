@@ -1,0 +1,15 @@
+namespace redink
+
+// A Word template is a document whose main part says it is one.
+
+priv const DOCUMENT_MAIN: str = "wordprocessingml.document.main+xml"
+priv const TEMPLATE_MAIN: str = "wordprocessingml.template.main+xml"
+
+/// The package `data` marked as a template, or as a document.
+pub fn as_template(data: [u8], template: bool) -> Vec<u8> fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let .Some(types) = part_text(archive, "[Content_Types].xml") else { fail DocxError.Unsupported }
+    let next = if template { types.replace(DOCUMENT_MAIN, TEMPLATE_MAIN) } else { types.replace(TEMPLATE_MAIN, DOCUMENT_MAIN) }
+    add_part(mut archive, "[Content_Types].xml", next)?
+    zip.Archive.to_bytes(archive)
+}

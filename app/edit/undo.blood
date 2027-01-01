@@ -14,6 +14,10 @@ pub struct Snapshot {
     pub page: PageSetup,
     pub last_start: str,
     pub last_section: str,
+    /// The style definitions, only in the step before a change to one of them.
+    pub sheet_styles: Vec<Style> = [],
+    pub styled: Vec<str> = [],
+    pub dropped: Vec<str> = [],
 }
 
 struct Step {
@@ -54,7 +58,7 @@ priv fn shrunk(older: Snapshot, newer: Snapshot) -> Step {
         styles.push(older.styles[i].clone())
         props.push(older.props[i])
     }
-    Step { head: head, tail: tail, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: older.caret, anchor: older.anchor, page: older.page, last_start: older.last_start.clone(), last_section: older.last_section.clone() } }
+    Step { head: head, tail: tail, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: older.caret, anchor: older.anchor, page: older.page, last_start: older.last_start.clone(), last_section: older.last_section.clone(), sheet_styles: older.sheet_styles.clone(), styled: older.styled.clone(), dropped: older.dropped.clone() } }
 }
 
 /// The whole of `step`, given the whole of the step above it.
@@ -78,7 +82,7 @@ priv fn widened(step: Step, newer: Snapshot) -> Step {
         props.push(newer.props[i])
     }
     let s = step.state
-    Step { head: 0, tail: 0, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: s.caret, anchor: s.anchor, page: s.page, last_start: s.last_start.clone(), last_section: s.last_section.clone() } }
+    Step { head: 0, tail: 0, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: s.caret, anchor: s.anchor, page: s.page, last_start: s.last_start.clone(), last_section: s.last_section.clone(), sheet_styles: s.sheet_styles.clone(), styled: s.styled.clone(), dropped: s.dropped.clone() } }
 }
 
 /// Puts `now` on top, dropping the oldest step once there are `UNDO_LIMIT`.

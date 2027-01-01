@@ -1,0 +1,129 @@
+namespace redink
+
+// What the last layout worked out that still holds after an edit. How each byte of a
+// paragraph looks is most of the work of laying a long document out again, and typing
+// changes one paragraph, so the others' are handed on as they are.
+
+/// True when the styles and document settings that a paragraph's look comes from are the
+/// same in both texts.
+priv fn same_styling(text: Rich, before: Rich) -> bool {
+    let a = text.sheet.list.len()
+    if a != before.sheet.list.len() { return false }
+    for i in 0..a {
+        if text.sheet.list[i].id != before.sheet.list[i].id || text.sheet.list[i].based_on != before.sheet.list[i].based_on { return false }
+        if text.sheet.list[i].ppr != before.sheet.list[i].ppr || text.sheet.list[i].rpr != before.sheet.list[i].rpr { return false }
+        if text.sheet.list[i].is_default != before.sheet.list[i].is_default { return false }
+    }
+    if text.sheet.rpr_default != before.sheet.rpr_default || text.sheet.ppr_default != before.sheet.ppr_default { return false }
+    if text.sheet.major_font != before.sheet.major_font || text.sheet.minor_font != before.sheet.minor_font { return false }
+    // A comment may start in one paragraph and end in another.
+    if !text.sheet.comments.is_empty() || !before.sheet.comments.is_empty() { return false }
+    if text.sheet.changes.len() != before.sheet.changes.len() { return false }
+    for i in 0..text.sheet.changes.len() {
+        if text.sheet.changes[i].deleted != before.sheet.changes[i].deleted { return false }
+    }
+    // The text's formats are numbers into these lists, which an edit only adds to.
+    if text.formats.len() < before.formats.len() || text.paras.len() < before.paras.len() { return false }
+    for i in 0..before.formats.len() {
+        if text.formats[i].flags != before.formats[i].flags || text.formats[i].set != before.formats[i].set || text.formats[i].size != before.formats[i].size { return false }
+        if text.formats[i].rpr != before.formats[i].rpr || text.formats[i].note != before.formats[i].note { return false }
+        if text.formats[i].change != before.formats[i].change || text.formats[i].math != before.formats[i].math { return false }
+    }
+    for i in 0..before.paras.len() {
+        if text.paras[i].style != before.paras[i].style || text.paras[i].rest != before.paras[i].rest || text.paras[i].cell != before.paras[i].cell { return false }
+    }
+    true
+}
+
+priv fn unchanged_row(text: Rich, p: u64, before: Rich, q: u64) -> bool {
+    text.props[p] == before.props[q] && text.paragraphs[p] == before.paragraphs[q] && text.styles[p].len() == before.styles[q].len() && equal_numbers(text.styles[p], before.styles[q])
+}
+
+priv fn equal_numbers(a: Vec<u32>, b: Vec<u32>) -> bool {
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// A paragraph whose look rests on more than itself: a table cell, a picture's size, or
+/// a note's number, which counts the notes before it.
+priv fn stands_alone(text: Rich, p: u64) -> bool {
+    text.cell_of(p) == 0 && !text.paragraphs[p].contains(PICTURE) && !text.paragraphs[p].contains(NOTE_MARK)
+}
+
+/// For each paragraph of `text`, the row of `rows`, which were made for `before` with the
+/// same fonts, that is still right for it; an empty row where there is none. `from` is
+/// given, for each paragraph, one more than the number it had in `before`, or 0.
+pub fn kept_rows(text: Rich, before: Rich, mut rows: Vec<Vec<Ink>>, mut from: Vec<u64>) -> Vec<Vec<Ink>> {
+    let out: Vec<Vec<Ink>> = []
+    let now = text.paragraphs.len()
+    let was = before.paragraphs.len()
+    if rows.len() != was || !same_styling(text, before) { return move out }
+    let least = if now < was { now } else { was }
+    // An edit changes one stretch: what is before it keeps its place, what is after it
+    // moves by as many paragraphs as were added or removed.
+    let head: u64 = 0
+    while head < least && unchanged_row(text, head, before, head) { head += 1 }
+    let tail: u64 = 0
+    while head + tail < least && unchanged_row(text, now - 1 - tail, before, was - 1 - tail) { tail += 1 }
+    for p in 0..now {
+        let row: Vec<Ink> = []
+        let had: u64 = 0
+        if (p < head || p >= now - tail) && stands_alone(text, p) {
+            let q = if p < head { p } else { was - (now - p) }
+            row = std.mem.replace(mut rows[q], [])
+            had = q + 1
+        }
+        from.push(had)
+        out.push(move row)
+    }
+    move out
+}
+
+/// The lines of a layout as they were broken, before pages: the looks they were broken
+/// with, and the width of the text.
+pub struct Wraps {
+    pub looks: Vec<ParaLook> = [],
+    pub lines: Vec<Line> = [],
+    pub width: f32 = 0.0,
+}
+
+/// True when two looks break the same text into the same lines: what `wrap` reads of them.
+priv fn wraps_alike(a: ParaLook, b: ParaLook) -> bool {
+    if a.left != b.left || a.first != b.first || a.right != b.right || a.align != b.align { return false }
+    if a.cell_w != b.cell_w || a.cell_x != b.cell_x || a.area != b.area { return false }
+    if a.tabs.count != b.tabs.count || a.tabs.every != b.tabs.every { return false }
+    for i in 0..a.tabs.count {
+        if a.tabs.stops[i].at != b.tabs.stops[i].at || a.tabs.stops[i].kind != b.tabs.stops[i].kind || a.tabs.stops[i].leader != b.tabs.stops[i].leader { return false }
+    }
+    true
+}
+
+/// `wrap`, taking the lines of the paragraphs that `from` (see `kept_rows`) says are as
+/// they were, and that still look alike, from `was`. Leaves `was` with this layout's.
+pub fn wrap_again(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max: f32, w: Widths, from: Vec<u64>, mut was: Wraps) -> Vec<Line> {
+    // Where each earlier paragraph's lines start, and after the last, where they end.
+    let starts: Vec<u64> = []
+    for i in 0..was.lines.len() {
+        while starts.len() <= was.lines[i].para { starts.push(i) }
+    }
+    while starts.len() <= was.looks.len() { starts.push(was.lines.len()) }
+    let lines: Vec<Line> = []
+    for p in 0..paragraphs.len() {
+        let had = if p < from.len() && was.width == max { from[p] } else { 0u64 }
+        if had != 0 && had <= was.looks.len() && p < looks.len() && wraps_alike(looks[p], was.looks[had - 1]) {
+            for i in starts[had - 1]..starts[had] {
+                let line = was.lines[i]
+                line.para = p
+                lines.push(line)
+            }
+        } else {
+            wrap_one(mut lines, paragraphs, inks, looks, p, max, w)
+        }
+    }
+    was.lines = lines.clone()
+    was.looks = looks.clone()
+    was.width = max
+    move lines
+}

@@ -1,0 +1,89 @@
+namespace redink
+
+// Exports to other formats (docs/word-analysis.md §61).
+
+priv fn two_lines() -> Editor {
+    let lines: Vec<str> = ["Caf\u{e9} {a\\b} <x>", "Second"]
+    Editor.open(lines)
+}
+
+test "plain text keeps the characters, CR LF lines and list markers" {
+    let e = two_lines()
+    assert e.text_file() == "\u{feff}Caf\u{e9} {a\\b} <x>\r\nSecond\r\n"
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.toggle_list(NUMBERS)
+    assert e.text_file().contains("\r\n1. Second\r\n")
+}
+
+test "a table row is one line of plain text, its cells a tab apart" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        s.ed.insert_table(2, 2, 9000)
+        s.ed.insert("a")
+        s.ed.tab(false)
+        s.ed.insert("b")
+        assert Editor.open_rich(s.body_rich()).text_file().contains("a\tb\r\n")
+    }
+}
+
+test "rich text escapes what it must and numbers other characters" {
+    let out = two_lines().rtf_file(PageSetup {})
+    assert out.starts_with("{\\rtf1\\ansi")
+    assert out.contains("Caf\\u233? \\{a\\\\b\\} <x>")
+    assert out.contains("\\paperw12240\\paperh15840")
+    assert out.ends_with("\\par}\r\n")
+}
+
+test "a web page has the text, its title and the formatting of runs" {
+    let e = two_lines()
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.place(Pos { para: 1, off: 6 }, true)
+    e.toggle(BOLD)
+    let out = e.web_page(PageSetup {}, "Letter & more")
+    assert out.contains("<title>Letter &amp; more</title>")
+    assert out.contains("Caf\u{e9} {a\\b} &lt;x&gt;")
+    assert out.contains("<b>")
+}
+
+test "an export writes a copy with its own ending and leaves the document as it was" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        apply(mut s, 0, Act.Type { text: "kept" })
+        export_copy(mut s, EXPORT_TEXT, "letter.docx")
+        assert std.sys.Fs.exists("letter.docx.txt")?
+        assert !std.sys.Fs.exists("letter.docx")?
+        assert s.path.is_empty() && s.modified()
+        export_copy(mut s, EXPORT_WEB, "letter.HTML")
+        assert std.sys.Fs.exists("letter.HTML")?
+        export_copy(mut s, EXPORT_RICH, "letter")
+        assert std.sys.Fs.exists("letter.rtf")?
+    }
+}
+
+test "a template opens as a new document, and saves as a document" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        apply(mut s, 0, Act.Type { text: "Dear reader" })
+        export_copy(mut s, EXPORT_TEMPLATE, "letter")
+        let next = blank()
+        load(mut next, "letter.dotx")
+        assert next.path.is_empty() && !next.modified()
+        assert next.ed.paragraphs[0] == "Dear reader"
+        save_to(mut next, "from.docx")
+        let saved = std.sys.Fs.read("from.docx")?
+        let again = as_template(saved.view_of(), true)?
+        assert !std.bytes.eq(again.view_of(), saved.view_of())
+    }
+}
+
+test "a floating picture goes into the web page and the rich text" {
+    let e = pictured()?
+    let at = Pos { para: 0, off: 1 }
+    e.place(at, false)
+    e.place(Pos { para: 0, off: 4 }, true)
+    let inline = e.drawing_of(e.formats[e.styles[0][1].to_u64()].pic)
+    assert e.float_inline(at, reflowed(inline, FLOW_SQUARE, 0, 0) ?? "") == 1
+    let page = e.web_page(PageSetup {}, "t")
+    assert page.contains("<img src=\"data:image/png;base64,") && page.contains("ab")
+    assert e.rtf_file(PageSetup {}).contains("{\\pict\\pngblip")
+}

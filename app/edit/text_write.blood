@@ -1,0 +1,81 @@
+namespace redink
+
+// Writing the document as plain text: UTF-8 with a byte order mark, lines ending in CR LF.
+// Lists keep their markers, a table row is one line with a tab between its cells, and
+// footnotes follow the text. Word writes much the same in Windows-1252, but ends each
+// cell with a lone CR and adds the header's text (docs/evidence/experiment_export.ps1).
+
+/// The characters of `text` that are text anywhere.
+priv fn plain_chars(text: str) -> str {
+    text.replace(PAGE_BREAK, "").replace(COLUMN_BREAK, "").replace(PICTURE, "").replace("\n", "\r\n")
+}
+
+/// Paragraph `i` with its note numbers written in.
+priv fn text_line(f: Fragment, i: u64, notes: Vec<ExportNote>, places: Vec<u64>) -> str {
+    let text = f.paragraphs[i]
+    let out = ""
+    let from: u64 = 0
+    let off: u64 = 0
+    while off < text.len() {
+        let to = next_off(text, off)
+        if text[off..to] == NOTE_MARK {
+            out.push(text[from..off])
+            let place = places[(f.styles[i][off] & 0x7FFFFFFFu32).to_u64()]
+            if place != 0 { out.push("[${note_label(notes[place - 1].end, notes[place - 1].number)}]") }
+            from = to
+        }
+        off = to
+    }
+    out.push(text[from..text.len()])
+    plain_chars(out)
+}
+
+/// The list marker of each paragraph, empty for those outside lists.
+priv fn marker_texts(e: Editor) -> Vec<str> {
+    let text = e.rich()
+    let out: Vec<str> = []
+    for _ in 0..text.paragraphs.len() { out.push("") }
+    let (looks, inks) = rich_looks(text)
+    let marks = list_marks(text, mut looks, inks, helvetica_widths())
+    for i in 0..marks.len() {
+        let m = marks[i].text.clone()
+        out[marks[i].para] = if m == "\u{2022}" || m == SQUARE || m == "o" { "*" } else { move m }
+    }
+    move out
+}
+
+/// The whole document as plain text.
+pub fn Editor.text_file(e: Editor) -> str {
+    let f = e.whole()
+    let markers = marker_texts(e)
+    let (notes, places) = export_notes(e, f)
+    let out = "\u{feff}"
+    let before: u64 = 0
+    for i in 0..f.paragraphs.len() {
+        let cell = f.paras[f.props[i].to_u64()].cell
+        if i > 0 {
+            let same_cell = cell != 0 && cell == before
+            let same_row = cell != 0 && before != 0 && e.sheet.tables.cells[cell - 1].table == e.sheet.tables.cells[before - 1].table && e.sheet.tables.cells[cell - 1].row == e.sheet.tables.cells[before - 1].row
+            out.push(if same_cell { " " } else if same_row { "\t" } else { "\r\n" })
+        }
+        before = cell
+        let line = text_line(f, i, notes, places)
+        if !markers[i].is_empty() {
+            out.push(markers[i])
+            out.push(" ")
+        }
+        out.push(line)
+    }
+    out.push("\r\n")
+    for i in 0..notes.len() {
+        let inner = Editor.open_rich(notes[i].text.clone()).whole()
+        out.push("\r\n[${note_label(notes[i].end, notes[i].number)}]")
+        for k in 0..inner.paragraphs.len() {
+            let line = plain_chars(inner.paragraphs[k].replace(NOTE_MARK, ""))
+            out.push(" ")
+            out.push(line)
+            out.push("\r\n")
+        }
+    }
+    move out
+}

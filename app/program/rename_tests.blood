@@ -1,0 +1,27 @@
+namespace redink
+
+// Renaming the document.
+
+test "a name is taken as Windows takes it" {
+    assert (usable_name("  Report 2027.docx ") ?? "") == "Report 2027"
+    assert (usable_name("a.b") ?? "") == "a.b"
+    assert usable_name("") is .None && usable_name("a/b") is .None && usable_name("what?") is .None
+    assert usable_name("..") is .None && usable_name("con") is .None && usable_name("LPT1.old") is .None
+    assert document_name("") == "Document1" && document_name("C:\\files\\letter.docx") == "letter"
+    assert folder_part("C:\\files\\letter.docx") == "C:\\files\\" && folder_part("letter.docx") == ""
+}
+
+test "a saved file is renamed, and never onto another" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("first.docx", std.bytes.of_str("one"))?
+        std.sys.Fs.write("other.docx", std.bytes.of_str("two"))?
+        s.path = "first.docx"
+        s.dialog.kind = DIALOG_RENAME
+        rename_file(mut s, "other")
+        assert s.path == "first.docx" && s.dialog.kind == DIALOG_RENAME && std.sys.Fs.read("other.docx")?.len() == 3
+        rename_file(mut s, "second")
+        assert s.path == "second.docx" && s.dialog.kind == DIALOG_NONE
+        assert std.sys.Fs.exists("second.docx")? && !std.sys.Fs.exists("first.docx")?
+    }
+}

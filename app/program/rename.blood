@@ -1,0 +1,90 @@
+namespace redink
+
+// Renaming the document from its name at the top of the window (docs/word-analysis.md
+// section 60). A saved file is renamed where it is; a document never saved goes to Save As
+// with the name typed.
+
+priv const FORBIDDEN: str = "\\/:*?\"<>|"
+priv const LONGEST_NAME: u64 = 200
+
+/// What the document is called, without its ending.
+pub fn document_name(path: str) -> str {
+    if path.is_empty() { return "Document1" }
+    let name = file_name(path, "docx")
+    name[0..name.len() - 5].clone()
+}
+
+/// The folder part of `path`, with its last separator.
+pub fn folder_part(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == 0x5Cu8 || path.byte(i) == 0x2Fu8 { end = i + 1 }
+    }
+    path[0..end].clone()
+}
+
+/// Windows keeps these for its devices, with any ending.
+priv fn is_device(name: str) -> bool {
+    let stem = std.text.ascii_lower_str(name.clone())
+    if stem.contains(".") { stem = stem.split(".")[0].clone() }
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" { return true }
+    stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= 0x31u8 && stem.byte(3) <= 0x39u8
+}
+
+/// The name as typed, ready to be a file's, or nothing when Windows would not take it.
+pub fn usable_name(typed: str) -> Option<str> {
+    let name = typed.trim().clone()
+    if std.text.ascii_lower_str(name.clone()).ends_with(".docx") { name = name[0..name.len() - 5].trim().clone() }
+    if name.is_empty() || name.len() > LONGEST_NAME || name.ends_with(".") || is_device(name) { return .None }
+    for i in 0..name.len() {
+        if name.byte(i) < 0x20u8 { return .None }
+        for k in 0..FORBIDDEN.len() {
+            if name.byte(i) == FORBIDDEN.byte(k) { return .None }
+        }
+    }
+    .Some(move name)
+}
+
+/// Gives the saved file another name in its folder. The dialog stays when it cannot.
+pub fn rename_file(mut s: State, name: str) needs { std.sys.Fs } {
+    let target = "${folder_part(s.path)}${name}.docx"
+    if target == s.path {
+        s.dialog.kind = DIALOG_NONE
+        return
+    }
+    // Windows takes names that differ only in case for the same file.
+    let recased = std.text.ascii_lower_str(target.clone()) == std.text.ascii_lower_str(s.path.clone())
+    if !recased && !((try std.sys.Fs.exists(target)) is .Ok(false)) {
+        s.status = "Not renamed: ${name}.docx is already in that folder"
+        return
+    }
+    if (try std.sys.Fs.rename(s.path, target)) is .Err(_) {
+        s.status = "Could not rename the file. Is it open in another program?"
+        return
+    }
+    s.path = move target
+    // The recovery copy, when there is one, must lead to the new name.
+    if !s.recovery.is_empty() && (try std.sys.Fs.exists("${s.recovery}.source")) is .Ok(true) {
+        if (try std.sys.Fs.write("${s.recovery}.source", std.bytes.of_str(s.path))) is .Err(_) {
+            s.status = "Renamed, but the recovery copy still has the old name. Save your work."
+            s.dialog.kind = DIALOG_NONE
+            return
+        }
+    }
+    s.status = "Renamed to ${name}.docx"
+    s.dialog.kind = DIALOG_NONE
+}
+
+/// OK in the Rename dialog.
+pub fn rename_ok(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let .Some(name) = usable_name(s.dialog.text[0]) else {
+        s.status = "Type a file name, without \\ / : * ? \" < > |"
+        return
+    }
+    if s.path.is_empty() {
+        s.dialog.kind = DIALOG_NONE
+        choose_save_as(mut s, "${name}.docx")
+        return
+    }
+    rename_file(mut s, name)
+}

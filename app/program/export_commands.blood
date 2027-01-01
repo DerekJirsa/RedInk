@@ -1,0 +1,62 @@
+namespace redink
+
+// Writing a copy of the document in another format. The open document, its name and
+// whether it has unsaved changes stay as they were.
+
+pub const EXPORT_TEXT: u8 = 1
+pub const EXPORT_WEB: u8 = 2
+pub const EXPORT_TEMPLATE: u8 = 3
+pub const EXPORT_RICH: u8 = 4
+
+priv fn ending_of(kind: u8) -> str {
+    if kind == EXPORT_TEXT { "txt" } else if kind == EXPORT_WEB { "htm" } else if kind == EXPORT_TEMPLATE { "dotx" } else { "rtf" }
+}
+
+/// The copy's bytes; `title` names a web page.
+priv fn State.export_bytes(s: State, kind: u8, title: str) -> Option<Vec<u8>> {
+    if kind == EXPORT_TEMPLATE {
+        let .Some(made) = recovery_copy(s, s.body_rich(), s.heads_now()) else { return .None }
+        let .Ok(marked) = try as_template(made.view_of(), true) else { return .None }
+        return .Some(marked.clone())
+    }
+    let body = Editor.open_rich(s.body_rich())
+    let text = if kind == EXPORT_TEXT { body.text_file() } else if kind == EXPORT_WEB { body.web_page(s.page(), title) } else { body.rtf_file(s.page()) }
+    let data: Vec<u8> = []
+    for i in 0..text.len() { data.push(text.byte(i)) }
+    .Some(move data)
+}
+
+/// Writes the copy to `path`, with the format's ending, so that an export can never
+/// overwrite a document.
+pub fn export_copy(mut s: State, kind: u8, path: str) needs { std.sys.Fs } {
+    let ending = ".${ending_of(kind)}"
+    let lower = std.text.ascii_lower_str(path)
+    let target = if lower.ends_with(ending) || (kind == EXPORT_WEB && lower.ends_with(".html")) { path.clone() } else { "${path}${ending}" }
+    let parts = target.replace("\\", "/").split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dotted = if lower.ends_with(".html") { 5u64 } else { ending.len() }
+    let title = name[0..name.len() - dotted].clone()
+    let .Some(data) = s.export_bytes(kind, title) else {
+        s.status = "Not exported: the document could not be written"
+        return
+    }
+    if (try std.sys.Fs.write(target, data)) is .Err(_) {
+        s.status = "Could not write ${target}. Is it open in another program?"
+        return
+    }
+    s.status = "Exported to ${target}"
+}
+
+pub fn choose_export_copy(mut s: State, kind: u8) needs { ui.desktop.Host, std.sys.Fs } {
+    let title = if kind == EXPORT_TEXT { "Export as Plain Text" } else if kind == EXPORT_WEB { "Export as Web Page" } else if kind == EXPORT_TEMPLATE { "Export as Word Template" } else { "Export as Rich Text" }
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some(title),
+        default_name: .Some(file_name(s.path, ending_of(kind))),
+        allowed_extensions: [ending_of(kind)],
+    })
+    match picked {
+        .Ok(.Some(path)) => export_copy(mut s, kind, path),
+        .Ok(.None) => s.status = "Export cancelled",
+        .Err(_) => s.status = "The Save dialog could not be shown",
+    }
+}

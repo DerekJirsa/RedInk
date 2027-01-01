@@ -1,0 +1,142 @@
+namespace redink
+
+// The theme's colours, Word's lighter and darker versions of them, and how a colour that
+// follows the theme is written. Measured in `docs/evidence/experiment_text_styles.ps1`.
+//
+// Such a colour travels through the program as one text, its spec: the six digits that it
+// is today, then for a theme colour its name, and for a lighter or darker one `T` (tint)
+// or `S` (shade) with Word's two digits: "D9E2F3/accent1/T/33". Plain digits are a spec
+// too.
+
+/// The ten colours of the palette, in its order.
+pub const THEME_NAMES: [str; 10] = ["background1", "text1", "background2", "text2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+/// Where each of them stands in a theme's colour scheme.
+priv const SCHEME_NAMES: [str; 10] = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+/// Office's theme of 2013 to 2022, for a document that has none.
+pub const OFFICE_THEME: [u32; 10] = [0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]
+
+priv const HEX_DIGITS: str = "0123456789ABCDEF"
+
+pub fn hex_two(value: u32) -> str {
+    let high = ((value >> 4u32) & 15u32).to_u64()
+    let low = (value & 15u32).to_u64()
+    "${HEX_DIGITS[high..high + 1]}${HEX_DIGITS[low..low + 1]}"
+}
+
+pub fn hex_six(rgb: u32) -> str { "${hex_two((rgb >> 16u32) & 255u32)}${hex_two((rgb >> 8u32) & 255u32)}${hex_two(rgb & 255u32)}" }
+
+/// The number of hex digits; other characters count as zero.
+pub fn hex_value(text: str) -> u32 {
+    let out: u32 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }
+        out = out * 16u32 + digit.to_u32()
+    }
+    out
+}
+
+/// The palette's ten colours from a `theme.xml`; empty when it states no scheme.
+pub fn theme_colors(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let open = text.find("<a:clrScheme") catch { _ => return move out }
+    let close = text.find("</a:clrScheme>") catch { _ => return move out }
+    if close < open { return move out }
+    let scheme = "${text[open..close]}</a:clrScheme>"
+    for i in 0..10u64 {
+        let slot = child(scheme, SCHEME_NAMES[i])
+        let found = attr_of(child(slot, "srgbClr"), "val") ?? (attr_of(child(slot, "sysClr"), "lastClr") ?? "")
+        out.push(if found.len() == 6 { hex_value(found) } else { OFFICE_THEME[i] })
+    }
+    move out
+}
+
+/// Colour `i` of the palette in `theme`, Office's where the document states none.
+pub fn theme_rgb(theme: Vec<u32>, i: u64) -> u32 { if i < theme.len() { theme[i] } else { OFFICE_THEME[i] } }
+
+priv fn tone_of(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255u32).to_u64().to_f64().to_f32() / 255.0 }
+
+priv fn byte_of(x: f32) -> u32 {
+    // Word drops the fraction.
+    let v = x * 255.0 + 0.02
+    if v <= 0.0 { return 0u32 }
+    if v >= 255.0 { return 255u32 }
+    v.to_f64().to_u64().to_u32()
+}
+
+priv fn hue_part(p: f32, q: f32, turn: f32) -> f32 {
+    let t = if turn < 0.0 { turn + 1.0 } else if turn > 1.0 { turn - 1.0 } else { turn }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+priv fn lightness(rgb: u32) -> f32 {
+    let r = tone_of(rgb, 16u32)
+    let g = tone_of(rgb, 8u32)
+    let b = tone_of(rgb, 0u32)
+    let most = if r > g { if r > b { r } else { b } } else if g > b { g } else { b }
+    let least = if r < g { if r < b { r } else { b } } else if g < b { g } else { b }
+    (most + least) / 2.0
+}
+
+/// `rgb` tinted or shaded by `amount` of 255, which changes its lightness only.
+pub fn theme_shade(rgb: u32, tint: bool, amount: u32) -> u32 {
+    let r = tone_of(rgb, 16u32)
+    let g = tone_of(rgb, 8u32)
+    let b = tone_of(rgb, 0u32)
+    let most = if r > g { if r > b { r } else { b } } else if g > b { g } else { b }
+    let least = if r < g { if r < b { r } else { b } } else if g < b { g } else { b }
+    let light = (most + least) / 2.0
+    let spread = most - least
+    let hue: f32 = 0.0
+    let full: f32 = 0.0
+    if spread > 0.0 {
+        full = if light > 0.5 { spread / (2.0 - most - least) } else { spread / (most + least) }
+        hue = if most == r { (g - b) / spread + (if g < b { 6.0f32 } else { 0.0f32 }) } else if most == g { (b - r) / spread + 2.0 } else { (r - g) / spread + 4.0 }
+        hue = hue / 6.0
+    }
+    let part = amount.to_u64().to_f64().to_f32() / 255.0
+    let next = if tint { light * part + (1.0 - part) } else { light * part }
+    let q = if next < 0.5 { next * (1.0 + full) } else { next + full - next * full }
+    let p = 2.0 * next - q
+    (byte_of(hue_part(p, q, hue + 1.0 / 3.0)) << 16u32) | (byte_of(hue_part(p, q, hue)) << 8u32) | byte_of(hue_part(p, q, hue - 1.0 / 3.0))
+}
+
+/// The spec of colour `column` of the palette in row `row`: 0 is the colour itself, and
+/// the five below it are lighter or darker, as its lightness asks.
+pub fn theme_spec(theme: Vec<u32>, column: u64, row: u64) -> str {
+    let base = theme_rgb(theme, column)
+    let name = THEME_NAMES[column]
+    if row == 0 { return "${hex_six(base)}/${name}" }
+    let light = lightness(base)
+    let tints: [bool; 5] = [true, true, true, false, false]
+    let usual: [u32; 5] = [0x33, 0x66, 0x99, 0xBF, 0x7F]
+    let white: [u32; 5] = [0xF2, 0xD8, 0xBF, 0xA5, 0x7F]
+    let black: [u32; 5] = [0x7F, 0xA5, 0xBF, 0xD8, 0xF2]
+    let pale: [u32; 5] = [0xE5, 0xBF, 0x7F, 0x3F, 0x19]
+    let k = row - 1
+    let (tint, amount): (bool, u32) = if light >= 0.999 { (false, white[k]) } else if light <= 0.001 { (true, black[k]) } else if light > 0.8 { (false, pale[k]) } else { (tints[k], usual[k]) }
+    let mark = if tint { "T" } else { "S" }
+    "${hex_six(theme_shade(base, tint, amount))}/${name}/${mark}/${hex_two(amount)}"
+}
+
+/// The six digits, or "auto", of a spec.
+pub fn spec_rgb(spec: str) -> str {
+    let at = spec.find("/") catch { _ => return spec.clone() }
+    spec[0..at].clone()
+}
+
+/// The attributes that make `w:color` (with `fill` false) or `w:shd` follow the theme.
+pub fn spec_theme(spec: str, prefix: str, fill: bool) -> str {
+    let parts = spec.split("/")
+    if parts.len() < 2 { return "" }
+    let (color_key, tint_key, shade_key): (str, str, str) = if fill { ("themeFill", "themeFillTint", "themeFillShade") } else { ("themeColor", "themeTint", "themeShade") }
+    let out = " ${prefix}:${color_key}=\"${parts[1]}\""
+    if parts.len() == 4 {
+        let key = if parts[2] == "T" { tint_key } else { shade_key }
+        out.push(" ${prefix}:${key}=\"${parts[3]}\"")
+    }
+    move out
+}

@@ -1,0 +1,71 @@
+namespace redink
+
+/// What typing `text` one character at a time leaves, with corrections; '\n' is Enter.
+priv fn typed_by_hand(text: str) -> Editor {
+    let e = Editor.open([""])
+    for c in text.chars() {
+        let code: u32 = c
+        let one = std.text.from_scalar(code)
+        if one == "\n" {
+            if !e.autotype_enter() { e.enter() }
+        } else {
+            e.insert(one.clone())
+            e.autotype(one)
+        }
+    }
+    e
+}
+
+priv fn first(text: str) -> str { typed_by_hand(text).paragraphs[0].clone() }
+
+test "quotes curl" {
+    assert first("he said \"yes\" and 'no'") == "He said \u{201C}yes\u{201D} and \u{2018}no\u{2019}"
+    assert first("It's fine") == "It\u{2019}s fine"
+}
+
+test "signs and fractions" {
+    assert first("A (c) (r) (tm) ... --> ") == "A \u{A9} \u{AE} \u{2122} \u{2026} \u{2192} "
+    assert first("Add 1/2 and 3/4 ") == "Add \u{BD} and \u{BE} "
+}
+
+test "dashes" {
+    assert first("One - two ") == "One \u{2013} two "
+    assert first("One -- two ") == "One \u{2013} two "
+    assert first("Wait--here ") == "Wait\u{2014}here "
+}
+
+test "capitals and slips" {
+    assert first("hello. next one. ") == "Hello. Next one. "
+    assert first("On monday i saw teh THis ") == "On Monday I saw the This "
+    assert first("hELLO there ") == "Hello there "
+    assert first("Use e.g. this ") == "Use e.g. this "
+}
+
+test "an ordinal is raised" {
+    let e = typed_by_hand("The 1st 2nd 13th ")
+    e.place(Pos { para: 0, off: 7 }, false)
+    assert e.shown_mark(MARK_SUPER)
+    e.place(Pos { para: 0, off: 5 }, false)
+    assert !e.shown_mark(MARK_SUPER)
+}
+
+test "undo takes back only the correction" {
+    let e = typed_by_hand("teh ")
+    assert e.paragraphs[0] == "The "
+    e.undo()
+    assert e.paragraphs[0] == "teh "
+}
+
+test "a star and a space start a list" {
+    let e = typed_by_hand("* item\nmore ")
+    assert e.paragraphs[0] == "Item" && e.paragraphs[1] == "More "
+    assert e.list_kind(0) == BULLETS && e.list_kind(1) == BULLETS
+    let n = typed_by_hand("1. one ")
+    assert n.list_kind(0) == NUMBERS && n.paragraphs[0] == "One "
+}
+
+test "three hyphens and enter draw a line" {
+    let e = typed_by_hand("Title\n---\n")
+    assert e.paragraphs.len() == 2 && e.paragraphs[1] == ""
+    assert e.paras[e.props[0].to_u64()].rest.contains("w:bottom")
+}

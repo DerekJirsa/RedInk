@@ -100,6 +100,8 @@ pub struct Ink {
     /// For a note's place in the text: its number, and whether it is an endnote's.
     pub note: u64 = 0,
     pub roman: bool = false,
+    /// Outline, shadow and glow.
+    pub fx: Effects = Effects {},
 }
 
 /// How wide a note's number is drawn: digits are all this wide, and roman ones narrower.
@@ -339,24 +341,27 @@ priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p:
 /// starts a new line.
 pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max: f32, w: Widths) -> Vec<Line> {
     let lines: Vec<Line> = []
-    for p in 0..paragraphs.len() {
-        let length = paragraphs[p].len()
-        let look = look_at(looks, p)
-        let across = if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { max }
-        let limit = across - look.right
-        let start: u64 = 0
-        loop {
-            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w)
-            let line = finished(paragraphs, inks, look, limit, across, w, p, start, end, hard >= 2u8)
-            line.column_break = hard == 3u8
-            lines.push(line)
-            // A page break at the very end of a paragraph leaves nothing for another line.
-            if hard == 0u8 && next >= length { break }
-            start = next
-            if hard == 2u8 && start == length { break }
-        }
-    }
+    for p in 0..paragraphs.len() { wrap_one(mut lines, paragraphs, inks, looks, p, max, w) }
     lines
+}
+
+/// Adds the lines of paragraph `p` to `lines`.
+pub fn wrap_one(mut lines: Vec<Line>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, p: u64, max: f32, w: Widths) {
+    let length = paragraphs[p].len()
+    let look = look_at(looks, p)
+    let across = if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { max }
+    let limit = across - look.right
+    let start: u64 = 0
+    loop {
+        let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w)
+        let line = finished(paragraphs, inks, look, limit, across, w, p, start, end, hard >= 2u8)
+        line.column_break = hard == 3u8
+        lines.push(line)
+        // A page break at the very end of a paragraph leaves nothing for another line.
+        if hard == 0u8 && next >= length { break }
+        start = next
+        if hard == 2u8 && start == length { break }
+    }
 }
 
 priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limit: f32, margin: f32, w: Widths, p: u64, start: u64, end: u64, breaks: bool) -> Line {
@@ -1076,6 +1081,13 @@ priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, librar
 
 /// `rich_looks` with the fonts that have been loaded.
 pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
+    let none: Vec<Vec<Ink>> = []
+    rich_looks_over(text, library, mut none)
+}
+
+/// `rich_looks_in`, taking a paragraph's bytes from `ready` where it has them; see
+/// `kept_rows`.
+pub fn rich_looks_over(text: Rich, library: Vec<Family>, mut ready: Vec<Vec<Ink>>) -> (Vec<ParaLook>, Vec<Vec<Ink>>) {
     let runs: Vec<RunLook> = []
     for i in 0..text.formats.len() { runs.push(run_of(text.formats[i].rpr)) }
     let by_para: Vec<ParaLook> = []
@@ -1152,11 +1164,17 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             look.merged = merges[cell - 1]
         }
         looks.push(look)
+        if p < ready.len() && !ready[p].is_empty() {
+            if displayed_equation(text, p) { looks[p].align = 1 }
+            inks.push(std.mem.replace(mut ready[p], []))
+            continue
+        }
         let row: Vec<Ink> = []
         // Runs of one format share their look.
         let last: u64 = text.formats.len()
         let ink = Ink {}
         let deco = Deco {}
+        let fx = Effects {}
         let chars = text.paragraphs[p]
         let code: u32 = 0
         for k in 0..text.styles[p].len() {
@@ -1195,6 +1213,7 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                     if text.sheet.find(runs[n].style) is .Some(at) { apply_deco(mut deco, text.sheet.list[at].rpr) }
                 }
                 apply_deco(mut deco, text.formats[n].rpr)
+                fx = effects_of(text.formats[n].rpr, text.sheet.theme)
             }
             // All bytes of a character look as its first says.
             if k < chars.len() && chars.is_char_boundary(k) {
@@ -1203,7 +1222,9 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                     code = scalar
                 }
             }
-            row.push(decorated(ink, deco, code))
+            let look_here = decorated(ink, deco, code)
+            look_here.fx = fx
+            row.push(look_here)
         }
         if !library.is_empty() {
             let kind = text.props[p].to_u64()
@@ -1219,8 +1240,9 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             if !is_picture_at(line, k) { continue }
             let number = text.formats[text.styles[p][k].to_u64()].pic
             if number == 0 || number > text.sheet.pictures.len() { continue }
-            let wide = text.sheet.pictures[number - 1].cx.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
-            let tall = text.sheet.pictures[number - 1].cy.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+            let (cx, cy) = box_size(text.sheet.pictures[number - 1].look, text.sheet.pictures[number - 1].cx, text.sheet.pictures[number - 1].cy)
+            let wide = cx.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+            let tall = cy.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
             // Word widens a table to hold a picture; RedInk shrinks the picture.
             if look.cell_w > 0.0 && wide > look.cell_w {
                 tall = tall * look.cell_w / wide

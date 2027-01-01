@@ -426,7 +426,7 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
     if before(e.anchor, e.caret) { (e.anchor, e.caret) } else { (e.caret, e.anchor) }
 }
 
-priv fn Editor.snapshot(e: Editor) -> Snapshot {
+fn Editor.snapshot(e: Editor) -> Snapshot {
     Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone(), last_section: e.sheet.last_section.clone() }
 }
 
@@ -441,6 +441,11 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.page = s.page
     e.sheet.last_start = s.last_start.clone()
     e.sheet.last_section = s.last_section.clone()
+    if !s.sheet_styles.is_empty() {
+        e.sheet.list = s.sheet_styles.clone()
+        e.sheet.styled = s.styled.clone()
+        e.sheet.dropped = s.dropped.clone()
+    }
     e.typing = false
 }
 
@@ -465,15 +470,29 @@ pub fn Editor.set_page(mut e: Editor, page: PageSetup) {
     e.fit_tables(from, e.paragraphs.len(), before, page.text_twips())
 }
 
+/// `step` holding the style definitions as they are now.
+priv fn Editor.with_styles_of(e: Editor, move step: Snapshot) -> Snapshot {
+    step.sheet_styles = e.sheet.list.clone()
+    step.styled = e.sheet.styled.clone()
+    step.dropped = e.sheet.dropped.clone()
+    move step
+}
+
 pub fn Editor.undo(mut e: Editor) {
     let .Some(last) = e.undone.pop() else { return }
-    e.redone.push(e.snapshot())
+    let now = e.snapshot()
+    if !last.sheet_styles.is_empty() { now = e.with_styles_of(move now) }
+    e.redone.push(move now)
     e.restore(last)
 }
 
+pub fn Editor.can_redo(e: Editor) -> bool { e.redone.len() > 0 }
+
 pub fn Editor.redo(mut e: Editor) {
     let .Some(next) = e.redone.pop() else { return }
-    e.undone.push(e.snapshot())
+    let now = e.snapshot()
+    if !next.sheet_styles.is_empty() { now = e.with_styles_of(move now) }
+    e.undone.push(move now)
     e.restore(next)
 }
 
@@ -869,6 +888,28 @@ pub fn Editor.copied(e: Editor) -> Fragment {
     f.links = e.sheet.links.clone()
     for i in 0..e.sheet.fields.len() { f.fields.push(DocField { head: e.sheet.fields[i].head.clone(), tail: e.sheet.fields[i].tail.clone() }) }
     f
+}
+
+/// The whole document as it reads, without what tracked changes deleted: what the
+/// exports write.
+pub fn Editor.whole(e: Editor) -> Fragment {
+    let f = Fragment { origin: e.sheet.origin }
+    for p in 0..e.paragraphs.len() {
+        let length = e.paragraphs[p].len()
+        f.paragraphs.push(e.kept_text(p, 0, length))
+        let row: Vec<u32> = []
+        for k in 0..length {
+            if !e.is_deleted(p, k) { row.push(e.styles[p][k]) }
+        }
+        row.push(e.styles[p][length])
+        f.styles.push(move row)
+        f.props.push(e.props[p])
+    }
+    f.formats = e.formats.clone()
+    f.paras = e.paras.clone()
+    f.pictures = e.sheet.pictures.clone()
+    f.links = e.sheet.links.clone()
+    move f
 }
 
 /// Set on a format number in a copy that takes a part of a field.
@@ -1311,8 +1352,156 @@ pub fn Editor.select_word(mut e: Editor, at: Pos) {
     let to = e.caret.off
     while from > 0 && !is_blank(text[prev_off(text, from)..from]) { from = prev_off(text, from) }
     while to < text.len() && !is_blank(text[to..next_off(text, to)]) { to = next_off(text, to) }
+    // As in Word, the spaces after the word go with it.
+    if to > from {
+        while to < text.len() && text[to..next_off(text, to)] == " " { to = next_off(text, to) }
+    }
     e.anchor = e.beside_equation(Pos { para: e.caret.para, off: from }, false)
     e.caret = e.beside_equation(Pos { para: e.caret.para, off: to }, true)
+}
+
+/// Dragging on from a double click: the selection grows by whole words from `base`,
+/// the word first picked, to the word under `at`.
+pub fn Editor.drag_words(mut e: Editor, base_from: Pos, base_to: Pos, at: Pos) {
+    e.select_word(at)
+    let (from, to) = e.ordered()
+    if before(at, base_from) {
+        e.anchor = base_to
+        e.caret = from
+    } else {
+        e.anchor = base_from
+        e.caret = if before(to, base_to) { base_to } else { to }
+    }
+}
+
+priv fn punctuation(piece: str) -> bool { piece == "." || piece == "," || piece == ";" || piece == ":" || piece == "!" || piece == "?" }
+
+/// True when `from..to`, within one paragraph, takes whole words and not only spaces.
+priv fn Editor.whole_words(e: Editor, from: Pos, to: Pos) -> bool {
+    if from.para != to.para || from.off >= to.off { return false }
+    let text = e.paragraphs[from.para].clone()
+    let taken = text[from.off..to.off].clone()
+    if taken.replace(" ", "").is_empty() { return false }
+    let starts = from.off == 0 || is_blank(text[prev_off(text, from.off)..from.off])
+    let ends = to.off == text.len() || is_blank(text[prev_off(text, to.off)..to.off]) || is_blank(text[to.off..next_off(text, to.off)]) || punctuation(text[to.off..next_off(text, to.off)])
+    starts && ends
+}
+
+/// Smart cut, after whole words went from the caret: the space left doubled, or left
+/// before a full stop or at the end, goes too.
+priv fn Editor.tidy_spaces(mut e: Editor) {
+    let at = e.caret
+    let text = e.paragraphs[at.para].clone()
+    let left = at.off > 0 && text[prev_off(text, at.off)..at.off] == " "
+    let right = if at.off < text.len() { text[at.off..next_off(text, at.off)].clone() } else { "" }
+    if right == " " && (left || at.off == 0) {
+        e.cut(at, Pos { para: at.para, off: at.off + 1 })
+    } else if left && (right.is_empty() || punctuation(right)) {
+        e.cut(Pos { para: at.para, off: at.off - 1 }, at)
+    }
+}
+
+/// Backspace, Delete and Cut on a selection, with Word's smart spacing.
+pub fn Editor.smart_erase(mut e: Editor, forward: bool, word: bool) {
+    let (from, to) = e.ordered()
+    let tidy = e.has_selection() && !e.sheet.tracking && e.block() is .None && e.whole_words(from, to)
+    e.erase(forward, word)
+    if tidy { e.tidy_spaces() }
+}
+
+/// Smart paste, for words dropped from `start` to the caret: a space between them and a
+/// word they now touch.
+priv fn Editor.space_out(mut e: Editor, start: Pos) {
+    let after = e.caret
+    let text = e.paragraphs[after.para].clone()
+    if after.off > 0 && after.off < text.len() {
+        let last = text[prev_off(text, after.off)..after.off]
+        let next = text[after.off..next_off(text, after.off)]
+        if !is_blank(last) && !is_blank(next) && !punctuation(next) {
+            e.splice(" ", e.styles[after.para][after.off - 1])
+        }
+    }
+    let head = e.paragraphs[start.para].clone()
+    if start.off == 0 || start.off >= head.len() { return }
+    let before = head[prev_off(head, start.off)..start.off]
+    let first = head[start.off..next_off(head, start.off)]
+    if is_blank(before) || before == "(" || is_blank(first) || punctuation(first) { return }
+    let end = e.caret
+    let format = e.styles[start.para][start.off]
+    e.caret = start
+    e.anchor = start
+    e.splice(" ", format)
+    e.caret = if end.para == start.para { Pos { para: end.para, off: end.off + 1 } } else { end }
+    e.anchor = e.caret
+}
+
+/// Takes out the paragraph at the caret once all its text has moved away, and gives where
+/// `target` is then. It stays where it is the drop target, ends a section, or is all there
+/// is of its cell or control.
+priv fn Editor.drop_emptied(mut e: Editor, target: Pos) -> Pos {
+    let p = e.caret.para
+    if target.para == p || !e.paragraphs[p].is_empty() || !e.break_of(p).is_empty() { return target }
+    let cell = e.cell(p)
+    let control = e.control(p)
+    if p + 1 < e.paragraphs.len() && e.cell(p + 1) == cell && e.control(p + 1) == control {
+        e.cut(Pos { para: p, off: 0 }, Pos { para: p + 1, off: 0 })
+    } else if p > 0 && e.cell(p - 1) == cell && e.control(p - 1) == control {
+        e.cut(Pos { para: p - 1, off: e.paragraphs[p - 1].len() }, Pos { para: p, off: 0 })
+    } else {
+        return target
+    }
+    if target.para > p { Pos { para: target.para - 1, off: target.off } } else { target }
+}
+
+/// Moves the selection to `to`, or with `copy` puts a copy there, as one step. False when
+/// it cannot go there.
+pub fn Editor.move_selection(mut e: Editor, to: Pos, copy: bool) -> bool {
+    if !e.has_selection() || e.block() is .Some(_) { return false }
+    let (from, last) = e.ordered()
+    let end = last
+    // Whole paragraphs, such as a list item picked in the margin.
+    let whole = from.off == 0 && end.off == e.paragraphs[end.para].len() && end.off > 0
+    let after = end.para + 1
+    // Dropped at the start of a line, they take their mark along and stay paragraphs.
+    let marked = whole && to.off == 0 && after < e.paragraphs.len() && e.cell(after) == e.cell(from.para)
+        && e.break_of(end.para).is_empty() && e.anchors_of(from.para).is_empty()
+    if marked {
+        end = Pos { para: after, off: 0 }
+        e.anchor = from
+        e.caret = end
+    }
+    let inside = !before(to, from) && before(to, end)
+    if inside || e.spans_cells(from.para, end.para) { return false }
+    let piece = e.copied()
+    let words = !marked && e.whole_words(from, end)
+    let target = to
+    let kept = e.undone.len()
+    if copy {
+        e.place(target, false)
+    } else {
+        e.smart_erase(false, false)
+        if !before(to, end) {
+            // The text after what went has moved up.
+            let now = e.caret
+            if to.para == end.para {
+                let gone = if from.para == end.para { end.off - from.off } else { 0 }
+                let off = if from.para == end.para { to.off - gone } else { now.off + (to.off - end.off) }
+                target = Pos { para: now.para, off: off }
+            } else {
+                target = Pos { para: to.para - (end.para - from.para), off: to.off }
+            }
+        }
+        if whole && !marked { target = e.drop_emptied(target) }
+        e.place(target, false)
+    }
+    let start = e.caret
+    e.paste_copied(piece)
+    if words { e.space_out(start) }
+    // One Undo takes the whole move back.
+    while e.undone.len() > kept + 1 { let _ = e.undone.pop() }
+    e.anchor = start
+    e.typing = false
+    true
 }
 
 /// Triple click: the whole paragraph.

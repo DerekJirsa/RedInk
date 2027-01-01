@@ -1,0 +1,111 @@
+namespace redink
+
+// The list libraries, restart and continue. The rules are what Word 16.0 did in
+// docs/evidence/experiment_list_gallery.ps1.
+
+priv fn list_of_words(text: str) -> Editor {
+    let out: Vec<str> = []
+    let words = text.split(" ")
+    for i in 0..words.len() { out.push(words[i].clone()) }
+    Editor.open(out)
+}
+
+priv fn pick_lines(mut e: Editor, from: u64, to: u64) {
+    e.place(Pos { para: from, off: 0 }, false)
+    e.place(Pos { para: to, off: e.paragraphs[to].len() }, true)
+}
+
+priv fn numbers_of(e: Editor) -> str {
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let marks = list_marks(text, mut looks, inks, helvetica_widths())
+    let out = ""
+    for i in 0..marks.len() {
+        if i > 0 { out.push(" ") }
+        out.push(marks[i].text)
+    }
+    out
+}
+
+priv fn round_trip(e: Editor) -> Editor {
+    let data = new_docx(e.rich()) catch { _ => Vec<u8>.new() }
+    let back = read_docx(data.view_of()) catch { _ => return Editor.open([""]) }
+    Editor.open_rich(back.rich())
+}
+
+test "the libraries show Word's markers" {
+    let bullets = library_marks(LIB_BULLETS, 6)
+    assert bullets[0] == TICK
+    let numbers = library_marks(LIB_NUMBERS, 3)
+    assert numbers[0] == "I."
+    let legal = library_marks(LIB_MULTILEVEL, 2)
+    assert legal[0] == "1." && legal[1] == "1.1." && legal[2] == "1.1.1."
+    let article = library_marks(LIB_MULTILEVEL, 4)
+    assert article[0] == "Article I." && article[1] == "Section 1.01" && article[2] == "(a)"
+}
+
+test "an entry picked in a list restyles the whole list and keeps the levels" {
+    let e = list_of_words("a b c")
+    pick_lines(mut e, 0, 2)
+    e.pick_list(LIB_NUMBERS, 1)
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.tab(false)
+    assert numbers_of(e) == "1. a. 2."
+    e.pick_list(LIB_MULTILEVEL, 2)
+    assert numbers_of(e) == "1. 1.1. 2."
+    let back = round_trip(e)
+    assert numbers_of(back) == "1. 1.1. 2."
+    e.pick_list(LIB_NUMBERS, 0)
+    assert numbers_of(e) == "1. 2."
+    e.undo()
+    assert numbers_of(e) == "1. 1.1. 2."
+}
+
+test "restart and continue move an item and what follows it" {
+    let e = list_of_words("a b c d")
+    pick_lines(mut e, 0, 3)
+    e.pick_list(LIB_NUMBERS, 1)
+    e.place(Pos { para: 2, off: 0 }, false)
+    assert e.list_before(2) is .None
+    assert e.restart_list()
+    assert numbers_of(e) == "1. 2. 1. 2."
+    let back = round_trip(e)
+    assert numbers_of(back) == "1. 2. 1. 2."
+    assert e.continue_list()
+    assert numbers_of(e) == "1. 2. 3. 4."
+    e.undo()
+    assert numbers_of(e) == "1. 2. 1. 2."
+}
+
+test "a list that begins on a second level counts the level above as started" {
+    let e = list_of_words("a b c d e")
+    pick_lines(mut e, 0, 4)
+    e.pick_list(LIB_MULTILEVEL, 2)
+    for p in 1..4u64 {
+        e.place(Pos { para: p, off: 0 }, false)
+        e.tab(false)
+    }
+    assert numbers_of(e) == "1. 1.1. 1.2. 1.3. 2."
+    e.place(Pos { para: 2, off: 0 }, false)
+    assert e.restart_list()
+    assert numbers_of(e) == "1. 1.1. 1.1. 1.2. 2."
+}
+
+test "a heading list numbers the headings through their styles" {
+    let e = list_of_words("one two three body")
+    e.place(Pos { para: 2, off: 0 }, false)
+    e.set_style("Heading2")
+    pick_lines(mut e, 0, 1)
+    e.pick_list(LIB_MULTILEVEL, 5)
+    assert e.style_of(0) == "Heading1" && e.style_of(1) == "Heading1"
+    assert numbers_of(e) == "1 2 2.1"
+    e.place(Pos { para: 1, off: 0 }, false)
+    e.tab(false)
+    assert e.style_of(1) == "Heading2" && numbers_of(e) == "1 1.1 1.2"
+    let back = round_trip(e)
+    assert numbers_of(back) == "1 1.1 1.2"
+    // A new heading is numbered with the rest.
+    back.place(Pos { para: 3, off: 0 }, false)
+    back.set_style("Heading1")
+    assert numbers_of(back) == "1 1.1 1.2 2"
+}

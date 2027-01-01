@@ -1,0 +1,56 @@
+namespace redink
+
+// The theme part of a new document, so that colours which follow the theme have one to
+// follow, and the namespace Word's text effects need.
+
+priv const THEME_TYPE: str = "application/vnd.openxmlformats-officedocument.theme+xml"
+priv const THEME_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
+
+priv fn thrice(element: str) -> str { "${element}${element}${element}" }
+
+/// A theme with `colors` (see `theme_rgb`) and the fonts of a new document.
+fn theme_xml(colors: Vec<u32>) -> str {
+    // As the scheme orders them: dark before light.
+    let names: [str; 10] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+    let places: [u64; 10] = [1, 0, 3, 2, 4, 5, 6, 7, 8, 9]
+    let scheme = ""
+    for i in 0..10u64 {
+        let name = names[i]
+        let digits = hex_six(theme_rgb(colors, places[i]))
+        scheme.push("<a:${name}><a:srgbClr val=\"${digits}\"/></a:${name}>")
+    }
+    scheme.push("<a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink>")
+    let font = "<a:latin typeface=\"Arial\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>"
+    let paint = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    let paints = thrice(paint)
+    let lines = thrice("<a:ln w=\"6350\">${paint}</a:ln>")
+    let effects = thrice("<a:effectStyle><a:effectLst/></a:effectStyle>")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office Theme\"><a:themeElements><a:clrScheme name=\"Office\">${scheme}</a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont>${font}</a:majorFont><a:minorFont>${font}</a:minorFont></a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst>${paints}</a:fillStyleLst><a:lnStyleLst>${lines}</a:lnStyleLst><a:effectStyleLst>${effects}</a:effectStyleLst><a:bgFillStyleLst>${paints}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+}
+
+fn add_theme(mut archive: zip.Archive, body_path: str, colors: Vec<u32>) fails { DocxError } {
+    add_part(mut archive, "${folder_of(body_path)}theme/theme1.xml", theme_xml(colors))?
+    add_relationship(mut archive, rels_path(body_path), "<Relationship Id=\"rIdRedInkTheme\" Type=\"${THEME_LINK}\" Target=\"theme/theme1.xml\"/>")?
+    add_content_type(mut archive, "<Override PartName=\"/${folder_of(body_path)}theme/theme1.xml\" ContentType=\"${THEME_TYPE}\"/>")?
+}
+
+/// The .docx `data` with the effects' namespace declared in every part that has effects.
+pub fn declare_effects(move data: Vec<u8>) -> Vec<u8> fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data.view_of()) catch { _ => fail DocxError.NotAPackage }
+    let paths: Vec<str> = []
+    let count = zip.Archive.entries(archive).len()
+    for i in 0..count {
+        let path = zip.Archive.entries(archive)[i].path.clone()
+        if path.starts_with("word/") && path.ends_with(".xml") { paths.push(move path) }
+    }
+    let changed = false
+    for i in 0..paths.len() {
+        let .Some(part) = part_text(archive, paths[i]) else { continue }
+        let next = with_w14_declared(part)
+        if next == part { continue }
+        add_part(mut archive, paths[i], next)?
+        changed = true
+    }
+    if !changed { return move data }
+    zip.Archive.to_bytes(archive)
+}

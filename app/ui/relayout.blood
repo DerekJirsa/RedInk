@@ -17,8 +17,8 @@ pub fn word_count(paragraphs: Vec<str>) -> u64 {
     count
 }
 
-priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geometry, plan: Plan) -> PageView {
-    let (looks, inks) = rich_looks_in(text, fonts)
+priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geometry, plan: Plan, mut ready: Vec<Vec<Ink>>, from: Vec<u64>, mut was: Wraps) -> PageView {
+    let (looks, inks) = rich_looks_over(text, fonts, mut ready)
     fit_looks(plan, mut looks, page)
     let widths = measure_widths(mut v, text.paragraphs, inks)
     let floats = floats_of(text)
@@ -35,7 +35,7 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
         let (_, aside_inks) = rich_looks_in(asides[i], fonts)
         add_measured(mut v, mut widths, asides[i].paragraphs, aside_inks)
     }
-    let made = break_pages(text, mut looks, inks, widths, page, fonts)
+    let made = break_again(text, mut looks, inks, widths, page, fonts, from, mut was)
     let Broken { marks, lines, drawn } = move made
     let leaves = leaves_of(plan, lines, pages_used(lines, drawn))
     let notes = drawn_notes(text, lines, looks, page, leaves, fonts, widths)
@@ -62,7 +62,15 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
     let page = geometry(body_setup(s.page(), heads, s.fonts))
     let text = s.body_rich()
     let plan = section_plan(text, s.page(), heads, s.fonts)
-    let body = page_view(mut v, text, s.fonts, page, plan)
+    // What the last layout of the body made for the paragraphs that have not changed. It
+    // is taken out of the view, which is replaced below.
+    let ready: Vec<Vec<Ink>> = []
+    let from: Vec<u64> = []
+    if s.laid.len() == 1 && s.laid_fonts == s.fonts.len() {
+        let rows = std.mem.replace(mut s.view.inks, [])
+        ready = kept_rows(text, s.laid[0], mut rows, mut from)
+    }
+    let body = page_view(mut v, text, s.fonts, page, plan, mut ready, from, mut s.laid_lines)
     if s.comment.hidden {
         let shown: Vec<Drawn> = []
         for i in 0..body.floats.len() {
@@ -89,6 +97,9 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
         body.modified = modified
         s.view = move body
         s.behind = empty_view()
+        s.laid = []
+        s.laid.push(move text)
+        s.laid_fonts = s.fonts.len()
     } else {
         // The header or footer is what is edited: its lines are placed on one page.
         let at = s.part - 1
@@ -99,7 +110,12 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
         let alone = Plan {}
         alone.pages.push(leaf.geo)
         for _ in 0..story.paragraphs.len() { alone.of_para.push(0) }
-        let edited = page_view(mut v, story, s.fonts, leaf.geo, alone)
+        let none: Vec<Vec<Ink>> = []
+        let all: Vec<u64> = []
+        let own = Wraps {}
+        let edited = page_view(mut v, story, s.fonts, leaf.geo, alone, mut none, all, mut own)
+        // The body's rows are set aside with its view; the next layout makes them anew.
+        s.laid = []
         let shown = lay_story(s.ed.rich(), leaf.geo, s.fonts, digits, edited.widths)
         let (dx, dy) = moved_by(body.leaves, page, s.part_page, true)
         // Down the page by that page's own height.

@@ -1,0 +1,142 @@
+namespace redink
+
+// Picking a list from a library, and Restart at 1 and Continue Numbering. What they do to
+// the paragraphs is what Word 16.0 did in docs/evidence/experiment_list_gallery.ps1.
+
+/// Puts paragraph `p` at `level` of list `id`, keeping its style.
+priv fn Editor.number(mut e: Editor, p: u64, id: u64, level: u8) {
+    let rest = with_child(e.paras[e.props[p].to_u64()].rest, "numPr", num_pr(id, level))
+    e.set_para(p, e.style_of(p), move rest)
+}
+
+/// An entry of a library; entry 0 is its None. With the caret in a list the whole list
+/// takes the new look, each item at its level.
+pub fn Editor.pick_list(mut e: Editor, library: u8, entry: u64) {
+    let (from, to) = e.ordered()
+    if entry == 0 {
+        e.checkpoint(false)
+        e.pending = .None
+        for p in from.para..to.para + 1 {
+            if e.picks(p) && e.list_kind(p) != NO_LIST { e.unlist(p, false) }
+        }
+        return
+    }
+    let xml = library_xml(library, entry)
+    if !parse_numbering("<w:numbering>${xml}</w:numbering>").abstracts[0].levels[0].style.is_empty() {
+        e.number_headings(xml)
+        return
+    }
+    let (current, _) = e.list_of(e.caret.para)
+    e.checkpoint(false)
+    e.pending = .None
+    if current != 0 {
+        let next = e.sheet.numbering.add_defined(xml)
+        for p in 0..e.paragraphs.len() {
+            let (id, level) = e.list_of(p)
+            let picked = p >= from.para && p <= to.para && e.picks(p)
+            if id != current && !picked { continue }
+            if id == 0 && e.style_of(p).is_empty() { e.set_para(p, e.sheet.local_id("ListParagraph"), e.paras[e.props[p].to_u64()].rest.clone()) }
+            e.number(p, next, level)
+        }
+        return
+    }
+    let join: u64 = 0
+    if from.para > 0 {
+        let (above, _) = e.list_of(from.para - 1)
+        if above != 0 && e.sheet.numbering.signature(above) == library_signature(library, entry) { join = above }
+    }
+    if join == 0 { join = e.sheet.numbering.add_defined(xml) }
+    for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
+        let style = e.style_of(p)
+        if style.is_empty() { style = e.sheet.local_id("ListParagraph") }
+        let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "numPr", num_pr(join, 0u8)), "ind", "")
+        e.set_para(p, move style, move rest)
+    }
+}
+
+/// The level of a heading style, from 0.
+priv fn heading_level(style: str) -> Option<u8> {
+    for i in 0..9u64 {
+        let digit = i + 1
+        if style == "Heading${digit}" { return .Some((i % 9).to_u32().to_u8()) }
+    }
+    .None
+}
+
+/// A list tied to the headings: the Heading styles carry the numbering, so that every
+/// heading of the document has it, and the selected paragraphs become headings.
+priv fn Editor.number_headings(mut e: Editor, xml: str) {
+    let (from, to) = e.ordered()
+    e.checkpoint_styles()
+    e.pending = .None
+    let id = e.sheet.numbering.add_defined(xml)
+    for i in 0..9u64 {
+        let digit = i + 1
+        let name = e.sheet.local_id("Heading${digit}")
+        let .Some(at) = e.style_at(name) else { continue }
+        let tied = num_pr(id, (i % 9).to_u32().to_u8())
+        let ppr = e.sheet.list[at].ppr.clone()
+        e.sheet.list[at].ppr = "<w:pPr>${with_child(settings_inside(ppr), "numPr", tied)}</w:pPr>"
+        noted(mut e.sheet.styled, name)
+    }
+    for p in 0..e.paragraphs.len() {
+        let picked = p >= from.para && p <= to.para && e.picks(p)
+        let (old, level) = e.list_of(p)
+        let heading = heading_level(e.style_of(p))
+        if !picked && heading is .None { continue }
+        let at = if picked && old != 0 { level } else { heading ?? 0u8 }
+        let l = at.to_u64() + 1
+        // The style numbers it; what the paragraph said itself would override that.
+        let rest = with_child(e.paras[e.props[p].to_u64()].rest, "numPr", "")
+        if picked { rest = with_child(rest, "ind", "") }
+        let style = if picked { e.sheet.local_id("Heading${l}") } else { e.style_of(p) }
+        e.set_para(p, move style, move rest)
+    }
+}
+
+/// Word's Restart at 1: the item and what follows it in its list start over.
+pub fn Editor.restart_list(mut e: Editor) -> bool {
+    let (from, _) = e.ordered()
+    let (id, level) = e.list_of(from.para)
+    if id == 0 { return false }
+    e.checkpoint(false)
+    e.pending = .None
+    let .Some(next) = e.sheet.numbering.restarted(id, level) else { return false }
+    e.renumber(from.para, id, next)
+    true
+}
+
+/// The list Continue Numbering would join: the nearest one above of the same kind.
+pub fn Editor.list_before(e: Editor, p: u64) -> Option<u64> {
+    let (id, _) = e.list_of(p)
+    if id == 0 { return .None }
+    let kind = e.sheet.numbering.kind(id)
+    let q = p
+    while q > 0 {
+        q -= 1
+        let (other, _) = e.list_of(q)
+        if other != 0 && other != id && e.sheet.numbering.kind(other) == kind { return .Some(other) }
+    }
+    .None
+}
+
+/// Word's Continue Numbering: the item and what follows it in its list carry on from the
+/// list above.
+pub fn Editor.continue_list(mut e: Editor) -> bool {
+    let (from, _) = e.ordered()
+    let (id, _) = e.list_of(from.para)
+    let .Some(above) = e.list_before(from.para) else { return false }
+    e.checkpoint(false)
+    e.pending = .None
+    e.renumber(from.para, id, above)
+    true
+}
+
+/// Moves the items of list `id` from paragraph `first` on into list `next`.
+priv fn Editor.renumber(mut e: Editor, first: u64, id: u64, next: u64) {
+    for p in first..e.paragraphs.len() {
+        let (now, level) = e.list_of(p)
+        if now == id { e.number(p, next, level) }
+    }
+}

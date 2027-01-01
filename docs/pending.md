@@ -15,13 +15,12 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] The "(not saved)" mark can linger for a few seconds after saving a long document
 - [ ] The screen once showed 5 of 20 typed characters three seconds later (window driven off-screen;
   all 20 were in the document and showed later): check by hand on a long file
-- [ ] **Typed characters sometimes go missing from the saved file** (test script posting keystrokes,
-  window mostly in the background). Side by side, 8 runs of 384 characters each: the version before
-  live resizing and the blinking caret lost text in 1, the current one in 4, one saving nothing. A
-  counter in the window procedure showed one character lost after it and two that never reached it.
-  Also seen with the blink, the spell checker or the recovery save turned off. Cause unknown; not
-  checked with real typing
-- [ ] Speed (49): keep the layout of unchanged paragraphs, so that longer files type as fast as Word
+- [x] Keys lost in a burst of more than 256 (63)
+- [ ] Earlier runs also lost characters at 60 ms a key; not reproduced in 20 runs (63). Check with real
+  typing; report the 256-event limit to Blood
+- [x] Keep the layout of unchanged paragraphs (64)
+- [ ] Long documents (64): tables and documents with comments gain less; time a 500-page real file;
+  widths and page breaking still go over the whole text on each key
 
 ## Code audit (2027-01-01)
 
@@ -31,8 +30,6 @@ PDF and table of contents share one layout pipeline, repeated helpers are in one
 
 Left over:
 
-- [ ] Keep unchanged paragraphs' layout between keystrokes (left out on purpose; the biggest cost
-  of typing in a long file)
 - [ ] A revision number, so that asking "is there anything to save?" need not copy the document
 - [ ] Recovery copy off the UI thread: 18 ms every 5 s at about 300 pages, not worth a thread yet
 - [ ] Enter and paste still rebuild the list of paragraphs
@@ -49,6 +46,68 @@ In this order:
 2. [x] Finish fields: F9 for other fields, field shading, Insert Date and Time (50)
 3. [x] Columns (51)
 4. [x] Hand testing of what is listed under "To try by hand"
+
+## Typing and editing to 100% (65)
+
+The list is every editing command Word 16.0 has on a key, plus its mouse selection and
+as-you-type corrections.
+
+Commands
+- [x] Change Case (button and Shift+F3), Clear All Formatting, Ctrl+Space and Ctrl+Shift+Z
+- [x] Format painter: button (once, or double-click to keep on), Alt+Ctrl+C and Alt+Ctrl+V
+- [x] All caps, small caps, double underline, word underline (Ctrl+Shift+A, K, D, W)
+- [x] Ctrl+Shift+< and >; Ctrl+Up and Down; Ctrl+Page Up and Down; Shift+F5 back to an edit
+- [x] Repeat (F4, Ctrl+Y with nothing to redo, Alt+Enter); Alt+Backspace undo
+- [x] F8 extend mode and Shift+F8
+- [x] Non-breaking space, Alt+X, Alt+Ctrl+E R T and period, Alt+Shift+D T P
+- [x] Go To (F5, Ctrl+G); Insert Symbol
+
+Mouse
+- [x] Margin click selects a line, double a paragraph, triple everything; Ctrl+click a sentence
+- [x] Dragging from a double-click goes by words; smart cut and paste of spaces
+- [x] Drag selected text to move it, with Ctrl to copy
+
+As you type
+- [x] Quotes, dashes, symbols, fractions, ordinals, links
+- [x] Capitals: sentences, day names, TWo INitials, Caps Lock; common misspellings
+- [x] Bulleted and numbered lists, border lines; Undo takes back just the correction
+
+Selections that need a new model
+- [ ] Several selections at once (Ctrl+drag); column selection (Alt+drag, Ctrl+Shift+F8)
+
+Left over
+- [x] Moving a whole paragraph or list item by dragging leaves no empty one behind, and one
+      dropped at the start of a line stays a paragraph of its own.
+- [ ] Seen once and not reproduced: in a scripted drag of a bullet, on the first start of a new
+      build, the item's text was gone and the bullet empty. Ten repeats were correct.
+- [ ] Alt+Ctrl+E (euro sign) is not bound: on AltGr keyboards it is how the sign is typed.
+- [ ] As-you-type corrections follow Word's settings, but their results were never measured in
+      Word; check them by hand against it.
+
+## Text effects, theme colours and styles (66)
+
+Done: Text Effects menu (outline, shadow, emboss, engrave, glow), theme colours in the
+pickers written as theme references, new style, modify, update to match selection, delete.
+
+- [ ] Reflection: kept when saving, not offered or drawn (needs mirrored text)
+- [ ] Gradient text fill
+- [ ] Effects set by a style are not drawn, only direct formatting
+- [ ] Shapes use plain colours and do not follow the theme
+- [ ] No way to switch or edit the theme
+- [ ] Modify Style covers font, size, bold, italic, underline, colour, alignment and spacing;
+  not based-on, next style, indents or numbering
+- [ ] A new style gets no linked character style
+- [ ] No right-click menu on the style gallery
+- [ ] Outline looks heavy on small text; emboss and engrave not checked by eye
+
+## Lists (67)
+
+Done: Bullets, Numbering and Multilevel List galleries, Restart at 1, Continue Numbering.
+
+- [ ] Set Numbering Value, Define New Bullet, Define New Number Format, Define New List
+- [ ] Picture bullets (Word's library has one) and list styles
+- [ ] The table of contents does not copy heading numbers into its entries
+- [ ] Ribbon at narrow widths with the new arrows not checked by eye
 
 ## To revisit
 
@@ -133,22 +192,24 @@ found and fixed: Escape did not close menus; dragging below the view did not scr
 the dots in a table of contents. Not driven, because they open a system dialog, a browser or change the
 Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
-- [ ] Track changes (40): paste and replace while tracking, deleting across table cells, a document
-  with another person's changes
+A second round on 2027-01-01 confirmed: typing a header and a footer, Escape, different first page
+and odd and even; next-page, continuous, even and odd section breaks, and Delete, Enter and Backspace
+beside one (Backspace after a break was compared with Word); a Date field with Backspace and Undo;
+Track Changes with Accept All and Reject All, on another person's changes and across table cells.
+
+- [ ] Track changes (40): paste and replace while tracking (needs the clipboard)
 - [ ] Notes and comments (33): footnotes at the foot of a page by eye in the window, typing beside a note
   number and inside commented text, Cut and Paste, clicking a card at other zoom levels
 - [ ] Floating objects (32): Enter, Backspace and deleting beside one by eye, a picture on page 2, the
   exported PDF, a text box while a header is edited
-- [ ] Section breaks (31): Delete before a break, Enter beside one, even, odd and continuous breaks by eye,
-  the exported PDF
-- [ ] Fields (30): Backspace beside one
+- [ ] Section breaks (31): the exported PDF
 - [ ] Spell check (27): Add to Dictionary, View > Spelling, a long document while typing, in a header
 - [ ] Page layout (26): the header and footer boxes, saving with Save As, a landscape PDF
 - [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web
   address in the browser, Remove Link, the Insert tab's Link button
 - [ ] Highlighting (25): in the exported PDF, and in a header or footer
-- [ ] Headers and footers (24): a footer by double-click, odd and even pages, a header taller than the margin,
-  the nav pane while editing, saving with Save As, the exported PDF by eye
+- [ ] Headers and footers (24): a footer by double-click, a header taller than the margin, the nav pane
+  while editing, saving with Save As, the exported PDF by eye
 - [ ] Rulers (22): hiding the rulers
 - [ ] Zoom (22): Ctrl+wheel, sideways scroll bar, View tab buttons
 - [ ] Ribbon (21): size list, File tab buttons
@@ -160,6 +221,39 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 - [ ] Check whether clicking an empty part of the toolbar still takes the keyboard from the page (17)
 
 ## Gaps compared with Word
+
+### Shapes (62)
+
+- [ ] Try by hand: drawing and handles with a real mouse, lines and arrows, shapes in the exported PDF
+- [ ] Type straight into a shape (text goes in through a dialog); text does not turn with its shape
+- [ ] Adjust handles, a rotation handle and free angles; Shift to keep proportions
+- [ ] More of Word's presets; banners, connectors, freeform and the drawing canvas
+- [ ] Colours from the document's theme (the Office 2013 palette is assumed)
+- [ ] Shapes in headers and footers, and in the web page and Rich Text exports
+- [ ] A few shapes show a stray single pixel where two filled pieces meet
+- [ ] The rounded rectangle callout is drawn as a plain rectangle
+- [ ] Word's size for a clicked shape has not been measured (RedInk uses 1 inch)
+
+### Export (61)
+
+- [ ] Try by hand: each Export button through its Save dialog
+- [ ] Rich Text: real Word lists (they arrive as typed markers), headers and footers, text boxes
+- [ ] Web page: headers, comments, and text running round floating pictures
+- [ ] Other formats Word has: .docm, .odt, XPS, older .doc; opening .rtf, .txt and .htm
+
+### Renaming (60)
+
+- [ ] Try by hand: a never-saved document (goes to Save As)
+- [ ] Moving the document to another folder from the same box, as Word's Location list does
+- [ ] A backup copy made under the old name (`.redink-backup`) stays under it
+
+### Pictures: wrapping and editing (59)
+
+- [ ] Try by hand: crop and move with a real mouse, flips, a turned and cropped picture in the exported PDF
+- [ ] Wrap Text and Crop also on the Layout tab; More Rotation Options (any angle); Crop to Shape
+- [ ] Rotation handle above the picture; tight wrap by outline; position presets; bring forward and back
+- [ ] The ruler shows the narrow width of a line that goes round a picture (older than this work)
+- [ ] Record wrap, turn and crop in Track Changes
 
 ### Top of the window (58)
 
@@ -222,24 +316,26 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 
 - [ ] The document's own language (`w:lang`) and `w:noProof`
 - [ ] F7 to walk through the errors; AutoCorrect; grammar
+- [ ] A tracked deletion and the insertion right after it are checked as one word, so a correct pair
+  can be underlined
 
 ### Window and view (21, 22)
 
 - [ ] Toolbar (52): More Colors and gradient, theme colours saved as theme colours, Stop Highlighting,
   the rest of the border list, one Breaks list with its own icons
 - [ ] Views other than Print Layout; pages side by side at small zooms
+- [ ] Dark mode keeps dark text colours as they are: a navy title is hard to read on the dark page
 - [x] Ribbon that shrinks in a narrow window (56)
 - [ ] Ribbon (56): with one folded group open, another takes two clicks; "Header & Footer" is cut
   short; try it while dragging the window's edge
 - [ ] Tooltips beside the pointer
 - [ ] Ruler: tab stops, dragging margins, a side ruler that can be used
 - [ ] Navigation pane: collapsing headings, dragging headings, thumbnails with pictures and tables
-- [ ] Faster editing of very long documents (all of it is laid out again on each keystroke)
 
 ### Text and paragraphs (15 to 17)
 
 - [ ] Character-based indents, right-to-left text, distributed alignment
-- [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
+- [ ] Lists: picture bullets, list styles (see "Lists (67)")
 
 ### Fonts and PDF (20)
 
@@ -252,7 +348,7 @@ Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
 - [x] Merge and split cells; add and remove columns in merged tables (43)
 - [ ] Tables (43): split into rows, drag the left edge, resize pointer over borders, clip exact-height rows,
   tables inside tables
-- [ ] Crop, rotate and change the wrapping of pictures; nudge with the arrow keys; GIF, BMP and EMF (42)
+- [ ] Pictures: GIF, BMP and EMF (42)
 
 ### Clipboard and safety (11, 19)
 

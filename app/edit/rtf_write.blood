@@ -1,0 +1,315 @@
+namespace redink
+
+// Writing the document as Rich Text: styles for headings, character and paragraph
+// formatting, lists as marker text with a hanging indent, tables, pictures, links and
+// footnotes. Tracked changes, comments, headers and text boxes stay behind.
+
+/// `text` as RTF writes it: ASCII, with everything else by number.
+priv fn rtf_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 92u32 {
+            out.push("\\\\")
+        } else if code == 123u32 {
+            out.push("\\{")
+        } else if code == 125u32 {
+            out.push("\\}")
+        } else if code == 9u32 {
+            out.push("\\tab ")
+        } else if code == 10u32 {
+            out.push("\\line ")
+        } else if code >= 32u32 && code < 128u32 {
+            out.push_char(c)
+        } else if code >= 128u32 {
+            if code < 0x10000u32 {
+                out.push(rtf_unit(code))
+            } else {
+                let over = code - 0x10000u32
+                out.push(rtf_unit(0xD800u32 + (over >> 10)))
+                out.push(rtf_unit(0xDC00u32 + (over & 0x3FFu32)))
+            }
+        }
+    }
+    out.replace(rtf_unit_of(PAGE_BREAK), "\\page ").replace(rtf_unit_of(COLUMN_BREAK), "\\column ").replace(rtf_unit_of(PICTURE), "").replace(rtf_unit_of(NOTE_MARK), "")
+}
+
+/// One UTF-16 unit; the format reads it as a signed number.
+priv fn rtf_unit(code: u32) -> str {
+    let shown = if code > 32767u32 { "-${65536u32 - code}" } else { "${code}" }
+    "\\u${shown}?"
+}
+
+priv fn rtf_unit_of(mark: str) -> str {
+    for c in mark.chars() {
+        let code: u32 = c
+        if code >= 128u32 { return rtf_unit(code) }
+    }
+    mark.clone()
+}
+
+/// The fonts and colours named so far; the tables of them go at the start of the file.
+priv struct Tally {
+    fonts: Vec<str> = [],
+    colors: Vec<u32> = [],
+}
+
+priv fn font_number(mut t: Tally, name: str) -> u64 {
+    for i in 0..t.fonts.len() {
+        if t.fonts[i] == name { return i }
+    }
+    t.fonts.push(name.clone())
+    t.fonts.len() - 1
+}
+
+/// Colour 0 is the reader's own, so the table's places count from 1.
+priv fn color_number(mut t: Tally, rgb: u32) -> u64 {
+    for i in 0..t.colors.len() {
+        if t.colors[i] == rgb { return i + 1 }
+    }
+    t.colors.push(rgb)
+    t.colors.len()
+}
+
+priv fn hex_color(value: str) -> Option<u32> {
+    if value.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let c = value.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        out = out * 16u32 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+/// The control words that put text in `format` on a paragraph of style `style`.
+priv fn Editor.run_words(e: Editor, style: str, format: Format, mut t: Tally) -> str {
+    let look = run_of(format.rpr)
+    let base = style_look(e.sheet, style)
+    let flags = (base.flags & (255u8 ^ format.set)) | (format.flags & format.set)
+    let name = font_name(e.sheet, style, format)
+    let size = if format.size != 0u16 { format.size } else { base.size }
+    let out = "\\f${font_number(mut t, name)}\\fs${size}"
+    if (flags & BOLD) != 0u8 { out.push("\\b") }
+    if (flags & ITALIC) != 0u8 { out.push("\\i") }
+    if (flags & UNDERLINE) != 0u8 { out.push("\\ul") }
+    let strike = child(format.rpr, "strike")
+    if !strike.is_empty() && attr_text(strike, "val") != "0" { out.push("\\strike") }
+    let script = attr_text(child(format.rpr, "vertAlign"), "val")
+    if script == "superscript" { out.push("\\super") }
+    if script == "subscript" { out.push("\\sub") }
+    let color = base.color
+    if hex_color(attr_text(child(format.rpr, "color"), "val")) is .Some(own) { color = own }
+    if color != 0u32 { out.push("\\cf${color_number(mut t, color)}") }
+    let fill = hex_color(attr_text(child(format.rpr, "shd"), "fill"))
+    for k in 0..16u64 {
+        if look.highlight == (MARKED | HIGHLIGHT_COLORS[k]) { out.push("\\highlight${color_number(mut t, HIGHLIGHT_COLORS[k])}") }
+    }
+    if fill is .Some(rgb) { out.push("\\chcbpat${color_number(mut t, rgb)}") }
+    move out
+}
+
+/// A picture as RTF holds it: its file in hexadecimal and its size in twips.
+priv fn rtf_picture(p: Picture) -> str {
+    let .Some(found) = shown_file(p) else { return "" }
+    let (data, png) = found
+    let (wide, tall) = shown_pixels(p)
+    let kind = if png { "pngblip" } else { "jpegblip" }
+    "{\\pict\\${kind}\\picwgoal${wide * 15}\\pichgoal${tall * 15}\r\n${std.enc.hex_str(data.view_of())}}"
+}
+
+/// What an export gathers before it writes paragraphs.
+priv struct Rtf {
+    tally: Tally = Tally {},
+    notes: Vec<ExportNote> = [],
+    places: Vec<u64> = [],
+}
+
+/// The text of paragraph `i`, run by run, with its pictures, links and note references.
+priv fn Editor.runs_rtf(e: Editor, f: Fragment, i: u64, style: str, mut r: Rtf) -> str {
+    let text = f.paragraphs[i]
+    let out = ""
+    let open: u64 = 0
+    let from: u64 = 0
+    while from < text.len() {
+        let id = f.styles[i][from]
+        let to = from
+        while to < text.len() && f.styles[i][to] == id { to += 1 }
+        let n = (id & 0x7FFFFFFFu32).to_u64()
+        let link = f.formats[n].link
+        if link != open {
+            if open != 0 { out.push("}}}") }
+            open = 0
+            if link != 0 && link <= f.links.len() && opens_outside(f.links[link - 1].url) {
+                out.push("{\\field{\\*\\fldinst{HYPERLINK \"${rtf_text(f.links[link - 1].url)}\"}}{\\fldrslt{")
+                open = link
+            }
+        }
+        let format = f.formats[n].clone()
+        if link != 0 { format.rpr = with_link_style(format.rpr, false) }
+        let words = e.run_words(style, format, mut r.tally)
+        let piece = text[from..to].clone()
+        if format.pic != 0 && format.pic <= f.pictures.len() && piece.starts_with(PICTURE) {
+            for _ in 0..piece.len() / PICTURE.len() { out.push(rtf_picture(f.pictures[format.pic - 1])) }
+        } else if n < r.places.len() && r.places[n] != 0 && piece.starts_with(NOTE_MARK) {
+            out.push(e.note_rtf(r.places[n] - 1, mut r))
+        } else {
+            out.push("{${words} ${rtf_text(piece)}}")
+        }
+        from = to
+    }
+    if open != 0 { out.push("}}}") }
+    move out
+}
+
+/// A note's number where it is referred to, and its text.
+priv fn Editor.note_rtf(e: Editor, at: u64, mut r: Rtf) -> str {
+    let end = r.notes[at].end
+    let inner = Editor.open_rich(r.notes[at].text.clone())
+    let body = inner.whole()
+    let kind = if end { "\\ftnalt" } else { "" }
+    // Word knows a footnote by its own number mark, and numbers it itself.
+    let out = "{\\super\\chftn}{\\footnote${kind} "
+    for k in 0..body.paragraphs.len() {
+        let style = body.paras[body.props[k].to_u64()].style.clone()
+        let words = inner.run_words(style, Format {}, mut r.tally)
+        out.push("\\pard\\plain${words} ")
+        if k == 0 { out.push("{\\super\\chftn} ") }
+        let line = body.paragraphs[k].replace(NOTE_MARK, "")
+        out.push(rtf_text(line))
+        if k + 1 < body.paragraphs.len() { out.push("\\par ") }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn rtf_twips(px: f32) -> i64 {
+    let value = px * 15.0
+    if value < 0.0 { 0i64 - (0.5 - value).to_f64().to_u64().to_i64() } else { (value + 0.5).to_f64().to_u64().to_i64() }
+}
+
+/// The control words of a paragraph laid out as `look`; `hang` is a list item's first indent.
+priv fn para_words(look: ParaLook, hang: f32, heading: u64) -> str {
+    let out = "\\pard\\plain"
+    if heading != 0 { out.push("\\s${heading}\\outlinelevel${heading - 1}\\keepn") }
+    out.push(if look.align == CENTER { "\\qc" } else if look.align == RIGHT { "\\qr" } else if look.align == JUSTIFY { "\\qj" } else { "\\ql" })
+    let first = if look.num != 0 { hang } else { look.first }
+    out.push("\\li${rtf_twips(look.left)}\\ri${rtf_twips(look.right)}\\fi${rtf_twips(first)}\\sb${rtf_twips(look.before)}\\sa${rtf_twips(look.after)}")
+    if look.rule == 0u8 {
+        if look.line != 1.0 { out.push("\\sl${(look.line * 240.0 + 0.5).to_f64().to_u64()}\\slmult1") }
+    } else {
+        // Exact spacing is written as a negative height.
+        let sign = if look.rule == 1u8 { "-" } else { "" }
+        out.push("\\sl${sign}${rtf_twips(look.line)}\\slmult0")
+    }
+    if look.page_before { out.push("\\pagebb") }
+    move out
+}
+
+/// What the row of cell `cell` says of its cells: where each ends, and its shading.
+priv fn Editor.row_words(e: Editor, cell: u64, mut t: Tally) -> str {
+    let table = e.sheet.tables.cells[cell].table
+    let row = e.sheet.tables.cells[cell].row
+    let out = "\\trowd\\trgaph108\\trleft0"
+    for c in 0..e.sheet.tables.cells.len() {
+        if e.sheet.tables.cells[c].table != table || e.sheet.tables.cells[c].row != row { continue }
+        let pr = e.sheet.tables.cells[c].pr.clone()
+        let merge = child(pr, "vMerge")
+        if !merge.is_empty() { out.push(if attr_text(merge, "val") == "restart" { "\\clvmgf" } else { "\\clvmrg" }) }
+        out.push("\\clbrdrt\\brdrs\\brdrw10\\clbrdrl\\brdrs\\brdrw10\\clbrdrb\\brdrs\\brdrw10\\clbrdrr\\brdrs\\brdrw10")
+        if hex_color(attr_text(child(pr, "shd"), "fill")) is .Some(rgb) { out.push("\\clcbpat${color_number(mut t, rgb)}") }
+        let right = span_of(e.sheet.tables.list[table].grid, 0, e.sheet.tables.cells[c].col + e.sheet.tables.cells[c].span)
+        out.push("\\cellx${right}")
+    }
+    move out
+}
+
+/// The whole document as Rich Text, on pages set up as `page`.
+pub fn Editor.rtf_file(e: Editor, page: PageSetup) -> str {
+    let f = e.whole()
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let hangs: Vec<f32> = []
+    for p in 0..looks.len() { hangs.push(looks[p].first) }
+    let marks = list_marks(text, mut looks, inks, helvetica_widths())
+    let labels: Vec<str> = []
+    for _ in 0..f.paragraphs.len() { labels.push("") }
+    for i in 0..marks.len() { labels[marks[i].para] = if marks[i].text == SQUARE { "\u{25aa}" } else { marks[i].text.clone() } }
+
+    let (notes, places) = export_notes(e, f)
+    let r = Rtf { notes: move notes, places: move places }
+    // Font 0 is the document's own, which text without a font of its own has.
+    let _ = font_number(mut r.tally, font_name(e.sheet, "", Format {}))
+    let floats = floating_pictures(text)
+
+    let body = ""
+    let count = f.paragraphs.len()
+    for i in 0..count {
+        let p = f.props[i].to_u64()
+        let style = f.paras[p].style.clone()
+        let cell = f.paras[p].cell
+        let name = e.sheet.builtin_id(style)
+        let heading: u64 = if name == "Heading1" { 1 } else if name == "Heading2" { 2 } else if name == "Heading3" { 3 } else { 0 }
+        body.push(para_words(looks[i], hangs[i], heading))
+        if cell != 0 { body.push("\\intbl") }
+        let end = (f.styles[i][f.paragraphs[i].len()] & 0x7FFFFFFFu32).to_u64()
+        let words = e.run_words(style, f.formats[end], mut r.tally)
+        body.push("${words} ")
+        if !labels[i].is_empty() { body.push("{${words} ${rtf_text(labels[i])}}\\tab ") }
+        for k in 0..floats.len() {
+            let (at, float) = (floats[k].0, floats[k].1.pic)
+            if at == i { body.push(rtf_picture(e.sheet.pictures[float - 1])) }
+        }
+        body.push(e.runs_rtf(f, i, style, mut r))
+
+        if cell == 0 {
+            if i + 1 < count { body.push("\\par\r\n") }
+            continue
+        }
+        let next = if i + 1 < count { f.paras[f.props[i + 1].to_u64()].cell } else { 0 }
+        if next == cell {
+            body.push("\\par\r\n")
+            continue
+        }
+        body.push("\\cell\r\n")
+        let here = e.sheet.tables.cells[cell - 1].table
+        let line = e.sheet.tables.cells[cell - 1].row
+        let same_row = next != 0 && e.sheet.tables.cells[next - 1].table == here && e.sheet.tables.cells[next - 1].row == line
+        if !same_row {
+            body.push("{${e.row_words(cell - 1, mut r.tally)}\\row}\r\n")
+        }
+    }
+
+    let styles = "{\\stylesheet{\\s0 Normal;}"
+    for level in 1..4u64 {
+        let id = "Heading${level}"
+        let words = e.run_words(id, Format {}, mut r.tally)
+        styles.push("{\\s${level}\\outlinelevel${level - 1}${words}\\sbasedon0\\snext0 heading ${level};}")
+    }
+    styles.push("}")
+
+    let room = geometry(page)
+    let right = room.width - room.left - room.text_w
+    let bottom = room.height - room.top - room.text_h
+    let out = "{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\r\n{\\fonttbl"
+    for i in 0..r.tally.fonts.len() { out.push("{\\f${i}\\fnil ${rtf_text(r.tally.fonts[i].replace(";", ""))};}") }
+    out.push("}\r\n{\\colortbl;")
+    for i in 0..r.tally.colors.len() {
+        let rgb = r.tally.colors[i]
+        out.push("\\red${(rgb >> 16) & 255u32}\\green${(rgb >> 8) & 255u32}\\blue${rgb & 255u32};")
+    }
+    out.push("}\r\n${styles}\r\n")
+    out.push("\\paperw${rtf_twips(room.width)}\\paperh${rtf_twips(room.height)}\\margl${rtf_twips(room.left)}\\margr${rtf_twips(right)}\\margt${rtf_twips(room.top)}\\margb${rtf_twips(bottom)}")
+    if room.width > room.height { out.push("\\landscape") }
+    // Word reads notes only when the file says what kinds it holds: footnotes alone, or
+    // endnotes among them.
+    let endnotes = false
+    for i in 0..r.notes.len() {
+        if r.notes[i].end { endnotes = true }
+    }
+    if !r.notes.is_empty() { out.push(if endnotes { "\\fet2\\ftnbj\\aenddoc" } else { "\\fet0\\ftnbj" }) }
+    out.push("\r\n")
+    out.push(body)
+    out.push("\\par}\r\n")
+    move out
+}

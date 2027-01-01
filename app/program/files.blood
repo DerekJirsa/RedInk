@@ -4,9 +4,19 @@ namespace redink
 
 /// Reads `path` and opens it. On failure the current document stays.
 pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
-    let .Ok(data) = try std.sys.Fs.read(path) else {
+    let .Ok(found) = try std.sys.Fs.read(path) else {
         s.status = "Could not read ${path}"
         return
+    }
+    // A template opens as a new document made from it, as in Word.
+    let template = std.text.ascii_lower_str(path.clone()).ends_with(".dotx")
+    let data = found.clone()
+    if template {
+        let .Ok(made) = try as_template(found.view_of(), false) else {
+            s.status = "Not a readable .dotx file: ${path}"
+            return
+        }
+        data = made.clone()
     }
     match try read_docx(data.view_of()) {
         .Ok(doc) => {
@@ -25,7 +35,8 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             s.partial = doc.has_other_content
             s.original = data.clone()
             s.kept_original = false
-            s.path = path.clone()
+            s.path = if template { "" } else { path.clone() }
+            if template { s.status = "New document from ${path}${note}" }
         }
         .Err(_) => s.status = "Not a readable .docx file: ${path}",
     }
@@ -44,7 +55,7 @@ pub fn new_document(mut s: State) {
 pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
     let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
         title: .Some("Open a document"),
-        allowed_extensions: ["docx"],
+        allowed_extensions: ["docx", "dotx"],
     })
     match picked {
         .Ok(.Some(paths)) => load(mut s, paths[0]),
@@ -89,7 +100,8 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     let heads = s.heads_now()
     let headed = write_heads(body.view_of(), heads, sections_of(text))?
     let paged = write_page(headed.view_of(), s.page())?
-    let data = write_sections(paged.view_of(), text.sheet.last_start)?
+    // A header written just now may have effects too.
+    let data = declare_effects(write_sections(paged.view_of(), text.sheet.last_start)?)?
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
     let written = read_heads(data.view_of())
@@ -182,9 +194,15 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
 }
 
 pub fn choose_save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let name = file_name(s.path, "docx")
+    choose_save_as(mut s, name)
+}
+
+/// The Save As dialog, offering `name`.
+pub fn choose_save_as(mut s: State, name: str) needs { ui.desktop.Host, std.sys.Fs } {
     let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
         title: .Some("Save As"),
-        default_name: .Some(file_name(s.path, "docx")),
+        default_name: .Some(name.clone()),
         allowed_extensions: ["docx"],
     })
     match picked {

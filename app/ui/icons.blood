@@ -5,10 +5,10 @@ namespace redink
 /// The icons of the buttons.
 @derive(Copy, Eq)
 enum Icon {
-    Save, Undo, Redo, New, Open, SaveAs, Pdf,
+    Save, Undo, Redo, New, Open, SaveAs, Pdf, PlainText, WebPage, Template, RichText, Pencil, Shapes,
     Paste, PasteMerge, PasteText, Cut, Copy,
     AlignLeft, AlignCenter, AlignRight, Justify,
-    Bullets, Numbers, Outdent, Indent,
+    Bullets, Numbers, Multilevel, Outdent, Indent,
     Table, Picture, PageBreak, Mode,
     RowAdd, RowRemove, ColumnAdd, ColumnRemove, RowAbove, ColumnLeft, Merge, Split,
     Header, Footer, PageNumber, Link, Margins, Orientation, Paper,
@@ -16,10 +16,11 @@ enum Icon {
     MarginNormal, MarginNarrow, MarginModerate, MarginWide,
     Columns, ColumnsOne, ColumnsTwo, ColumnsThree, LineBetween, Portrait, Landscape,
     BorderBottom, BorderTop, BorderLeft, BorderRight, BorderNone, BorderAll, BorderOutside, BorderInside,
-    Highlighter, Bucket, Find, Replace, Checked, Unchecked, Contents, Calendar,
+    Highlighter, Brush, Eraser, Omega, Bucket, Find, Replace, Checked, Unchecked, Contents, Calendar,
     CommentNew, CommentDelete, CommentEdit, CommentReply, CommentResolve,
     LineSpacing, SpaceBefore, SpaceAfter, FontLetter,
     TabStops, Spelling, WordCount, Track, Accept, Reject,
+    Wrap, Rotate, Crop,
 }
 
 pub fn grey(level: u8) -> ui.Color { ui.Color.srgb(level, level, level, 1.0) }
@@ -158,6 +159,46 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
             stroke(mut c, k, 5.5, 8.0, 8.0, 10.5, mark)
             stroke(mut c, k, 10.5, 8.0, 8.0, 10.5, mark)
         }
+        .Shapes => {
+            frame(mut c, k, 2.0, 2.0, 7.0, 7.0, ink)
+            stroke(mut c, k, 11.0, 7.0, 14.5, 14.0, mark)
+            stroke(mut c, k, 14.5, 14.0, 7.5, 14.0, mark)
+            stroke(mut c, k, 7.5, 14.0, 11.0, 7.0, mark)
+        }
+        .Pencil => {
+            stroke(mut c, k, 3.0, 13.0, 4.0, 10.0, ink)
+            stroke(mut c, k, 3.0, 13.0, 6.0, 12.0, ink)
+            stroke(mut c, k, 4.0, 10.0, 11.0, 3.0, ink)
+            stroke(mut c, k, 6.0, 12.0, 13.0, 5.0, ink)
+            stroke(mut c, k, 11.0, 3.0, 13.0, 5.0, ink)
+            stroke(mut c, k, 9.5, 4.5, 11.5, 6.5, mark)
+        }
+        .PlainText => {
+            frame(mut c, k, 3.0, 2.0, 10.0, 12.0, ink)
+            stroke(mut c, k, 5.5, 5.5, 10.5, 5.5, ink)
+            stroke(mut c, k, 5.5, 8.0, 10.5, 8.0, ink)
+            stroke(mut c, k, 5.5, 10.5, 9.0, 10.5, ink)
+        }
+        .WebPage => {
+            frame(mut c, k, 2.0, 3.0, 12.0, 10.0, ink)
+            stroke(mut c, k, 2.0, 6.0, 14.0, 6.0, ink)
+            stroke(mut c, k, 6.5, 8.0, 5.0, 9.5, mark)
+            stroke(mut c, k, 5.0, 9.5, 6.5, 11.0, mark)
+            stroke(mut c, k, 9.5, 8.0, 11.0, 9.5, mark)
+            stroke(mut c, k, 11.0, 9.5, 9.5, 11.0, mark)
+        }
+        .Template => {
+            frame(mut c, k, 3.0, 2.0, 10.0, 12.0, ink)
+            frame(mut c, k, 5.0, 4.0, 6.0, 3.0, mark)
+            frame(mut c, k, 5.0, 9.0, 2.0, 3.0, mark)
+            frame(mut c, k, 9.0, 9.0, 2.0, 3.0, mark)
+        }
+        .RichText => {
+            frame(mut c, k, 3.0, 2.0, 10.0, 12.0, ink)
+            stroke(mut c, k, 5.5, 11.0, 8.0, 4.5, mark)
+            stroke(mut c, k, 8.0, 4.5, 10.5, 11.0, mark)
+            stroke(mut c, k, 6.5, 9.0, 9.5, 9.0, mark)
+        }
         .Paste => {
             frame(mut c, k, 3.0, 3.0, 10.0, 11.5, ink)
             frame(mut c, k, 6.0, 1.5, 4.0, 3.0, mark)
@@ -209,6 +250,14 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
                 stroke(mut c, k, 6.5, y, 14.0, y, ink)
             }
         }
+        .Multilevel => {
+            for n in 0..3u64 {
+                let y = 3.5 + n.to_f64().to_f32() * 4.5
+                let x = 1.5 + n.to_f64().to_f32() * 2.5
+                frame(mut c, k, x, y - 0.8, 1.6, 1.6, blue)
+                stroke(mut c, k, x + 4.0, y, 14.0, y, ink)
+            }
+        }
         .LineSpacing | .SpaceBefore | .SpaceAfter => {
             // Lines of text, with arrows that show which way the space goes.
             for n in 0..4u64 {
@@ -250,6 +299,57 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
             stroke(mut c, k, 2.0, 10.0, 14.0, 10.0, ink)
             stroke(mut c, k, 6.0, 3.0, 6.0, 13.5, ink)
             stroke(mut c, k, 10.0, 3.0, 10.0, 13.5, ink)
+        }
+        .Wrap => {
+            // Lines of text going round a box.
+            frame(mut c, k, 5.0, 5.0, 6.0, 6.0, blue)
+            stroke(mut c, k, 1.5, 2.5, 14.5, 2.5, ink)
+            stroke(mut c, k, 1.5, 6.5, 3.5, 6.5, ink)
+            stroke(mut c, k, 12.5, 6.5, 14.5, 6.5, ink)
+            stroke(mut c, k, 1.5, 9.5, 3.5, 9.5, ink)
+            stroke(mut c, k, 12.5, 9.5, 14.5, 9.5, ink)
+            stroke(mut c, k, 1.5, 13.5, 14.5, 13.5, ink)
+        }
+        .Rotate => {
+            frame(mut c, k, 2.0, 8.0, 7.0, 6.0, ink)
+            stroke(mut c, k, 5.0, 4.0, 9.0, 2.5, blue)
+            stroke(mut c, k, 9.0, 2.5, 12.5, 4.0, blue)
+            stroke(mut c, k, 12.5, 4.0, 13.0, 8.0, blue)
+            stroke(mut c, k, 13.0, 8.0, 11.0, 6.5, blue)
+            stroke(mut c, k, 13.0, 8.0, 14.5, 5.5, blue)
+        }
+        .Brush => {
+            stroke(mut c, k, 12.5, 2.0, 8.5, 6.0, ink)
+            stroke(mut c, k, 5.0, 5.5, 10.5, 11.0, ink)
+            stroke(mut c, k, 5.0, 5.5, 2.0, 10.0, ink)
+            stroke(mut c, k, 10.5, 11.0, 6.0, 14.0, ink)
+            stroke(mut c, k, 2.0, 10.0, 6.0, 14.0, ink)
+        }
+        .Eraser => {
+            stroke(mut c, k, 9.0, 2.5, 13.5, 7.0, ink)
+            stroke(mut c, k, 13.5, 7.0, 7.5, 13.0, ink)
+            stroke(mut c, k, 7.5, 13.0, 3.0, 8.5, ink)
+            stroke(mut c, k, 3.0, 8.5, 9.0, 2.5, ink)
+            stroke(mut c, k, 5.5, 6.0, 10.0, 10.5, ink)
+            stroke(mut c, k, 8.0, 14.0, 14.0, 14.0, ink)
+        }
+        .Omega => {
+            stroke(mut c, k, 2.5, 13.5, 6.0, 13.5, ink)
+            stroke(mut c, k, 6.0, 13.5, 6.0, 11.5, ink)
+            stroke(mut c, k, 6.0, 11.5, 3.5, 8.0, ink)
+            stroke(mut c, k, 3.5, 8.0, 4.0, 4.5, ink)
+            stroke(mut c, k, 4.0, 4.5, 8.0, 2.5, ink)
+            stroke(mut c, k, 8.0, 2.5, 12.0, 4.5, ink)
+            stroke(mut c, k, 12.0, 4.5, 12.5, 8.0, ink)
+            stroke(mut c, k, 12.5, 8.0, 10.0, 11.5, ink)
+            stroke(mut c, k, 10.0, 11.5, 10.0, 13.5, ink)
+            stroke(mut c, k, 10.0, 13.5, 13.5, 13.5, ink)
+        }
+        .Crop => {
+            stroke(mut c, k, 4.5, 1.5, 4.5, 11.5, ink)
+            stroke(mut c, k, 4.5, 11.5, 14.5, 11.5, ink)
+            stroke(mut c, k, 1.5, 4.5, 11.5, 4.5, blue)
+            stroke(mut c, k, 11.5, 4.5, 11.5, 14.5, blue)
         }
         .Picture => {
             frame(mut c, k, 2.0, 3.0, 12.0, 10.5, ink)

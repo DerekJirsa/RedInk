@@ -1,0 +1,224 @@
+namespace redink
+
+// What the Picture Format tab, the right-click menu and the arrow keys do to the picked
+// picture, and cropping with the squares round it.
+
+/// The least of the image a crop leaves in either direction.
+priv const LEAST_SHOWN: f32 = 0.05
+
+/// The drawing of the picked picture, "" when none is picked.
+pub fn chosen_drawing(s: State) -> str {
+    if s.part != 0 { return "" }
+    if s.picked != 0 { return s.ed.float_drawing(s.picked) }
+    let .Some(at) = s.ed.picked_picture() else { return "" }
+    s.ed.drawing_of(s.ed.formats[s.ed.styles[at.para][at.off].to_u64()].pic)
+}
+
+pub fn picture_chosen(s: State) -> bool {
+    s.part == 0 && (s.picked != 0 && !s.ed.float_drawing(s.picked).is_empty() || s.picked == 0 && s.ed.picked_picture() is .Some(_))
+}
+
+priv fn redraw_chosen(mut s: State, drawing: str) {
+    if s.picked != 0 {
+        if s.ed.redraw_float(s.picked, drawing) { s.stale = true }
+        return
+    }
+    let .Some(at) = s.ed.picked_picture() else { return }
+    if s.ed.redraw_inline(at, drawing) { s.stale = true }
+}
+
+priv fn emu_to_px(emu: u64) -> f32 { emu.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32() }
+
+priv fn px_to_emu(px: f32) -> i64 {
+    let n = px * EMU_PER_PX.to_f64().to_f32()
+    (if n < 0.0 { n - 0.5 } else { n + 0.5 }).to_f64().to_i64()
+}
+
+priv fn size_of(drawing: str) -> (u64, u64) {
+    let extent = start_tag(drawing, "wp:extent")
+    let cx: u64 = std.num.parse_u64(tag_value(extent, "cx")) catch { _ => 0 }
+    let cy: u64 = std.num.parse_u64(tag_value(extent, "cy")) catch { _ => 0 }
+    (cx, cy)
+}
+
+/// `drawing` cropped to these sides, with the size that keeps the image's scale.
+pub fn cropped_to(drawing: str, l: u64, t: u64, r: u64, b: u64) -> str {
+    let look = pic_look(drawing)
+    let (cx, cy) = size_of(drawing)
+    let had_w = CROP_ALL - look.crop_l - look.crop_r
+    let had_h = CROP_ALL - look.crop_t - look.crop_b
+    if cx == 0 || cy == 0 || l + r >= CROP_ALL || t + b >= CROP_ALL || had_w == 0 || had_h == 0 { return drawing.clone() }
+    let wide = cx * (CROP_ALL - l - r) / had_w
+    let tall = cy * (CROP_ALL - t - b) / had_h
+    let next = resized_xml(with_crop(drawing, l, t, r, b), emu_to_px(wide), emu_to_px(tall))
+    if lies_down(look) { with_room(next) } else { next }
+}
+
+/// A drawing turned a quarter, mirrored or with its crop taken off.
+pub fn changed_drawing(drawing: str, act: PictureAct) -> str {
+    let look = pic_look(drawing)
+    match act {
+        .TurnRight => with_turn(drawing, turned_rot(look.rot, true), look.flip_h, look.flip_v),
+        .TurnLeft => with_turn(drawing, turned_rot(look.rot, false), look.flip_h, look.flip_v),
+        .FlipAcross => with_turn(drawing, mirrored_rot(look.rot), !look.flip_h, look.flip_v),
+        .FlipDown => with_turn(drawing, mirrored_rot(look.rot), look.flip_h, !look.flip_v),
+        .Uncrop => cropped_to(drawing, 0, 0, 0, 0),
+        _ => drawing.clone(),
+    }
+}
+
+/// Where the image itself is drawn, which for a turned inline picture is the middle of
+/// the room its line gives it.
+pub fn image_area(area: Area, drawing: str) -> Area {
+    let look = pic_look(drawing)
+    if !look.inline || !lies_down(look) { return area }
+    let (cx, cy) = size_of(drawing)
+    let (bw, bh) = box_size(look, cx, cy)
+    if bw == 0 || bh == 0 { return area }
+    let w = area.w * cy.to_f64().to_f32() / bw.to_f64().to_f32()
+    let h = area.h * cx.to_f64().to_f32() / bh.to_f64().to_f32()
+    Area { x: area.x + (area.w - w) / 2.0, y: area.y + (area.h - h) / 2.0, w: w, h: h }
+}
+
+/// The side of the stored image that shows at side `seen`: 0 left, 1 top, 2 right, 3 bottom.
+priv fn stored_side(look: PicLook, seen: u64) -> u64 {
+    let side = (seen + 4 - quarter_turns(look)) % 4
+    if look.flip_h && side % 2 == 0 { return 2 - side }
+    if look.flip_v && side % 2 == 1 { return 4 - side }
+    side
+}
+
+/// A crop as a drag leaves it: the area then shown, and the four sides of the stored image.
+@derive(Copy)
+pub struct Cropped {
+    pub area: Area,
+    pub l: u64,
+    pub t: u64,
+    pub r: u64,
+    pub b: u64,
+}
+
+/// What dragging square `grab` by (`dx`, `dy`) crops off a picture shown at `area`.
+pub fn crop_drag(area: Area, look: PicLook, grab: u8, dx: f32, dy: f32) -> Cropped {
+    let stored: [u64; 4] = [look.crop_l, look.crop_t, look.crop_r, look.crop_b]
+    let part: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for seen in 0..4u64 { part[seen] = stored[stored_side(look, seen) % 4].to_f64().to_f32() / CROP_ALL.to_f64().to_f32() }
+    // The whole image's size, as it would show uncropped.
+    let whole_w = area.w / (1.0 - part[0] - part[2])
+    let whole_h = area.h / (1.0 - part[1] - part[3])
+    let moves: [bool; 4] = [
+        grab == 1u8 || grab == 7u8 || grab == 8u8, grab >= 1u8 && grab <= 3u8,
+        grab >= 3u8 && grab <= 5u8, grab >= 5u8 && grab <= 7u8,
+    ]
+    let by: [f32; 4] = [dx / whole_w, dy / whole_h, 0.0 - dx / whole_w, 0.0 - dy / whole_h]
+    let next: [f32; 4] = [part[0], part[1], part[2], part[3]]
+    for seen in 0..4u64 {
+        if !moves[seen] { continue }
+        let most = 1.0 - part[(seen + 2) % 4] - LEAST_SHOWN
+        let value = part[seen] + by[seen]
+        next[seen] = if value < 0.0 { 0.0 } else if value > most { most } else { value }
+    }
+    let out: [u64; 4] = [0, 0, 0, 0]
+    for seen in 0..4u64 {
+        let value = (next[seen] * CROP_ALL.to_f64().to_f32() + 0.5).to_f64().to_u64()
+        out[stored_side(look, seen) % 4] = value
+    }
+    let shown = Area {
+        x: area.x + (next[0] - part[0]) * whole_w,
+        y: area.y + (next[1] - part[1]) * whole_h,
+        w: whole_w * (1.0 - next[0] - next[2]),
+        h: whole_h * (1.0 - next[1] - next[3]),
+    }
+    Cropped { area: shown, l: out[0], t: out[1], r: out[2], b: out[3] }
+}
+
+/// Finishes a crop drag by (`dx`, `dy`) on the square being held.
+pub fn finish_crop(mut s: State, dx: f32, dy: f32) {
+    let drawing = chosen_drawing(s)
+    if drawing.is_empty() { return }
+    let .Some(area) = shape_area(s) else { return }
+    let c = crop_drag(area, pic_look(drawing), s.shaping, dx, dy)
+    let next = cropped_to(drawing, c.l, c.t, c.r, c.b)
+    if s.picked != 0 { next = held_in_place(s, next, area, c.area) }
+    redraw_chosen(mut s, next)
+}
+
+/// A cropped floating picture moved so that the sides that were not dragged stay where they
+/// are. A turned one is counted from its unturned corner, which the new size moves.
+priv fn held_in_place(s: State, drawing: str, was: Area, now: Area) -> str {
+    let floats = floats_of(s.body_rich())
+    if s.picked == 0 || s.picked > floats.len() { return drawing.clone() }
+    let n = s.picked - 1
+    // One that is lined up rather than placed stays lined up.
+    if !floats[n].h_align.is_empty() || !floats[n].v_align.is_empty() { return drawing.clone() }
+    let lean_x: f32 = if lies_down(floats[n].look) { (now.h - now.w) / 2.0 } else { 0.0 }
+    let lean_y: f32 = if lies_down(floats[n].look) { (now.w - now.h) / 2.0 } else { 0.0 }
+    let h_off = floats[n].h_off + now.x - was.x + floats[n].shift_x - lean_x
+    let v_off = floats[n].v_off + now.y - was.y + floats[n].shift_y - lean_y
+    moved_xml(drawing, h_off, v_off)
+}
+
+/// Changes how the text treats the picked picture.
+priv fn reflow(mut s: State, flow: u8) {
+    let drawing = chosen_drawing(s)
+    if drawing.is_empty() || flow_of(drawing) == flow { return }
+    if s.picked != 0 {
+        let .Some(next) = reflowed(drawing, flow, 0, 0) else { return }
+        if flow == FLOW_INLINE {
+            if s.ed.settle_float(s.picked, next) {
+                s.picked = 0
+                s.stale = true
+            }
+        } else {
+            redraw_chosen(mut s, next)
+        }
+        return
+    }
+    let .Some(at) = s.ed.picked_picture() else { return }
+    // It starts to float where it is drawn.
+    let .Some(area) = inline_area(s, at) else { return }
+    let shown = image_area(area, drawing)
+    let page = s.view.page
+    let on = page_at(s.view.leaves, page, shown.y)
+    let y = shown.y - VIEW_GAP - on.to_f64().to_f32() * (page.height + VIEW_GAP) - page.top
+    let top = y
+    for i in 0..s.view.lines.len() {
+        if s.view.lines[i].para == at.para {
+            top = s.view.lines[i].y
+            break
+        }
+    }
+    let look = pic_look(drawing)
+    let (cx, cy) = size_of(drawing)
+    // The place counted is the unturned corner.
+    let lean: f32 = if lies_down(look) { (emu_to_px(cy) - emu_to_px(cx)) / 2.0 } else { 0.0 }
+    let across = shown.x - moved_by(s.view.leaves, page, on, true).0 + lean
+    let .Some(next) = reflowed(drawing, flow, px_to_emu(across), px_to_emu(y - top - lean)) else { return }
+    let n = s.ed.float_inline(at, next)
+    if n != 0 {
+        s.picked = n
+        s.stale = true
+    }
+}
+
+/// The arrow keys move a floating picture.
+pub fn nudge(mut s: State, dx: f32, dy: f32) {
+    if s.picked == 0 || !picture_chosen(s) { return }
+    s.shaping = GRAB_BODY
+    s.shape_from = Area {}
+    s.shape_to = Area { x: dx, y: dy }
+    finish_shape(mut s, Pos { para: 0, off: 0 })
+    s.shaping = GRAB_NONE
+}
+
+pub fn picture_do(mut s: State, act: PictureAct) {
+    if !picture_chosen(s) { return }
+    match act {
+        .Wrap { flow } => reflow(mut s, flow),
+        .Crop => s.cropping = !s.cropping,
+        _ => {
+            let next = changed_drawing(chosen_drawing(s), act)
+            redraw_chosen(mut s, next)
+        }
+    }
+}

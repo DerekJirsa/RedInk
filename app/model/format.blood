@@ -190,6 +190,21 @@ pub fn run_of(rpr: str) -> RunLook {
     look
 }
 
+/// `out` with the text effects that `rpr` states, which go last.
+priv fn with_effects_of(out: str, rpr: str) -> str {
+    let base = out.clone()
+    let effects = ""
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        let element = rpr[kids[i].start..kids[i].end].clone()
+        if element.starts_with("<w14:") { effects.push(element) } else if kids[i].name == "outline" { base = with_element(base, "outline", element) }
+    }
+    if effects.is_empty() { return move base }
+    if base.is_empty() { return "<w:rPr>${effects}</w:rPr>" }
+    let close = base.find("</w:rPr>") catch { _ => return move base }
+    "${base[0..close]}${effects}</w:rPr>"
+}
+
 /// A format as `rpr` itself has it.
 pub fn format_of(move rpr: str) -> Format {
     let look = run_of(rpr)
@@ -259,7 +274,9 @@ pub fn with_font(rpr: str, name: str) -> str {
 /// `rpr` with the text colour `color`: six hex digits, or "auto".
 pub fn with_color(rpr: str, color: str) -> str {
     let prefix = prefix_of(rpr)
-    with_element(rpr, "color", "<${prefix}:color ${prefix}:val=\"${color}\"/>")
+    let digits = spec_rgb(color)
+    let follows = spec_theme(color, prefix, false)
+    with_element(rpr, "color", "<${prefix}:color ${prefix}:val=\"${digits}\"${follows}/>")
 }
 
 /// `rpr` marked with the highlight `name`, or unmarked when it is empty.
@@ -292,8 +309,15 @@ pub fn with_box(rpr: str, kind: str) -> str {
 /// `rpr` shaded with the colour `fill`, or with "" not shaded.
 pub fn with_shading(rpr: str, fill: str) -> str {
     let prefix = prefix_of(rpr)
-    let element = if fill.is_empty() { "" } else { "<${prefix}:shd ${prefix}:val=\"clear\" ${prefix}:color=\"auto\" ${prefix}:fill=\"${fill}\"/>" }
-    with_element(rpr, "shd", element)
+    with_element(rpr, "shd", shade_element(fill, prefix))
+}
+
+/// The `w:shd` element for the fill spec `fill`, empty for none.
+pub fn shade_element(fill: str, prefix: str) -> str {
+    if fill.is_empty() { return "" }
+    let digits = spec_rgb(fill)
+    let follows = spec_theme(fill, prefix, true)
+    "<${prefix}:shd ${prefix}:val=\"clear\" ${prefix}:color=\"auto\" ${prefix}:fill=\"${digits}\"${follows}/>"
 }
 
 /// `rpr` with the look of a link, or without it.
@@ -322,7 +346,7 @@ pub fn kept_font(rpr: str) -> str {
         if !element.is_empty() { out = with_element(out, name, element) }
     }
     if run_of(rpr).style == LINK_STYLE_ID { out = with_link_style(out, true) }
-    out
+    with_effects_of(out, rpr)
 }
 
 /// The `w:rPr` to write for `f`. Unchanged formatting comes back exactly as it was read,

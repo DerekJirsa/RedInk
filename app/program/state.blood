@@ -126,6 +126,12 @@ pub struct State {
     /// The fonts loaded so far, and how many the window has been given.
     pub fonts: Vec<Family> = [],
     pub fonts_shown: u64 = 0,
+    /// The body's text as it was last laid out, if it was (one, else none), and how many
+    /// fonts were loaded then: see `kept_rows`.
+    pub laid: Vec<Rich> = [],
+    pub laid_fonts: u64 = 0,
+    /// The lines of that layout before they went on pages.
+    pub laid_lines: Wraps = Wraps {},
     /// Where font files are; empty until the window says.
     pub font_folder: str = "",
     pub cloud_folder: str = "",
@@ -163,6 +169,10 @@ pub struct State {
     pub shaping: u8 = 0u8,
     pub shape_from: Area = Area {},
     pub shape_to: Area = Area {},
+    /// The squares round the picked picture crop it.
+    pub cropping: bool = false,
+    /// One more than the place of the shape waiting to be drawn, 0 for none.
+    pub placing: u64 = 0,
     /// The table border being dragged: the grid column it follows, or the cell's box, and
     /// a paragraph of the table.
     pub sized: u64 = 0,
@@ -193,6 +203,29 @@ pub struct State {
     /// The address of the link under the pointer.
     pub over: str = "",
     pub comment: CommentBar = CommentBar {},
+    /// What the format painter holds, and 0 for off, 1 for one use, 2 to stay on.
+    pub painter: Painted = Painted {},
+    pub brush: u8 = 0,
+    /// How often F8 has been pressed, 0 when arrows and clicks do not extend.
+    pub extending: u8 = 0,
+    /// What F4 does again, and whether a switch it made was switched on.
+    pub last: Option<Act> = .None,
+    pub last_on: bool = false,
+    /// True while what F4 repeats is a run of typing still going on.
+    pub typing_run: bool = false,
+    /// The places last edited, newest last, and how many steps Shift+F5 has gone back.
+    pub edits: Vec<Pos> = [],
+    pub back: u64 = 0,
+    /// AutoCorrect and AutoFormat As You Type.
+    pub autocorrect: bool = true,
+    /// What a drag goes by: 0 characters, 1 words from those between `base_from` and
+    /// `base_to`, 2 lines from them.
+    pub drag_by: u8 = 0,
+    pub base_from: Pos = Pos { para: 0, off: 0 },
+    pub base_to: Pos = Pos { para: 0, off: 0 },
+    /// Where the pointer took hold of the selection, and where it would be dropped.
+    pub held: Option<Pos> = .None,
+    pub drop: Option<Pos> = .None,
     /// Whose name new comments carry.
     pub author: str = "Author",
 }

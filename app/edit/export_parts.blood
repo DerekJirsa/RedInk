@@ -1,0 +1,89 @@
+namespace redink
+
+// What the exports to other formats share: the whole document as it reads, its list
+// markers, its notes and its pictures (docs/word-analysis.md §61).
+
+/// A note as an export writes it: its number and its text with the document's styles.
+pub struct ExportNote {
+    pub end: bool = false,
+    pub number: u64 = 0,
+    pub text: Rich,
+}
+
+/// The notes in the order they are referred to, and for each format number one more than
+/// the place of the note it refers to, else 0.
+pub fn export_notes(e: Editor, f: Fragment) -> (Vec<ExportNote>, Vec<u64>) {
+    let notes: Vec<ExportNote> = []
+    let places: Vec<u64> = []
+    for _ in 0..f.formats.len() { places.push(0) }
+    let feet: u64 = 0
+    let ends: u64 = 0
+    for i in 0..f.paragraphs.len() {
+        let line = f.paragraphs[i]
+        let off: u64 = 0
+        while off < line.len() {
+            let to = next_off(line, off)
+            if line[off..to] == NOTE_MARK {
+                let n = (f.styles[i][off] & 0x7FFFFFFFu32).to_u64()
+                if places[n] == 0 {
+                    if note_of(f.formats[n].note) is .Some(found) {
+                        let (end, id) = found
+                        if end { ends += 1 } else { feet += 1 }
+                        let words = note_rich(e.sheet, end, id)
+                        // The space that parted the number from the text has nothing to part here.
+                        if words.paragraphs[0].starts_with(" ") {
+                            words.paragraphs[0] = words.paragraphs[0][1..words.paragraphs[0].len()].clone()
+                            let row: Vec<u32> = []
+                            for k in 1..words.styles[0].len() { row.push(words.styles[0][k]) }
+                            words.styles[0] = move row
+                        }
+                        notes.push(ExportNote { end: end, number: if end { ends } else { feet }, text: move words })
+                        places[n] = notes.len()
+                    }
+                }
+            }
+            off = to
+        }
+    }
+    (move notes, move places)
+}
+
+/// A picture's file as it shows (cropped, flipped and turned), and true for a PNG. None
+/// for a picture that is neither PNG nor JPEG.
+pub fn shown_file(p: Picture) -> Option<(Vec<u8>, bool)> {
+    if p.data.len() < 4 { return .None }
+    let png = p.data[0] == 0x89u8 && p.data[1] == 'P'
+    let jpeg = p.data[0] == 0xFFu8 && p.data[1] == 0xD8u8
+    if !png && !jpeg { return .None }
+    let look = p.look
+    // The room a turned picture keeps in its line is the page's business, not the file's.
+    look.inline = false
+    let plain = quarter_turns(look) == 0 && look.crop_l == 0 && look.crop_t == 0 && look.crop_r == 0 && look.crop_b == 0 && !look.flip_h && !look.flip_v
+    if plain { return .Some((p.data.clone(), png)) }
+    match try image.decode(p.data.view_of(), image.Caps {}) {
+        .Ok(decoded) => {
+            let full = baked(image.Image { w: decoded.w, h: decoded.h, pixels: decoded.pixels.clone() }, look, p.cx, p.cy)
+            match try image.png_encode(full) {
+                .Ok(made) => .Some((made.clone(), true)),
+                .Err(_) => .None,
+            }
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// A picture's width and height on the page, in pixels.
+pub fn shown_pixels(p: Picture) -> (u64, u64) {
+    let (cx, cy) = if lies_down(p.look) { (p.cy, p.cx) } else { (p.cx, p.cy) }
+    (cx / EMU_PER_PX, cy / EMU_PER_PX)
+}
+
+/// The floating pictures anchored in each paragraph, as places in the picture registry.
+pub fn floating_pictures(text: Rich) -> Vec<(u64, Float)> {
+    let out: Vec<(u64, Float)> = []
+    let floats = floats_of(text)
+    for i in 0..floats.len() {
+        if floats[i].pic != 0 && floats[i].pic <= text.sheet.pictures.len() { out.push((floats[i].para, floats[i].clone())) }
+    }
+    move out
+}

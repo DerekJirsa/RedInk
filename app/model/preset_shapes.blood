@@ -1,0 +1,343 @@
+namespace redink
+
+// The outlines of the preset shapes Word offers under Insert, Shapes, at their default
+// adjustments (the `a:prstGeom` names of the format; docs/word-analysis.md §62). A shape
+// is drawn as polygons in a box `w` by `h`, curves as short straight pieces.
+
+/// A piece of a shape: filled, outlined or both.
+pub struct Part {
+    pub points: Vec<(f32, f32)>,
+    pub closed: bool = true,
+    pub fill: bool = true,
+    pub stroke: bool = true,
+    /// One of several pieces that together fill one surface, with no edge of its own.
+    pub inner: bool = false,
+}
+
+/// The gallery's groups, and for each shape its preset name, shown name and group.
+pub const SHAPE_GROUPS: [str; 8] = ["Lines", "Rectangles", "Basic Shapes", "Block Arrows", "Equation Shapes", "Flowchart", "Stars and Banners", "Callouts"]
+
+pub const SHAPE_COUNT: u64 = 42
+
+pub const SHAPE_PRESETS: [str; 42] = [
+    "line", "arrow", "doubleArrow",
+    "rect", "roundRect",
+    "ellipse", "triangle", "rtTriangle", "parallelogram", "trapezoid", "diamond", "pentagon", "hexagon", "octagon", "plus", "donut", "can", "cube", "heart", "moon",
+    "rightArrow", "leftArrow", "upArrow", "downArrow", "leftRightArrow", "upDownArrow", "homePlate", "chevron",
+    "mathPlus", "mathMinus", "mathMultiply", "mathEqual",
+    "flowChartProcess", "flowChartDecision", "flowChartInputOutput", "flowChartDocument", "flowChartTerminator",
+    "star4", "star5", "star6",
+    "wedgeRectCallout", "wedgeEllipseCallout",
+]
+
+pub const SHAPE_NAMES: [str; 42] = [
+    "Line", "Line Arrow", "Line Arrow: Double",
+    "Rectangle", "Rectangle: Rounded Corners",
+    "Oval", "Isosceles Triangle", "Right Triangle", "Parallelogram", "Trapezoid", "Diamond", "Regular Pentagon", "Hexagon", "Octagon", "Cross", "Circle: Hollow", "Cylinder", "Cube", "Heart", "Moon",
+    "Arrow: Right", "Arrow: Left", "Arrow: Up", "Arrow: Down", "Arrow: Left-Right", "Arrow: Up-Down", "Arrow: Pentagon", "Arrow: Chevron",
+    "Plus Sign", "Minus Sign", "Multiplication Sign", "Equals",
+    "Flowchart: Process", "Flowchart: Decision", "Flowchart: Data", "Flowchart: Document", "Flowchart: Terminator",
+    "Star: 4 Points", "Star: 5 Points", "Star: 6 Points",
+    "Speech Bubble: Rectangle", "Speech Bubble: Oval",
+]
+
+/// The place in `SHAPE_GROUPS` of shape `i`.
+pub fn shape_group(i: u64) -> u64 {
+    if i < 3 { 0 } else if i < 5 { 1 } else if i < 20 { 2 } else if i < 28 { 3 } else if i < 32 { 4 } else if i < 37 { 5 } else if i < 40 { 6 } else { 7 }
+}
+
+/// True for the shapes that are a line from one corner of their box to the other.
+pub fn is_line_shape(prst: str) -> bool { prst == "line" || prst == "straightConnector1" }
+
+priv const PI: f32 = 3.14159265
+
+/// Points on an ellipse from angle `from` to `to`, in radians, clockwise from the right.
+priv fn curve(mut out: Vec<(f32, f32)>, cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32) {
+    let span = if to > from { to - from } else { from - to }
+    // Coarse enough that a whole shape stays within what one canvas holds.
+    let steps = 2u64 + (span / (PI * 2.0) * 46.0).to_f64().to_u64()
+    for i in 0..steps + 1 {
+        let a = from + (to - from) * (i.to_f64().to_f32() / steps.to_f64().to_f32())
+        out.push((cx + rx * std.f32.cos(a), cy + ry * std.f32.sin(a)))
+    }
+}
+
+priv fn ellipse_points(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    curve(mut out, cx, cy, rx, ry, 0.0, PI * 2.0)
+    // The end is the start again.
+    let _ = try out.pop()
+    move out
+}
+
+priv fn one_part(move points: Vec<(f32, f32)>) -> Vec<Part> {
+    let out: Vec<Part> = []
+    out.push(Part { points: move points })
+    move out
+}
+
+priv fn star(count: u64, inner: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..count * 2 {
+        let a = PI * i.to_f64().to_f32() / count.to_f64().to_f32() - PI / 2.0
+        let r: f32 = if i % 2 == 0 { 1.0 } else { inner }
+        out.push((w / 2.0 + w / 2.0 * r * std.f32.cos(a), h / 2.0 + h / 2.0 * r * std.f32.sin(a)))
+    }
+    // The points touch the box's edges.
+    let least_x: f32 = w
+    let most_x: f32 = 0.0
+    let most_y: f32 = 0.0
+    for i in 0..out.len() {
+        let (x, y) = out[i]
+        if x < least_x { least_x = x }
+        if x > most_x { most_x = x }
+        if y > most_y { most_y = y }
+    }
+    for i in 0..out.len() {
+        let (x, y) = out[i]
+        out[i] = ((x - least_x) * w / (most_x - least_x), y * h / most_y)
+    }
+    move out
+}
+
+/// An arrow to the right in a box `w` by `h`.
+priv fn arrow_right(w: f32, h: f32) -> Vec<(f32, f32)> {
+    let head = if w < h { w / 2.0 } else { h / 2.0 }
+    let neck = w - head
+    [(0.0, h * 0.25), (neck, h * 0.25), (neck, 0.0), (w, h / 2.0), (neck, h), (neck, h * 0.75), (0.0, h * 0.75)]
+}
+
+priv fn arrow_both(w: f32, h: f32) -> Vec<(f32, f32)> {
+    let head = if w < h * 2.0 { w / 4.0 } else { h / 2.0 }
+    [(0.0, h / 2.0), (head, 0.0), (head, h * 0.25), (w - head, h * 0.25), (w - head, 0.0), (w, h / 2.0), (w - head, h), (w - head, h * 0.75), (head, h * 0.75), (head, h)]
+}
+
+priv fn bar(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<(f32, f32)> { [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] }
+
+/// A speech bubble's tail reaches to here, below and left of the box.
+pub const TAIL_X: f32 = 0.29167
+pub const TAIL_Y: f32 = 1.125
+
+/// The parts of preset `prst` in a box `w` by `h`; a rectangle for one not known.
+pub fn shape_parts(prst: str, w: f32, h: f32) -> Vec<Part> {
+    let ss = if w < h { w } else { h }
+    if is_line_shape(prst) || prst == "arrow" || prst == "doubleArrow" {
+        let out: Vec<Part> = []
+        out.push(Part { points: [(0.0, 0.0), (w, h)], closed: false, fill: false })
+        return move out
+    }
+    if prst == "roundRect" || prst == "flowChartAlternateProcess" {
+        let r = ss * 0.16667
+        let p: Vec<(f32, f32)> = []
+        curve(mut p, w - r, r, r, r, -PI / 2.0, 0.0)
+        curve(mut p, w - r, h - r, r, r, 0.0, PI / 2.0)
+        curve(mut p, r, h - r, r, r, PI / 2.0, PI)
+        curve(mut p, r, r, r, r, PI, PI * 1.5)
+        return one_part(move p)
+    }
+    if prst == "ellipse" || prst == "flowChartConnector" { return one_part(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0)) }
+    if prst == "triangle" { return one_part([(w / 2.0, 0.0), (w, h), (0.0, h)]) }
+    if prst == "rtTriangle" { return one_part([(0.0, 0.0), (w, h), (0.0, h)]) }
+    if prst == "parallelogram" { return one_part([(ss * 0.25, 0.0), (w, 0.0), (w - ss * 0.25, h), (0.0, h)]) }
+    if prst == "trapezoid" { return one_part([(ss * 0.25, 0.0), (w - ss * 0.25, 0.0), (w, h), (0.0, h)]) }
+    if prst == "diamond" || prst == "flowChartDecision" { return one_part([(w / 2.0, 0.0), (w, h / 2.0), (w / 2.0, h), (0.0, h / 2.0)]) }
+    if prst == "pentagon" { return one_part([(w / 2.0, 0.0), (w, h * 0.38197), (w * 0.80902, h), (w * 0.19098, h), (0.0, h * 0.38197)]) }
+    if prst == "hexagon" { return one_part([(ss * 0.25, 0.0), (w - ss * 0.25, 0.0), (w, h / 2.0), (w - ss * 0.25, h), (ss * 0.25, h), (0.0, h / 2.0)]) }
+    if prst == "octagon" {
+        let c = ss * 0.29289
+        return one_part([(c, 0.0), (w - c, 0.0), (w, c), (w, h - c), (w - c, h), (c, h), (0.0, h - c), (0.0, c)])
+    }
+    if prst == "plus" {
+        let c = ss * 0.25
+        return one_part([(c, 0.0), (w - c, 0.0), (w - c, c), (w, c), (w, h - c), (w - c, h - c), (w - c, h), (c, h), (c, h - c), (0.0, h - c), (0.0, c), (c, c)])
+    }
+    if prst == "donut" {
+        // The ring is filled wedge by wedge, each four corners.
+        let t = ss * 0.25
+        let out: Vec<Part> = []
+        // Turned by part of a step: where two wedges meet on a screen diagonal, neither
+        // paints the pixels on it.
+        let outer: Vec<(f32, f32)> = []
+        let inside: Vec<(f32, f32)> = []
+        for k in 0..48u64 {
+            let a = PI * 2.0 * ((k.to_f64().to_f32() + 0.3) / 48.0)
+            outer.push((w / 2.0 + w / 2.0 * std.f32.cos(a), h / 2.0 + h / 2.0 * std.f32.sin(a)))
+            inside.push((w / 2.0 + (w / 2.0 - t) * std.f32.cos(a), h / 2.0 + (h / 2.0 - t) * std.f32.sin(a)))
+        }
+        for k in 0..outer.len() {
+            let next = (k + 1) % outer.len()
+            out.push(Part { points: [outer[k], outer[next], inside[next], inside[k]], stroke: false, inner: true })
+        }
+        out.push(Part { points: ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0), fill: false })
+        out.push(Part { points: ellipse_points(w / 2.0, h / 2.0, w / 2.0 - t, h / 2.0 - t), fill: false })
+        return move out
+    }
+    if prst == "can" {
+        let r = ss * 0.125
+        let body: Vec<(f32, f32)> = []
+        curve(mut body, w / 2.0, r, w / 2.0, r, PI, 0.0)
+        curve(mut body, w / 2.0, h - r, w / 2.0, r, 0.0, PI)
+        let out = one_part(move body)
+        out.push(Part { points: ellipse_points(w / 2.0, r, w / 2.0, r) })
+        return move out
+    }
+    if prst == "cube" {
+        let d = ss * 0.25
+        let out = one_part([(0.0, d), (w - d, d), (w - d, h), (0.0, h)])
+        out.push(Part { points: [(0.0, d), (d, 0.0), (w, 0.0), (w - d, d)] })
+        out.push(Part { points: [(w - d, d), (w, 0.0), (w, h - d), (w - d, h)] })
+        return move out
+    }
+    if prst == "heart" {
+        let p: Vec<(f32, f32)> = []
+        curve(mut p, w * 0.75, h * 0.28, w * 0.25, h * 0.28, PI, PI * 2.15)
+        p.push((w / 2.0, h))
+        curve(mut p, w * 0.25, h * 0.28, w * 0.25, h * 0.28, PI * 0.85, PI * 2.0)
+        return one_part(move p)
+    }
+    if prst == "moon" {
+        let p: Vec<(f32, f32)> = []
+        curve(mut p, w, h / 2.0, w, h / 2.0, PI * 1.5, PI * 0.5)
+        curve(mut p, w, h / 2.0, w * 0.5, h / 2.0, PI * 0.5, PI * 1.5)
+        let _ = try p.pop()
+        return one_part(move p)
+    }
+    if prst == "rightArrow" { return one_part(arrow_right(w, h)) }
+    if prst == "leftArrow" || prst == "upArrow" || prst == "downArrow" {
+        let upright = prst != "leftArrow"
+        let p = if upright { arrow_right(h, w) } else { arrow_right(w, h) }
+        for i in 0..p.len() {
+            let (x, y) = p[i]
+            p[i] = if prst == "leftArrow" { (w - x, y) } else if prst == "downArrow" { (y, x) } else { (y, h - x) }
+        }
+        return one_part(move p)
+    }
+    if prst == "leftRightArrow" { return one_part(arrow_both(w, h)) }
+    if prst == "upDownArrow" {
+        let p = arrow_both(h, w)
+        for i in 0..p.len() {
+            let (x, y) = p[i]
+            p[i] = (y, x)
+        }
+        return one_part(move p)
+    }
+    if prst == "homePlate" || prst == "chevron" {
+        let head = if ss / 2.0 < w { ss / 2.0 } else { w }
+        let p: Vec<(f32, f32)> = [(0.0, 0.0), (w - head, 0.0), (w, h / 2.0), (w - head, h), (0.0, h)]
+        if prst == "chevron" { p.push((head, h / 2.0)) }
+        return one_part(move p)
+    }
+    if prst == "mathPlus" {
+        let t = ss * 0.11760
+        let (x0, x1) = (w * 0.13255, w * 0.86745)
+        let (y0, y1) = (h * 0.13255, h * 0.86745)
+        let (cx, cy) = (w / 2.0, h / 2.0)
+        return one_part([(x0, cy - t), (cx - t, cy - t), (cx - t, y0), (cx + t, y0), (cx + t, cy - t), (x1, cy - t), (x1, cy + t), (cx + t, cy + t), (cx + t, y1), (cx - t, y1), (cx - t, cy + t), (x0, cy + t)])
+    }
+    if prst == "mathMinus" { return one_part(bar(w * 0.13255, h * 0.3824, w * 0.86745, h * 0.6176)) }
+    if prst == "mathMultiply" {
+        let t = ss * 0.11760
+        let (cx, cy) = (w / 2.0, h / 2.0)
+        let (x0, x1) = (w * 0.18, w * 0.82)
+        let (y0, y1) = (h * 0.18, h * 0.82)
+        let s = t * 0.7071
+        return one_part([(x0 + s, y0 - s), (cx, cy - s * 2.0), (x1 - s, y0 - s), (x1 + s, y0 + s), (cx + s * 2.0, cy), (x1 + s, y1 - s), (x1 - s, y1 + s), (cx, cy + s * 2.0), (x0 + s, y1 + s), (x0 - s, y1 - s), (cx - s * 2.0, cy), (x0 - s, y0 + s)])
+    }
+    if prst == "mathEqual" {
+        let (x0, x1) = (w * 0.13255, w * 0.86745)
+        let t = h * 0.2352
+        let gap = h * 0.1176
+        let out = one_part(bar(x0, h / 2.0 - gap / 2.0 - t, x1, h / 2.0 - gap / 2.0))
+        out.push(Part { points: bar(x0, h / 2.0 + gap / 2.0, x1, h / 2.0 + gap / 2.0 + t) })
+        return move out
+    }
+    if prst == "flowChartInputOutput" { return one_part([(w * 0.2, 0.0), (w, 0.0), (w * 0.8, h), (0.0, h)]) }
+    if prst == "flowChartDocument" {
+        let p: Vec<(f32, f32)> = [(0.0, 0.0), (w, 0.0), (w, h * 0.8)]
+        for i in 0..25u64 {
+            let t = i.to_f64().to_f32() / 24.0
+            p.push((w * (1.0 - t), h * (0.8 + 0.12 * std.f32.sin(t * PI * 2.0))))
+        }
+        return one_part(move p)
+    }
+    if prst == "flowChartTerminator" {
+        let r = w * 0.16
+        let p: Vec<(f32, f32)> = []
+        curve(mut p, w - r, h / 2.0, r, h / 2.0, -PI / 2.0, PI / 2.0)
+        curve(mut p, r, h / 2.0, r, h / 2.0, PI / 2.0, PI * 1.5)
+        return one_part(move p)
+    }
+    if prst == "star4" { return one_part(star(4, 0.25, w, h)) }
+    if prst == "star5" { return one_part(star(5, 0.38197, w, h)) }
+    if prst == "star6" { return one_part(star(6, 0.57735, w, h)) }
+    if prst == "wedgeRectCallout" {
+        return one_part([(0.0, 0.0), (w, 0.0), (w, h), (w * 0.41667, h), (w * TAIL_X, h * TAIL_Y), (w * 0.16667, h), (0.0, h)])
+    }
+    if prst == "wedgeEllipseCallout" {
+        let p: Vec<(f32, f32)> = []
+        curve(mut p, w / 2.0, h / 2.0, w / 2.0, h / 2.0, PI * 0.72, PI * 2.6)
+        p.push((w * TAIL_X, h * TAIL_Y))
+        return one_part(move p)
+    }
+    one_part(bar(0.0, 0.0, w, h))
+}
+
+priv fn area2(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+
+/// A polygon cut into triangles by taking off one corner at a time. The canvas fills
+/// triangles only.
+/// With each triangle, which of its sides (1 for the first, 2, 4) are cuts rather than the
+/// polygon's own edges.
+pub fn triangles(points: Vec<(f32, f32)>) -> Vec<((f32, f32), (f32, f32), (f32, f32), u8)> {
+    let out: Vec<((f32, f32), (f32, f32), (f32, f32), u8)> = []
+    let n = points.len()
+    if n < 3 { return move out }
+    let turn: f32 = 0.0
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n])
+        turn += a.0 * b.1 - b.0 * a.1
+    }
+    let sign: f32 = if turn < 0.0 { -1.0 } else { 1.0 }
+    let left: Vec<u64> = []
+    for i in 0..n { left.push(i) }
+    let i: u64 = 0
+    let stuck: u64 = 0
+    while left.len() > 2 && stuck <= left.len() {
+        let m = left.len()
+        let a = points[left[(i + m - 1) % m]]
+        let b = points[left[i % m]]
+        let c = points[left[(i + 1) % m]]
+        let bend = area2(a, b, c) * sign
+        let ear = bend > 0.0
+        if ear {
+            for k in 0..m {
+                let p = points[left[k]]
+                if p == a || p == b || p == c { continue }
+                if area2(a, b, p) * sign >= 0.0 && area2(b, c, p) * sign >= 0.0 && area2(c, a, p) * sign >= 0.0 {
+                    ear = false
+                    break
+                }
+            }
+        }
+        // A corner that turns nowhere goes without a triangle.
+        if ear || (bend < 0.0001 && bend > -0.0001) {
+            if ear {
+                let (ia, ib, ic) = (left[(i + m - 1) % m], left[i % m], left[(i + 1) % m])
+                let cuts: u8 = (if (ia + 1) % n == ib { 0u8 } else { 1u8 }) | (if (ib + 1) % n == ic { 0u8 } else { 2u8 }) | (if (ic + 1) % n == ia { 0u8 } else { 4u8 })
+                out.push((a, b, c, cuts))
+            }
+            let next: Vec<u64> = []
+            for k in 0..m {
+                if k != i % m { next.push(left[k]) }
+            }
+            left = move next
+            stuck = 0
+            // On to the next corner: cuts spread round the shape make fewer slivers.
+            i += 1
+        } else {
+            i += 1
+            stuck += 1
+        }
+    }
+    move out
+}

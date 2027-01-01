@@ -235,6 +235,9 @@ priv fn note_body(sheet: Sheet, end: bool, id: str) -> str {
     ""
 }
 
+/// The text of a footnote or endnote, without its number.
+pub fn note_rich(sheet: Sheet, end: bool, id: str) -> Rich { note_story(note_body(sheet, end, id), "", sheet) }
+
 priv fn comment_story(c: CommentText, sheet: Sheet) -> Rich {
     let author = c.author.replace("&", "&amp;").replace("<", "&lt;")
     let reply = if c.parent.is_empty() { "" } else { "\u{21B3} " }

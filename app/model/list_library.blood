@@ -1,0 +1,134 @@
+namespace redink
+
+// The entries of Word's Bullets, Numbering and Multilevel List libraries, level by level
+// as Word 16.0 writes them (docs/evidence/experiment_list_gallery.ps1).
+
+pub const LIB_BULLETS: u8 = 1
+pub const LIB_NUMBERS: u8 = 2
+pub const LIB_MULTILEVEL: u8 = 3
+
+/// How many entries a library has; they are numbered from 1.
+pub fn library_size(library: u8) -> u64 { if library == LIB_BULLETS { 6 } else { 7 } }
+
+priv const GLYPHS: [str; 6] = ["\u{f0b7}", "o", "\u{f0a7}", "\u{f076}", "\u{f0d8}", "\u{f0fc}"]
+priv const GLYPH_FONTS: [str; 6] = ["Symbol", "Courier New", "Wingdings", "Wingdings", "Wingdings", "Wingdings"]
+
+/// Level `i`. A `hang` of 0 is no first-line indent; `more` is what goes before the text.
+priv fn level_xml(i: u64, fmt: str, text: str, side: str, left: u64, hang: u64, font: str, more: str, after: str) -> str {
+    let indent = if hang == 0 { "w:left=\"${left}\" w:firstLine=\"0\"" } else { "w:left=\"${left}\" w:hanging=\"${hang}\"" }
+    let face = if font.is_empty() { "" } else { "<w:rPr><w:rFonts w:ascii=\"${font}\" w:hAnsi=\"${font}\" w:hint=\"default\"/></w:rPr>" }
+    "<w:lvl w:ilvl=\"${i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"${fmt}\"/>${more}${after}<w:lvlText w:val=\"${text}\"/><w:lvlJc w:val=\"${side}\"/><w:pPr><w:ind ${indent}/></w:pPr>${face}</w:lvl>"
+}
+
+/// One level of a bulleted or numbered entry: level 0 is the one picked, the others are
+/// the ones Word's own lists have.
+priv fn plain_level(library: u8, entry: u64, i: u64) -> str {
+    let left = 720 * (i + 1)
+    let turn = i % 3
+    if library == LIB_BULLETS {
+        let at = if i == 0 { (entry - 1) % 6 } else { turn }
+        return level_xml(i, "bullet", GLYPHS[at], "left", left, 360, GLYPH_FONTS[at], "", "")
+    }
+    let digit = i + 1
+    if i == 0 {
+        let fmts: [str; 7] = ["decimal", "decimal", "upperRoman", "upperLetter", "lowerLetter", "lowerLetter", "lowerRoman"]
+        let texts: [str; 7] = ["%1.", "%1)", "%1.", "%1.", "%1)", "%1.", "%1."]
+        let at = (entry - 1) % 7
+        let side = if at == 2 || at == 6 { "right" } else { "left" }
+        let hang: u64 = if at == 2 { 180 } else { 360 }
+        return level_xml(i, fmts[at], texts[at], side, left, hang, "", "", "")
+    }
+    let formats: [str; 3] = ["decimal", "lowerLetter", "lowerRoman"]
+    let roman_level = turn == 2
+    level_xml(i, formats[turn], "%${digit}.", if roman_level { "right" } else { "left" }, left, if roman_level { 180 } else { 360 }, "", "", "")
+}
+
+/// One level of a multilevel entry.
+priv fn outline_level(entry: u64, i: u64) -> str {
+    let digit = i + 1
+    let heading = "<w:pStyle w:val=\"Heading${digit}\"/>"
+    let formats: [str; 3] = ["decimal", "lowerLetter", "lowerRoman"]
+    let step = 360 * digit
+    if entry == 1 {
+        let texts: [str; 9] = ["%1)", "%2)", "%3)", "(%4)", "(%5)", "(%6)", "%7.", "%8.", "%9."]
+        return level_xml(i, formats[i % 3], texts[i % 9], "left", step, 360, "", "", "")
+    }
+    if entry == 2 || entry == 5 {
+        let text = ""
+        for k in 1..digit + 1 {
+            if k > 1 { text.push(".") }
+            text.push("%${k}")
+        }
+        if entry == 5 {
+            let left = 432 + 144 * i
+            return level_xml(i, "decimal", text, "left", left, left, "", heading, "")
+        }
+        text.push(".")
+        let lefts: [u64; 9] = [360, 792, 1224, 1728, 2232, 2736, 3240, 3744, 4320]
+        let hangs: [u64; 9] = [360, 432, 504, 648, 792, 936, 1080, 1224, 1440]
+        return level_xml(i, "decimal", text, "left", lefts[i % 9], hangs[i % 9], "", "", "")
+    }
+    if entry == 3 {
+        let marks: [str; 9] = ["\u{f076}", "\u{f0d8}", "\u{f0a7}", "\u{f0b7}", "\u{f0a8}", "\u{f0d8}", "\u{f0a7}", "\u{f0b7}", "\u{f0a8}"]
+        let fonts: [str; 9] = ["Wingdings", "Wingdings", "Wingdings", "Symbol", "Symbol", "Wingdings", "Wingdings", "Symbol", "Symbol"]
+        return level_xml(i, "bullet", marks[i % 9], "left", step, 360, fonts[i % 9], "", "")
+    }
+    if entry == 4 {
+        let fmts: [str; 9] = ["upperRoman", "decimalZero", "lowerLetter", "lowerRoman", "decimal", "lowerLetter", "lowerRoman", "lowerLetter", "lowerRoman"]
+        let texts: [str; 9] = ["Article %1.", "Section %1.%2", "(%3)", "(%4)", "%5)", "%6)", "%7)", "%8.", "%9."]
+        let lefts: [u64; 9] = [0, 0, 720, 864, 1008, 1152, 1296, 1440, 1584]
+        let hangs: [u64; 9] = [0, 0, 432, 144, 432, 432, 288, 432, 144]
+        let right = i == 3 || i == 6 || i == 8
+        let legal = if i == 1 { "<w:isLgl/>" } else { "" }
+        return level_xml(i, fmts[i % 9], texts[i % 9], if right { "right" } else { "left" }, lefts[i % 9], hangs[i % 9], "", heading, legal)
+    }
+    if entry == 6 {
+        let fmts: [str; 9] = ["upperRoman", "upperLetter", "decimal", "lowerLetter", "decimal", "lowerLetter", "lowerRoman", "lowerLetter", "lowerRoman"]
+        let texts: [str; 9] = ["%1.", "%2.", "%3.", "%4)", "(%5)", "(%6)", "(%7)", "(%8)", "(%9)"]
+        return level_xml(i, fmts[i % 9], texts[i % 9], "left", 720 * i, 0, "", heading, "")
+    }
+    if i == 0 { return level_xml(i, "decimal", "Chapter %1", "left", 0, 0, "", heading, "<w:suff w:val=\"space\"/>") }
+    level_xml(i, "none", "", "left", 0, 0, "", heading, "<w:suff w:val=\"nothing\"/>")
+}
+
+/// The definition of entry `entry` of a library.
+pub fn library_xml(library: u8, entry: u64) -> str {
+    let levels = ""
+    for i in 0..9u64 {
+        let level = if library == LIB_MULTILEVEL { outline_level(entry, i) } else { plain_level(library, entry, i) }
+        levels.push(level)
+    }
+    let shape = if library == LIB_MULTILEVEL { "multilevel" } else { "hybridMultilevel" }
+    "<w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"${shape}\"/>${levels}</w:abstractNum>"
+}
+
+/// The three markers an entry's picture in the library shows: the first three items of a
+/// bulleted or numbered list, or the first three levels of a multilevel one.
+pub fn library_marks(library: u8, entry: u64) -> Vec<str> {
+    let read = parse_numbering("<w:numbering>${library_xml(library, entry)}</w:numbering>")
+    let counts: Vec<i64> = []
+    for _ in 0..9u64 { counts.push(0i64 - 1) }
+    let out: Vec<str> = []
+    for i in 0..3u64 {
+        let outline = library == LIB_MULTILEVEL
+        let level = read.abstracts[0].levels[if outline { i } else { 0u64 }].clone()
+        if !outline { counts[0] = i.to_i64() + 1 }
+        out.push(marker_text(level, read.abstracts[0], counts))
+    }
+    move out
+}
+
+/// What tells one kind of list from another: the first level's format and marker.
+pub fn Numbering.signature(n: Numbering, id: u64) -> str {
+    let .Some(list) = n.defined(id) else { return "" }
+    let fmt = n.abstracts[list].levels[0].fmt.clone()
+    let text = n.abstracts[list].levels[0].text.clone()
+    "${fmt} ${text}"
+}
+
+pub fn library_signature(library: u8, entry: u64) -> str {
+    let read = parse_numbering("<w:numbering>${library_xml(library, entry)}</w:numbering>")
+    let fmt = read.abstracts[0].levels[0].fmt.clone()
+    let text = read.abstracts[0].levels[0].text.clone()
+    "${fmt} ${text}"
+}

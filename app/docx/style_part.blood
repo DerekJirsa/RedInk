@@ -1,0 +1,72 @@
+namespace redink
+
+// Writes the styles that were made, changed or deleted into `styles.xml`.
+
+priv const STYLE_END: str = "</w:style>"
+
+/// Where the element of style `id` starts and ends in `part`.
+priv fn element_span(part: str, id: str) -> Option<(u64, u64)> {
+    let mark = "w:styleId=\"${id}\""
+    let at = try part.find(mark)
+    let .Ok(found) = at else { return .None }
+    let open = found
+    while open > 0 && !part[open..found].starts_with("<w:style ") { open -= 1 }
+    if !part[open..found].starts_with("<w:style ") { return .None }
+    let rest = part[found..part.len()]
+    let .Ok(close) = try rest.find(STYLE_END) else { return .None }
+    .Some((open, found + close + STYLE_END.len()))
+}
+
+/// The element of `style`, keeping from `old` what RedInk does not change.
+priv fn style_element(style: Style, old: str) -> str {
+    let flag = if style.custom { " w:customStyle=\"1\"" } else { "" }
+    let standard = if style.is_default { " w:default=\"1\"" } else { "" }
+    let out = "<w:style w:type=\"paragraph\"${standard}${flag} w:styleId=\"${style.id}\"><w:name w:val=\"${style.name}\"/>"
+    if !style.based_on.is_empty() { out.push("<w:basedOn w:val=\"${style.based_on}\"/>") }
+    if !style.next.is_empty() { out.push("<w:next w:val=\"${style.next}\"/>") }
+    let kept = ""
+    if !old.is_empty() {
+        let kids = children(old)
+        for i in 0..kids.len() {
+            let name = kids[i].name.clone()
+            if name == "name" || name == "basedOn" || name == "next" || name == "pPr" || name == "rPr" { continue }
+            kept.push(old[kids[i].start..kids[i].end])
+        }
+    } else if style.quick {
+        kept = "<w:qFormat/>"
+    }
+    out.push(kept)
+    out.push(style.ppr)
+    out.push(style.rpr)
+    out.push(STYLE_END)
+    out
+}
+
+/// `part`, a `styles.xml`, with the sheet's changes.
+fn with_styles(part: str, sheet: Sheet) -> str {
+    let out = part.clone()
+    for i in 0..sheet.dropped.len() {
+        if sheet.find(sheet.dropped[i]) is .Some(_) { continue }
+        if element_span(out, sheet.dropped[i]) is .Some((from, to)) { out = "${out[0..from]}${out[to..out.len()]}" }
+    }
+    for i in 0..sheet.styled.len() {
+        let .Some(at) = sheet.find(sheet.styled[i]) else { continue }
+        let style = sheet.list[at].clone()
+        if element_span(out, style.id) is .Some((from, to)) {
+            let element = style_element(style, out[from..to])
+            out = "${out[0..from]}${element}${out[to..out.len()]}"
+        } else if (try out.find("</w:styles>")) is .Ok(end) {
+            let element = style_element(style, "")
+            out = "${out[0..end]}${element}${out[end..out.len()]}"
+        }
+    }
+    move out
+}
+
+fn sync_styles(mut archive: zip.Archive, body_path: str, sheet: Sheet) fails { DocxError } {
+    if sheet.styled.is_empty() && sheet.dropped.is_empty() { return }
+    let .Some(path) = related(archive, body_path, "/styles") else { return }
+    let .Some(part) = part_text(archive, path) else { fail DocxError.Unsupported }
+    let next = with_styles(part, sheet)
+    if next != part { add_part(mut archive, path, next)? }
+}

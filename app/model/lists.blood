@@ -20,11 +20,15 @@ pub struct Level {
     pub legal: bool = false,
     pub ppr: str = "",
     pub rpr: str = "",
+    /// The paragraph style this level is tied to, as the heading lists are.
+    pub style: str = "",
 }
 
 pub struct Abstract {
     pub id: u64,
     pub levels: Vec<Level> = [],
+    /// The definition as written.
+    pub xml: str = "",
 }
 
 pub struct Num {
@@ -60,6 +64,7 @@ priv fn parse_level(element: str) -> Level {
         legal: !child(element, "isLgl").is_empty(),
         ppr: child(element, "pPr"),
         rpr: child(element, "rPr"),
+        style: value_in(element, "pStyle") ?? "",
     }
 }
 
@@ -70,7 +75,7 @@ pub fn parse_numbering(root: str) -> Numbering {
     for i in 0..top.len() {
         let element = root[top[i].start..top[i].end].clone()
         if top[i].name == "abstractNum" {
-            let list = Abstract { id: number_of(attr_of(element, "abstractNumId"), 0) }
+            let list = Abstract { id: number_of(attr_of(element, "abstractNumId"), 0), xml: element.clone() }
             for _ in 0..9u64 { list.levels.push(Level {}) }
             let kids = children(element)
             for k in 0..kids.len() {
@@ -98,14 +103,14 @@ pub fn parse_numbering(root: str) -> Numbering {
     out
 }
 
-priv fn Numbering.num_at(n: Numbering, id: u64) -> Option<u64> {
+fn Numbering.num_at(n: Numbering, id: u64) -> Option<u64> {
     for i in 0..n.nums.len() {
         if n.nums[i].id == id { return .Some(i) }
     }
     .None
 }
 
-priv fn Numbering.abstract_at(n: Numbering, id: u64) -> Option<u64> {
+fn Numbering.abstract_at(n: Numbering, id: u64) -> Option<u64> {
     for i in 0..n.abstracts.len() {
         if n.abstracts[i].id == id { return .Some(i) }
     }
@@ -157,6 +162,7 @@ pub fn format_number(value: u64, fmt: str) -> str {
     }
     if fmt == "lowerRoman" { return roman(value) }
     if fmt == "upperRoman" { return std.text.ascii_upper_str(roman(value)) }
+    if fmt == "decimalZero" && value < 10 { return "0${value}" }
     "${value}"
 }
 
@@ -171,12 +177,20 @@ pub struct Mark {
     pub height: f32 = 0.0,
 }
 
-/// Word's square bullet. The PDF's fonts lack it, so it is drawn there as a square.
+// Word's bullets that the PDF's fonts lack; they are drawn there as shapes.
 pub const SQUARE: str = "\u{25aa}"
+pub const DIAMONDS: str = "\u{2756}"
+pub const ARROWHEAD: str = "\u{27a2}"
+pub const TICK: str = "\u{2713}"
+pub const DIAMOND: str = "\u{2666}"
 
 /// What is drawn for a bullet level: Word names characters of symbol fonts.
 priv fn bullet_of(level: Level) -> str {
     if level.text == "\u{f0a7}" { return SQUARE.clone() }
+    if level.text == "\u{f076}" { return DIAMONDS.clone() }
+    if level.text == "\u{f0d8}" { return ARROWHEAD.clone() }
+    if level.text == "\u{f0fc}" { return TICK.clone() }
+    if level.text == "\u{f0a8}" { return DIAMOND.clone() }
     for c in level.text.chars() {
         let code: u32 = c
         if code >= 0xF000u32 { return "\u{2022}" }
@@ -184,7 +198,7 @@ priv fn bullet_of(level: Level) -> str {
     level.text.clone()
 }
 
-priv fn marker_text(level: Level, list: Abstract, counts: Vec<i64>) -> str {
+fn marker_text(level: Level, list: Abstract, counts: Vec<i64>) -> str {
     if level.fmt == "bullet" { return bullet_of(level) }
     if level.fmt == "none" { return "" }
     let out = level.text.clone()
@@ -193,7 +207,7 @@ priv fn marker_text(level: Level, list: Abstract, counts: Vec<i64>) -> str {
         let name = "%${digit}"
         if !out.contains(name) { continue }
         let value = if counts[k] < 0 { list.levels[k].start } else { counts[k].to_u64() }
-        let fmt = if level.legal { "decimal" } else { list.levels[k].fmt.clone() }
+        let fmt = if level.legal && list.levels[k].fmt != "decimalZero" { "decimal" } else { list.levels[k].fmt.clone() }
         out = out.replace(name, format_number(value, fmt))
     }
     out
@@ -245,6 +259,8 @@ pub fn list_marks(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: 
             }
         }
         let level = numbering.abstracts[a].levels[at].clone()
+        // A level with no parent item before it counts the parent as started.
+        for k in 0..at { if row[k] < 0 { row[k] = numbering.abstracts[a].levels[k].start.to_i64() } }
         row[at] = if row[at] < 0 { level.start.to_i64() } else { row[at] + 1 }
         for k in at + 1..9u64 { row[k] = 0i64 - 1 }
         let shown = marker_text(level, numbering.abstracts[a], row)
@@ -291,12 +307,12 @@ pub fn Editor.list_kind(e: Editor, p: u64) -> u8 {
     e.sheet.numbering.kind(id)
 }
 
-priv fn num_pr(id: u64, level: u8) -> str {
+fn num_pr(id: u64, level: u8) -> str {
     let l: u64 = level.to_u64()
     "<w:numPr><w:ilvl w:val=\"${l}\"/><w:numId w:val=\"${id}\"/></w:numPr>"
 }
 
-priv fn Editor.set_para(mut e: Editor, p: u64, move style: str, move rest: str) {
+fn Editor.set_para(mut e: Editor, p: u64, move style: str, move rest: str) {
     let next = ParaFormat { style: move style, rest: move rest, cell: e.cell(p), control: e.control(p) }
     e.props[p] = intern_para(mut e.paras, move next)
 }
@@ -319,22 +335,100 @@ fn Editor.unlist(mut e: Editor, p: u64, stay: bool) {
 priv fn Editor.set_level(mut e: Editor, p: u64, level: u8) {
     let (id, _) = e.list_of(p)
     let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "numPr", num_pr(id, level)), "ind", "")
-    e.set_para(p, e.style_of(p), move rest)
+    let style = e.style_of(p)
+    // In a list tied to the headings, moving a level changes the heading.
+    let tied = e.sheet.numbering.level_style(id, level)
+    if !tied.is_empty() && style.starts_with("Heading") { style = e.sheet.local_id(tied) }
+    e.set_para(p, move style, move rest)
 }
 
-pub fn Numbering.add(mut n: Numbering, kind: u8) -> u64 {
-    let abs: u64 = 0
-    for i in 0..n.abstracts.len() {
-        if n.abstracts[i].id >= abs { abs = n.abstracts[i].id + 1 }
-    }
+pub fn Numbering.add(mut n: Numbering, kind: u8) -> u64 { n.add_defined(abstract_xml(0, kind)) }
+
+priv fn Numbering.free_num(n: Numbering) -> u64 {
     let id: u64 = 1
     for i in 0..n.nums.len() {
         if n.nums[i].id >= id { id = n.nums[i].id + 1 }
     }
-    let list = parse_numbering("<w:numbering>${abstract_xml(abs, kind)}</w:numbering>")
+    id
+}
+
+/// A new list from the XML of a `w:abstractNum`, whatever id that states.
+pub fn Numbering.add_defined(mut n: Numbering, xml: str) -> u64 {
+    let abs: u64 = 0
+    for i in 0..n.abstracts.len() {
+        if n.abstracts[i].id >= abs { abs = n.abstracts[i].id + 1 }
+    }
+    let id = n.free_num()
+    let list = parse_numbering("<w:numbering>${renumbered(xml, abs)}</w:numbering>")
     n.abstracts.push(list.abstracts[0].clone())
+    let kind = if list.abstracts[0].levels[0].fmt == "bullet" { BULLETS } else { NUMBERS }
     n.nums.push(Num { id: id, abs: abs, fresh: kind })
     id
+}
+
+/// List `of` again, its level `level` starting over: Word's Restart at 1.
+pub fn Numbering.restarted(mut n: Numbering, of: u64, level: u8) -> Option<u64> {
+    let at = n.num_at(of)?
+    let abs = n.nums[at].abs
+    let list = n.abstract_at(abs)?
+    let l = level.to_u64()
+    if l >= n.abstracts[list].levels.len() { return .None }
+    let start = n.abstracts[list].levels[l].start
+    let kind = n.kind(of)
+    let id = n.free_num()
+    n.nums.push(Num { id: id, abs: abs, over_level: [l], over_start: [start], fresh: kind })
+    .Some(id)
+}
+
+/// The definition behind list `id`.
+fn Numbering.defined(n: Numbering, id: u64) -> Option<u64> {
+    let at = n.num_at(id)?
+    n.abstract_at(n.nums[at].abs)
+}
+
+/// The paragraph style level `level` of list `id` is tied to, empty for none.
+pub fn Numbering.level_style(n: Numbering, id: u64, level: u8) -> str {
+    let .Some(list) = n.defined(id) else { return "" }
+    let l = level.to_u64()
+    if l < n.abstracts[list].levels.len() { n.abstracts[list].levels[l].style.clone() } else { "" }
+}
+
+/// `xml` without each stretch from `start` to the next `end`.
+priv fn cut_out(xml: str, start: str, end: str) -> str {
+    let out = ""
+    let rest = xml.clone()
+    loop {
+        let at = rest.find(start) catch { _ => rest.len() }
+        if at >= rest.len() { break }
+        let after = rest[at + start.len()..rest.len()].clone()
+        let to = after.find(end) catch { _ => after.len() }
+        if to >= after.len() { break }
+        out.push(rest[0..at])
+        rest = after[to + end.len()..after.len()].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// A definition ready to be written under id `abs`, without what only the file it came
+/// from declares.
+priv fn renumbered(xml: str, abs: u64) -> str {
+    let out = cut_out(cut_out(xml, "<w:lvlPicBulletId ", "/>"), "<w15:", "/>")
+    for prefix in [" w14:", " w15:", " w16cid:", " w16cex:", " w16se:", " w16:"] {
+        loop {
+            let at = out.find(prefix) catch { _ => out.len() }
+            if at >= out.len() { break }
+            let open = out[at..out.len()].find("\"") catch { _ => break }
+            let from = at + open + 1
+            let close = out[from..out.len()].find("\"") catch { _ => break }
+            out = "${out[0..at]}${out[from + close + 1..out.len()]}"
+        }
+    }
+    let name = "w:abstractNumId=\""
+    let at = out.find(name) catch { _ => return out }
+    let from = at + name.len()
+    let close = out[from..out.len()].find("\"") catch { _ => return out }
+    "${out[0..from]}${abs}${out[from + close..out.len()]}"
 }
 
 /// The Bullets and Numbering buttons. A selection that already has that kind of list
@@ -425,8 +519,16 @@ pub fn abstract_xml(id: u64, kind: u8) -> str {
     "<w:abstractNum w:abstractNumId=\"${id}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>${levels}</w:abstractNum>"
 }
 
-pub fn num_xml(id: u64, abs: u64) -> str {
-    "<w:num w:numId=\"${id}\"><w:abstractNumId w:val=\"${abs}\"/></w:num>"
+pub fn num_xml(num: Num) -> str {
+    let id = num.id
+    let abs = num.abs
+    let overrides = ""
+    for i in 0..num.over_level.len() {
+        let level = num.over_level[i]
+        let start = num.over_start[i]
+        overrides.push("<w:lvlOverride w:ilvl=\"${level}\"><w:startOverride w:val=\"${start}\"/></w:lvlOverride>")
+    }
+    "<w:num w:numId=\"${id}\"><w:abstractNumId w:val=\"${abs}\"/>${overrides}</w:num>"
 }
 
 /// The lists the paragraphs of `text` use.
@@ -436,23 +538,31 @@ pub fn used_lists(text: Rich) -> Vec<u64> {
         let id = number_of(value_in(setting(text.paras[text.props[p].to_u64()].rest, "numPr"), "numId"), 0)
         if id != 0 && !used.contains(id) { used.push(id) }
     }
+    // The styles RedInk changed can number their paragraphs too.
+    for i in 0..text.sheet.styled.len() {
+        let .Some(at) = text.sheet.find(text.sheet.styled[i]) else { continue }
+        let list = child(text.sheet.list[at].ppr, "numPr")
+        let id = number_of(value_in(list, "numId"), 0)
+        if id != 0 && !used.contains(id) { used.push(id) }
+    }
     used
 }
 
-/// Definitions of `ids`, written afresh from what kind of list each is: all the
-/// abstract lists first, as the schema requires.
-pub fn list_definitions(n: Numbering, ids: Vec<u64>) -> (str, str) {
+/// Definitions of `ids`: all the abstract lists first, as the schema requires. The ones
+/// in `have` are in the file already.
+pub fn list_definitions(n: Numbering, ids: Vec<u64>, have: Vec<u64>) -> (str, str) {
     let abstracts = ""
     let nums = ""
     let written: Vec<u64> = []
     for i in 0..ids.len() {
         let .Some(at) = n.num_at(ids[i]) else { continue }
         let abs = n.nums[at].abs
-        if !written.contains(abs) {
+        if !written.contains(abs) && !have.contains(abs) {
             written.push(abs)
-            abstracts.push(abstract_xml(abs, n.kind(ids[i])))
+            let defined = if n.abstract_at(abs) is .Some(list) { n.abstracts[list].xml.clone() } else { "" }
+            abstracts.push(if defined.is_empty() { abstract_xml(abs, n.kind(ids[i])) } else { renumbered(defined, abs) })
         }
-        nums.push(num_xml(ids[i], abs))
+        nums.push(num_xml(n.nums[at]))
     }
     (move abstracts, move nums)
 }

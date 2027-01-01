@@ -29,6 +29,8 @@ pub const VIEW_FACE: u8 = 16
 
 /// Something the user did on the page.
 pub enum Act {
+    /// The arrow keys on a floating picture, in pixels.
+    NudgePicture { dx: f32, dy: f32 },
     Type { text: str },
     Enter,
     LineBreak,
@@ -47,6 +49,40 @@ pub enum Act {
     SelectWord { at: Pos },
     SelectPara { para: u64 },
     SelectAll,
+    /// A click in the left margin takes the line.
+    SelectLine { from: Pos, to: Pos },
+    /// The pointer went down on the selection, which may now be dragged, and came up.
+    Hold { at: Pos },
+    Drop { copy: bool },
+    /// Switch the corrections made while typing.
+    SwitchAutoCorrect,
+    /// Ctrl+click.
+    SelectSentence { at: Pos },
+    /// F8, and with `wider` false Shift+F8.
+    Extend { wider: bool },
+    ChangeCase { how: u8 },
+    UpdateStyle { id: str },
+    /// An entry of a list library, 0 for None.
+    PickList { library: u8, entry: u64 },
+    RestartList,
+    ContinueList,
+    DeleteStyle { id: str },
+    /// Word's text effect `kind`; see `model/effects.blood`.
+    Effect { kind: u8 },
+    ClearFormatting,
+    ResetCharacters,
+    /// The Format Painter button, and its two keys.
+    Brush,
+    CopyFormat,
+    PasteFormat,
+    /// F4.
+    Repeat,
+    /// Shift+F5.
+    GoBack,
+    /// Alt+X.
+    ToggleCode,
+    /// A symbol from the keyboard or the Symbol list.
+    Symbol { text: str },
     Undo,
     Redo,
     /// Scroll to `to` pixels from the top of the document.
@@ -137,6 +173,28 @@ pub enum ClipKind { Cut, Copy, Paste, PasteMerge, PasteText }
 @derive(Copy)
 pub enum Choice { Save, Discard, Cancel }
 
+/// The choices of the Shape Format tab; colours are 0xRRGGBB.
+@derive(Copy)
+pub enum ShapeAct {
+    Fill { color: Option<u32> },
+    Outline { color: Option<u32> },
+    /// The outline's width in quarters of a point.
+    Weight { quarters: u64 },
+}
+
+/// The buttons of the Picture Format tab.
+@derive(Copy)
+pub enum PictureAct {
+    Wrap { flow: u8 },
+    TurnRight,
+    TurnLeft,
+    FlipAcross,
+    FlipDown,
+    /// Crop with the squares, or stop.
+    Crop,
+    Uncrop,
+}
+
 pub enum Msg {
     /// `top` is how far the view was scrolled, in pixels, when the action happened.
     Edit { top: u64, act: Act },
@@ -145,6 +203,8 @@ pub enum Msg {
     Save { page: ui.Id },
     SaveAs { page: ui.Id },
     Export { page: ui.Id },
+    /// A copy in another format; see the EXPORT_ numbers.
+    ExportAs { kind: u8, page: ui.Id },
     /// The formatting buttons.
     Command { act: Act, page: ui.Id },
     /// Needs the system clipboard, so the window loop handles it.
@@ -230,7 +290,14 @@ pub enum Msg {
     Tabs { what: u8, page: ui.Id },
     /// Right-click or Shift+F10 on the page: where on the window, the place in the text,
     /// and the bytes of the misspelled word there, when `wrong`.
-    ContextMenu { x: f32, y: f32, at: Pos, from: Pos, to: Pos, wrong: bool, doubled: bool },
+    /// `float` or `picture` when it was on a picture: the floating one, or the one at `at`.
+    ContextMenu { x: f32, y: f32, at: Pos, from: Pos, to: Pos, wrong: bool, doubled: bool, float: u64, picture: bool },
+    PictureDo { act: PictureAct, page: ui.Id },
+    /// Draw shape `kind` next; 0 stops.
+    PlaceShape { kind: u64, page: ui.Id },
+    /// Escape while a shape waits to be drawn.
+    StopShape,
+    ShapeDo { act: ShapeAct, page: ui.Id },
     /// Put a suggestion in place of the word.
     Correct { word: str, page: ui.Id },
     DeleteRepeat { page: ui.Id },

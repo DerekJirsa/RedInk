@@ -1,0 +1,95 @@
+namespace redink
+
+// The New Style and Modify Style boxes.
+
+// Modify Style's boxes, choices and check box; the last text is the id of its style.
+pub const ST_FONT: u64 = 0
+pub const ST_SIZE: u64 = 1
+pub const ST_BEFORE: u64 = 2
+pub const ST_AFTER: u64 = 3
+pub const ST_ID: u64 = 4
+pub const SP_FACE: u64 = 0
+pub const SP_ALIGN: u64 = 1
+/// A place in `DIALOG_COLORS`, or `STYLE_THEME` and on for a theme colour.
+pub const SP_COLOR: u64 = 2
+pub const STYLE_THEME: u8 = 13
+
+priv fn whole_points(pixels: f32) -> str {
+    let points = (pixels * 0.75 + 0.5).to_f64().to_u64()
+    "${points}"
+}
+
+pub fn style_shown(mut d: Dialog, e: Editor) {
+    let id = e.style_here()
+    let look = para_look(e.sheet, id, "")
+    let half = look.size.to_u64()
+    let size = if half % 2 == 0 { "${half / 2}" } else { "${half / 2}.5" }
+    let face: u8 = (if (look.flags & BOLD) != 0u8 { 2u8 } else { 0u8 }) + (if (look.flags & ITALIC) != 0u8 { 1u8 } else { 0u8 })
+    d.text = [font_name(e.sheet, id, Format {}), size, whole_points(look.before), whole_points(look.after), id.clone()]
+    d.pick = [face, look.align, MIXED_PICK]
+    d.flag = [if (look.flags & UNDERLINE) != 0u8 { 1u8 } else { 0u8 }]
+}
+
+/// The spec of the colour chosen, empty when none was.
+priv fn picked_color(s: State) -> str {
+    let n = s.dialog.pick[SP_COLOR]
+    if n == MIXED_PICK { return "" }
+    if n >= STYLE_THEME { return theme_spec(s.ed.sheet.theme, (n - STYLE_THEME).to_u64(), 0) }
+    DIALOG_COLORS[n.to_u64()].clone()
+}
+
+priv fn points_twips(text: str) -> Option<str> {
+    let n = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    if n > 1584 { return .None }
+    let twips = n * 20
+    .Some("${twips}")
+}
+
+pub fn new_style_ok(mut s: State) {
+    let name = s.dialog.text[0].clone()
+    if !s.ed.new_style(name) {
+        s.status = "Type a name that no other style has"
+        return
+    }
+    s.dialog.kind = DIALOG_NONE
+    s.stale = true
+}
+
+/// Applies what was changed in Modify Style, and only that.
+pub fn style_ok(mut s: State) {
+    let d_text = s.dialog.text.clone()
+    let was_text = s.dialog.was_text.clone()
+    let face = s.dialog.pick[SP_FACE]
+    let v = StyleValues {}
+    if d_text[ST_FONT] != was_text[ST_FONT] { v.font = d_text[ST_FONT].trim().clone() }
+    if d_text[ST_SIZE] != was_text[ST_SIZE] {
+        let .Some(half) = size_typed(d_text[ST_SIZE]) else {
+            s.status = "A size is a number from 1 to 1638"
+            return
+        }
+        v.size = half
+    }
+    if d_text[ST_BEFORE] != was_text[ST_BEFORE] { v.before = points_twips(d_text[ST_BEFORE]) ?? "" }
+    if d_text[ST_AFTER] != was_text[ST_AFTER] { v.after = points_twips(d_text[ST_AFTER]) ?? "" }
+    if face != s.dialog.was_pick[SP_FACE] {
+        v.bold = .Some(face >= 2u8)
+        v.italic = .Some(face % 2u8 == 1u8)
+    }
+    if s.dialog.flag[0] != s.dialog.was_flag[0] { v.underline = .Some(s.dialog.flag[0] == 1u8) }
+    if s.dialog.pick[SP_ALIGN] != s.dialog.was_pick[SP_ALIGN] { v.align = s.dialog.pick[SP_ALIGN] }
+    v.color = picked_color(s)
+    let id = d_text[ST_ID].clone()
+    s.ed.modify_style(id, v)
+    s.dialog.kind = DIALOG_NONE
+    s.stale = true
+}
+
+/// A size as typed, in half-points.
+priv fn size_typed(text: str) -> Option<u16> {
+    let t = text.trim()
+    let half = t.ends_with(".5")
+    let digits = if half { t[0..t.len() - 2].clone() } else { t.clone() }
+    let n = std.num.parse_u64(digits) catch { _ => return .None }
+    if n < 1 || n > 1638 { return .None }
+    .Some((n * 2 + (if half { 1u64 } else { 0u64 })).to_u32().to_u16())
+}

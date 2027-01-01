@@ -356,6 +356,7 @@ fn sheet_of(archive: zip.Archive, body: str) -> Sheet {
     if related(archive, body, "/theme") is .Some(path) {
         if part_text(archive, path) is .Some(text) {
             let (major, minor) = theme_fonts(text)
+            sheet.theme = theme_colors(text)
             sheet.major_font = move major
             sheet.minor_font = move minor
         }

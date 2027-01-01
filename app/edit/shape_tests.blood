@@ -1,0 +1,102 @@
+namespace redink
+
+// Inserted shapes (docs/word-analysis.md §62).
+
+priv fn made(prst: str) -> str { shape_run(prst, 10.0, 20.0, 96.0, 48.0, false, false, 7) }
+
+test "every preset has an outline that fills without gaps" {
+    for i in 0..SHAPE_COUNT {
+        let parts = shape_parts(SHAPE_PRESETS[i], 100.0, 60.0)
+        assert !parts.is_empty()
+        for k in 0..parts.len() {
+            if !parts[k].fill { continue }
+            // The triangles cover what the outline encloses.
+            let points = parts[k].points.clone()
+            let whole_area: f32 = 0.0
+            for p in 0..points.len() {
+                let (a, b) = (points[p], points[(p + 1) % points.len()])
+                whole_area += a.0 * b.1 - b.0 * a.1
+            }
+            let covered: f32 = 0.0
+            let cut = triangles(points)
+            for t in 0..cut.len() {
+                let (a, b, c, _) = cut[t]
+                let two = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+                covered += if two < 0.0 { 0.0 - two } else { two }
+            }
+            if whole_area < 0.0 { whole_area = 0.0 - whole_area }
+            let off = if covered > whole_area { covered - whole_area } else { whole_area - covered }
+            assert off < whole_area * 0.01
+        }
+    }
+}
+
+test "a new shape is read back with Word's colours" {
+    let look = shape_look_of(made("ellipse")) ?? ShapeLook {}
+    assert look.prst == "ellipse" && look.fill == .Some(SHAPE_FILL) && look.line == .Some(SHAPE_EDGE) && look.middle
+    let arrow = shape_look_of(made("arrow")) ?? ShapeLook {}
+    assert arrow.prst == "line" && arrow.tail && !arrow.head && arrow.fill == .None
+    let float = float_of(made("star5")) ?? Float {}
+    assert float.cx == 96.0 && float.cy == 48.0 && float.h_off == 10.0 && float.figure is .Some(_)
+}
+
+test "fill, outline and text are written into the drawing and read again" {
+    let run = made("rect")
+    let look = shape_look_of(run) ?? ShapeLook {}
+    look.fill = .Some(0xFF0000u32)
+    look.line = .None
+    let next = restyled(run, look)
+    let read = shape_look_of(next) ?? ShapeLook {}
+    assert read.fill == .Some(0xFF0000u32) && read.line == .None
+    let texted = with_words(next, "a <b>")
+    assert shape_text(texted) == "a <b>"
+    assert shape_text(with_words(texted, "")) == ""
+}
+
+test "Word's style alone gives a shape its colours" {
+    let run = "<w:r><w:drawing><wp:anchor><wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></wps:spPr><wps:style><a:lnRef idx=\"2\"><a:schemeClr val=\"accent1\"><a:shade val=\"15000\"/></a:schemeClr></a:lnRef><a:fillRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:fillRef></wps:style><wps:bodyPr/></wps:wsp></wp:anchor></w:drawing></w:r>"
+    let look = shape_look_of(run) ?? ShapeLook {}
+    assert look.fill == .Some(0x4472C4u32) && look.line is .Some(_) && look.weight > 1.3
+}
+
+test "a shape is kept by a new file and by a second save" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        apply(mut s, 0, Act.Type { text: "under a shape" })
+        let n = s.ed.add_shape(0, made("heart"))
+        assert n == 1
+        save_to(mut s, "a.docx")
+        assert !s.modified()
+        let next = blank()
+        load(mut next, "a.docx")
+        let floats = floats_of(next.body_rich())
+        assert floats.len() == 1 && floats[0].figure is .Some(_) && !next.partial
+        next.picked = 1
+        shape_do(mut next, ShapeAct.Fill { color: .Some(0x00FF00u32) })
+        save_to(mut next, "a.docx")
+        let again = blank()
+        load(mut again, "a.docx")
+        let look = floats_of(again.body_rich())[0].figure ?? ShapeLook {}
+        assert look.fill == .Some(0x00FF00u32) && look.prst == "heart"
+        again.picked = 1
+        picture_do(mut again, PictureAct.TurnRight)
+        let turned = floats_of(again.body_rich())[0]
+        assert turned.cx == 48.0 && turned.cy == 96.0
+    }
+}
+
+test "a drag draws the box it covers, and a click one an inch wide" {
+    let s = blank()
+    start_shape(mut s, 4)
+    s.shape_from = Area { x: 100.0, y: 200.0 }
+    s.shape_to = Area { x: 40.0, y: 260.0 }
+    let (prst, area, flip_h, _) = drawn_box(s)
+    assert prst == "rect" && area.x == 40.0 && area.w == 60.0 && area.h == 60.0 && !flip_h
+    s.shape_to = s.shape_from
+    let (_, clicked, _, _) = drawn_box(s)
+    assert clicked.w == 96.0 && clicked.h == 96.0
+    start_shape(mut s, 2)
+    s.shape_to = Area { x: 40.0, y: 260.0 }
+    let (arrow, _, backwards, _) = drawn_box(s)
+    assert arrow == "arrow" && backwards
+}

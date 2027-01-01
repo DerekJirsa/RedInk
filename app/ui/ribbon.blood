@@ -38,18 +38,25 @@ pub struct RibbonPlan {
 }
 
 /// The tab on show: a table's goes when the caret leaves the table.
-pub fn shown_tab(s: State) -> u8 { if s.tab == TAB_TABLE && !s.ed.in_table() { TAB_HOME } else { s.tab } }
+pub fn shown_tab(s: State) -> u8 {
+    if s.tab == TAB_TABLE && !s.ed.in_table() { return TAB_HOME }
+    if s.tab == TAB_PICTURE && (!picture_chosen(s) || shape_chosen(s)) { return TAB_HOME }
+    if s.tab == TAB_SHAPE && !shape_chosen(s) { return TAB_HOME }
+    s.tab
+}
 
 /// The tab's groups at their full widths.
 pub fn full_fold(tab: u8, editing: bool) -> Fold {
     let widths: Vec<f32> = match tab {
-        TAB_FILE => [236.0, 72.0],
-        TAB_HOME => [82.0, 286.0, 208.0, 396.0, 92.0],
-        TAB_INSERT => [82.0, 62.0, 80.0, 64.0, 90.0, 214.0, 190.0],
+        TAB_FILE => [236.0, 332.0],
+        TAB_HOME => [82.0, 306.0, 208.0, 420.0, 92.0],
+        TAB_INSERT => [82.0, 62.0, 136.0, 64.0, 150.0, 214.0, 190.0],
         TAB_LAYOUT => [282.0, 300.0, 70.0],
         TAB_VIEW => [160.0, 250.0, 110.0],
         TAB_TABLE => [246.0, 250.0, 150.0, 166.0],
-        TAB_REVIEW => [148.0, 350.0, 104.0, 290.0],
+        TAB_PICTURE => [172.0, 176.0],
+        TAB_SHAPE => [220.0, 172.0],
+        TAB_REVIEW => [252.0, 350.0, 104.0, 290.0],
         _ => [232.0, 400.0],
     }
     // The button that leaves a header or footer.

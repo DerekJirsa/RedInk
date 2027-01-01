@@ -7,6 +7,10 @@ namespace redink
 pub const MARK_STRIKE: u8 = 0
 pub const MARK_SUPER: u8 = 1
 pub const MARK_SUB: u8 = 2
+pub const MARK_CAPS: u8 = 3
+pub const MARK_SMALL_CAPS: u8 = 4
+pub const MARK_DOUBLE_LINE: u8 = 5
+pub const MARK_WORD_LINE: u8 = 6
 
 // The Borders menu, in Word's order.
 pub const BORDER_BOTTOM: u8 = 0
@@ -70,6 +74,10 @@ pub fn Editor.deco_of(e: Editor, p: u64, format: u32) -> Deco {
 
 priv fn shows(deco: Deco, what: u8) -> bool {
     if what == MARK_STRIKE { return deco.strikes == 1u8 }
+    if what == MARK_CAPS { return deco.caps }
+    if what == MARK_SMALL_CAPS { return deco.small }
+    if what == MARK_DOUBLE_LINE { return deco.under == LINE_DOUBLE }
+    if what == MARK_WORD_LINE { return deco.under == LINE_WORDS }
     deco.script == (if what == MARK_SUPER { SUPER } else { SUB })
 }
 
@@ -81,7 +89,9 @@ pub fn Editor.with_rpr(mut e: Editor, format: u32, move rpr: str) -> u32 {
     intern(mut e.formats, move next)
 }
 
-priv fn Editor.with_mark(mut e: Editor, p: u64, format: u32, what: u8, on: bool) -> u32 {
+fn Editor.with_mark(mut e: Editor, p: u64, format: u32, what: u8, on: bool) -> u32 {
+    if what == MARK_CAPS || what == MARK_SMALL_CAPS { return e.with_capitals(p, format, what, on) }
+    if what == MARK_DOUBLE_LINE || what == MARK_WORD_LINE { return e.with_line(format, what, on) }
     let old = e.formats[format.to_u64()].rpr.clone()
     let cleared = if what == MARK_STRIKE { with_element(with_element(old, "strike", ""), "dstrike", "") } else { with_element(old, "vertAlign", "") }
     let bare = e.with_rpr(format, cleared.clone())
@@ -96,7 +106,36 @@ priv fn Editor.with_mark(mut e: Editor, p: u64, format: u32, what: u8, on: bool)
     e.with_rpr(format, move next)
 }
 
-/// Strikethrough, superscript or subscript. A selection that has it only in part gets all
+/// All capitals or small capitals; switching one on switches the other off, as in Word.
+priv fn Editor.with_capitals(mut e: Editor, p: u64, format: u32, what: u8, on: bool) -> u32 {
+    let name = if what == MARK_CAPS { "caps" } else { "smallCaps" }
+    let other = if what == MARK_CAPS { "smallCaps" } else { "caps" }
+    let old = e.formats[format.to_u64()].rpr.clone()
+    let cleared = with_element(old, name, "")
+    let bare = e.with_rpr(format, cleared.clone())
+    let now = e.deco_of(p, bare)
+    let next = if on {
+        with_element(with_element(cleared, other, ""), name, "<w:${name}/>")
+    } else if shows(now, what) {
+        with_element(cleared, name, "<w:${name} w:val=\"0\"/>")
+    } else {
+        cleared
+    }
+    e.with_rpr(format, move next)
+}
+
+/// Double underline, or a line under words only.
+priv fn Editor.with_line(mut e: Editor, format: u32, what: u8, on: bool) -> u32 {
+    let value = if what == MARK_DOUBLE_LINE { "double" } else { "words" }
+    let old = format.to_u64()
+    let next = e.formats[old].clone()
+    next.rpr = with_element(e.formats[old].rpr, "u", if on { "<w:u w:val=\"${value}\"/>" } else { "<w:u w:val=\"none\"/>" })
+    next.set = next.set | UNDERLINE
+    next.flags = (next.flags & (255u8 ^ UNDERLINE)) | (if on { UNDERLINE } else { 0u8 })
+    intern(mut e.formats, move next)
+}
+
+/// Strikethrough, superscript or subscript, capitals or one of the other underlines. A selection that has it only in part gets all
 /// of it, and one that has it everywhere loses it.
 pub fn Editor.emphasize(mut e: Editor, what: u8) {
     let spans = e.spans()
@@ -121,6 +160,28 @@ pub fn Editor.emphasize(mut e: Editor, what: u8) {
         let row = e.styles[s.para].clone()
         for k in s.lo..s.hi { row[k] = e.with_mark(s.para, row[k], what, !everywhere) }
         e.styles[s.para] = move row
+    }
+}
+
+/// Puts Word's text effect `kind` on the selection, or on what is typed next.
+pub fn Editor.set_effect(mut e: Editor, kind: u8) {
+    if !e.has_selection() {
+        let at = e.caret.para
+        let typed = e.typing_format()
+        let next = e.with_rpr(typed, with_effect(e.formats[typed.to_u64()].rpr, kind))
+        e.pending = .Some(next)
+        if e.paragraphs[at].is_empty() { e.styles[at][0] = next }
+        e.typing = false
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
+        let (lo, hi) = e.selected_range(p)
+        let row = e.styles[p].clone()
+        for k in lo..hi { row[k] = e.with_rpr(row[k], with_effect(e.formats[row[k].to_u64()].rpr, kind)) }
+        e.styles[p] = move row
     }
 }
 
@@ -244,7 +305,7 @@ pub fn Editor.shade(mut e: Editor, fill: str) {
         if !e.picks(p) { continue }
         let rest = with_child(e.paras[e.props[p].to_u64()].rest, "shd", "")
         let styled = para_look(e.sheet, e.style_of(p), rest).frame.fill != 0u32
-        let element = if !fill.is_empty() { "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${fill}\"/>" } else if styled { "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>" } else { "" }
+        let element = if !fill.is_empty() { shade_element(fill, "w") } else if styled { "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>" } else { "" }
         e.keep(p, with_child(rest, "shd", element))
     }
     if fill.is_empty() && e.has_selection() { e.reword(1u8, "") }

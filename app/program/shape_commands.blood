@@ -1,0 +1,111 @@
+namespace redink
+
+// Drawing a new shape on the page, and what the Shape Format tab does to the picked one.
+
+/// The size of a shape put by a click, as Word's: an inch.
+priv const CLICK_SIDE: f32 = 96.0
+
+/// The picked shape's paint, when a shape is what is picked.
+pub fn chosen_shape(s: State) -> Option<ShapeLook> {
+    if s.part != 0 || s.picked == 0 { return .None }
+    shape_look_of(s.ed.float_drawing(s.picked))
+}
+
+pub fn shape_chosen(s: State) -> bool { chosen_shape(s) is .Some(_) }
+
+/// Waits for the drag that draws shape `kind` (one more than its place), or stops waiting.
+pub fn start_shape(mut s: State, kind: u64) {
+    s.menu = 0u8
+    s.placing = if kind <= SHAPE_COUNT { kind } else { 0 }
+    s.picked = 0
+    s.cropping = false
+    s.status = if s.placing == 0 { "" } else { "Drag on the page to draw the shape, or click for one an inch wide. Esc cancels." }
+}
+
+/// The preset and the box a drag from `s.shape_from` to `s.shape_to` draws, and whether
+/// its line runs leftwards or upwards.
+pub fn drawn_box(s: State) -> (str, Area, bool, bool) {
+    let prst = if s.placing >= 1 && s.placing <= SHAPE_COUNT { SHAPE_PRESETS[s.placing - 1].clone() } else { "rect" }
+    let from = s.shape_from
+    let to = s.shape_to
+    let liner = prst == "line" || prst == "arrow" || prst == "doubleArrow"
+    let w = if to.x > from.x { to.x - from.x } else { from.x - to.x }
+    let h = if to.y > from.y { to.y - from.y } else { from.y - to.y }
+    let left = if to.x < from.x { to.x } else { from.x }
+    let top = if to.y < from.y { to.y } else { from.y }
+    // A click, not a drag.
+    if w < 4.0 && h < 4.0 {
+        return (move prst, Area { x: from.x, y: from.y, w: CLICK_SIDE, h: if liner { 0.0 } else { CLICK_SIDE } }, false, false)
+    }
+    (move prst, Area { x: left, y: top, w: w, h: h }, liner && to.x < from.x, liner && to.y < from.y)
+}
+
+/// Puts the shape that was dragged out into the text, beside the nearest line, and picks it.
+pub fn insert_shape(mut s: State) {
+    let (prst, area, flip_h, flip_v) = drawn_box(s)
+    s.placing = 0
+    s.status = ""
+    let page = s.view.page
+    let on = page_at(s.view.leaves, page, area.y)
+    let y = area.y - VIEW_GAP - on.to_f64().to_f32() * (page.height + VIEW_GAP) - page.top
+    let para: u64 = s.ed.caret.para
+    let best: f32 = 1000000.0
+    for i in 0..s.view.lines.len() {
+        let line = s.view.lines[i]
+        if line.page != on { continue }
+        let d = if y < line.y { line.y - y } else if y >= line.y + line.h { y - line.y - line.h + 0.01 } else { 0.0 }
+        if d < best {
+            best = d
+            para = line.para
+        }
+    }
+    let top: f32 = 0.0
+    for i in 0..s.view.lines.len() {
+        if s.view.lines[i].para == para {
+            top = s.view.lines[i].y
+            break
+        }
+    }
+    let x = area.x - moved_by(s.view.leaves, page, on, true).0
+    let id = 300000 + floats_of(s.body_rich()).len() + 1
+    let n = s.ed.add_shape(para, shape_run(prst, x, y - top, area.w, area.h, flip_h, flip_v, id))
+    if n != 0 {
+        s.picked = n
+        s.tab = TAB_SHAPE
+        s.stale = true
+    }
+}
+
+priv fn repaint(mut s: State, look: ShapeLook) {
+    let drawing = s.ed.float_drawing(s.picked)
+    if s.ed.redraw_float(s.picked, restyled(drawing, look)) { s.stale = true }
+}
+
+pub fn shape_do(mut s: State, act: ShapeAct) {
+    let .Some(look) = chosen_shape(s) else { return }
+    match act {
+        .Fill { color } => {
+            look.fill = color
+            repaint(mut s, look)
+        }
+        .Outline { color } => {
+            look.line = color
+            repaint(mut s, look)
+        }
+        .Weight { quarters } => {
+            look.weight = quarters.to_f64().to_f32() / 3.0
+            if look.line is .None { look.line = .Some(SHAPE_EDGE) }
+            repaint(mut s, look)
+        }
+    }
+}
+
+/// OK of the dialog that types a shape's text.
+pub fn shape_text_ok(mut s: State) {
+    let text = s.dialog.text[0].clone()
+    let changed = s.dialog.text[0] != s.dialog.was_text[0]
+    s.dialog = Dialog {}
+    if !changed || !shape_chosen(s) { return }
+    let drawing = s.ed.float_drawing(s.picked)
+    if s.ed.redraw_float(s.picked, with_words(drawing, text)) { s.stale = true }
+}

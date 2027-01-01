@@ -1,0 +1,66 @@
+namespace redink
+
+// Writing the document as a web page: one file that holds its pictures, with the
+// formatting the clipboard's HTML has, paragraph spacing, and footnotes at the end.
+
+/// An `img` element that carries its picture.
+priv fn web_image(p: Picture) -> str {
+    let .Some(found) = shown_file(p) else { return "" }
+    let (data, png) = found
+    let (wide, tall) = shown_pixels(p)
+    let kind = if png { "png" } else { "jpeg" }
+    "<img src=\"data:image/${kind};base64,${std.enc.base64_str(data.view_of(), .Standard)}\" width=\"${wide}\" height=\"${tall}\" alt=\"\">"
+}
+
+/// `html` with `number` at the start of its first paragraph.
+priv fn with_number(html: str, number: str) -> str {
+    if !html.starts_with("<p") { return "${number}${html}" }
+    for i in 0..html.len() {
+        if html.byte(i) == '>' { return "${html[0..i + 1]}${number}${html[i + 1..html.len()]}" }
+    }
+    "${number}${html}"
+}
+
+/// The whole document as a web page called `title`, with lines as long as `page`'s.
+pub fn Editor.web_page(e: Editor, page: PageSetup, title: str) -> str {
+    let f = e.whole()
+    let text = e.rich()
+    let (looks, inks) = rich_looks(text)
+    let (notes, places) = export_notes(e, f)
+
+    let shape = PageShape { on: true, looks: move looks }
+    for n in 0..f.formats.len() {
+        let pic = f.formats[n].pic
+        let part = ""
+        if places[n] != 0 {
+            let label = note_label(notes[places[n] - 1].end, notes[places[n] - 1].number)
+            let id = if notes[places[n] - 1].end { "en${label}" } else { "fn${label}" }
+            part = "<sup><a id=\"ref-${id}\" href=\"#${id}\">${label}</a></sup>"
+        } else if pic != 0 && pic <= f.pictures.len() {
+            part = web_image(f.pictures[pic - 1])
+        }
+        shape.parts.push(move part)
+    }
+    for _ in 0..f.paragraphs.len() { shape.before.push("") }
+    let floats = floating_pictures(text)
+    for i in 0..floats.len() {
+        let (at, pic) = (floats[i].0, floats[i].1.pic)
+        if at < shape.before.len() { shape.before[at].push(web_image(e.sheet.pictures[pic - 1])) }
+    }
+
+    let body = e.html_body(f, shape)
+    if !notes.is_empty() { body.push("<hr>\r\n") }
+    for i in 0..notes.len() {
+        let label = note_label(notes[i].end, notes[i].number)
+        let id = if notes[i].end { "en${label}" } else { "fn${label}" }
+        let inner = Editor.open_rich(notes[i].text.clone())
+        let number = "<sup><a href=\"#ref-${id}\">${label}</a></sup> "
+        body.push("<div id=\"${id}\">${with_number(inner.html_of(inner.whole()), number)}</div>\r\n")
+    }
+
+    let room = geometry(page)
+    let wide = room.text_w.to_f64().to_u64()
+    let font = font_name(e.sheet, "", Format {}).replace("'", "")
+    let size = css_points(style_look(e.sheet, "").size.to_u64())
+    "<!DOCTYPE html>\r\n<html>\r\n<head>\r\n<meta charset=\"utf-8\">\r\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\r\n<title>${xml_escape(title)}</title>\r\n<style>\r\nbody{max-width:${wide}px;margin:0 auto;padding:48px 24px;font-family:'${font}',sans-serif;font-size:${size}}\r\np,h1,h2,h3{margin:0}\r\nul,ol{margin:0 0 8pt}\r\ntable{border-collapse:collapse}\r\nimg{max-width:100%;height:auto}\r\n</style>\r\n</head>\r\n<body>\r\n${body}</body>\r\n</html>\r\n"
+}

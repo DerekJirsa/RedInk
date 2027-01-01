@@ -68,10 +68,11 @@ priv fn upload_pictures(mut s: State, mut sh: ui.Window) needs { ui.WindowHost }
     // Only the body's pictures are shown.
     if s.part != 0 { return }
     for i in 0..s.ed.sheet.pictures.len() {
-        let key = "${s.ed.sheet.pictures[i].rid} ${s.ed.sheet.pictures[i].data.len()}"
+        let key = "${s.ed.sheet.pictures[i].rid} ${s.ed.sheet.pictures[i].data.len()} ${look_key(s.ed.sheet.pictures[i].look)}"
         if i < s.texture_keys.len() && s.texture_keys[i] == key { continue }
         let id = ui.ImageId.none()
-        if screen_image(s.ed.sheet.pictures[i].data.view_of()) is .Some(ready) {
+        if screen_image(s.ed.sheet.pictures[i].data.view_of()) is .Some(small) {
+            let ready = baked(move small, s.ed.sheet.pictures[i].look, s.ed.sheet.pictures[i].cx, s.ed.sheet.pictures[i].cy)
             id = sh.upload_image(ready.pixels.view_of(), ready.w.to_u64(), ready.h.to_u64())
         }
         if i < s.textures.len() {
@@ -188,6 +189,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                     }
                     r.reconcile_wakes()
                     r.begin_post_route()
+                    hand_over_keys(hooked)
                     pump = r.poll_and_begin_route()
                 }
                 .Draw { slot } => {

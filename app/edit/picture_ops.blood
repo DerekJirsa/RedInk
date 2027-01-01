@@ -1,0 +1,150 @@
+namespace redink
+
+// Changing a picture's wrapping, turn and crop (docs/word-analysis.md section 59). The
+// change is made in its `w:drawing`; the registry only grows, so that Undo finds the old one.
+
+priv const DRAWING_OPEN: str = "<w:drawing>"
+priv const DRAWING_CLOSE: str = "</w:drawing>"
+
+/// The drawing of registry place `n` (from 1), written out for a picture RedInk made.
+pub fn Editor.drawing_of(e: Editor, n: u64) -> str {
+    if n == 0 || n > e.sheet.pictures.len() { return "" }
+    let held = e.sheet.pictures[n - 1].xml.clone()
+    // An id no picture Word numbered is likely to have.
+    if held.is_empty() { drawing_xml(e.sheet.pictures[n - 1], "w", 200000 + n) } else { held }
+}
+
+/// Adds the picture of place `n` with another drawing, and returns its place.
+priv fn Editor.add_drawing(mut e: Editor, n: u64, drawing: str) -> u64 {
+    let extent = start_tag(drawing, "wp:extent")
+    let cx: u64 = std.num.parse_u64(tag_value(extent, "cx")) catch { _ => 0 }
+    let cy: u64 = std.num.parse_u64(tag_value(extent, "cy")) catch { _ => 0 }
+    let picture = Picture {
+        cx: if cx > 0 { cx } else { e.sheet.pictures[n - 1].cx },
+        cy: if cy > 0 { cy } else { e.sheet.pictures[n - 1].cy },
+        rid: e.sheet.pictures[n - 1].rid.clone(),
+        data: e.sheet.pictures[n - 1].data.clone(),
+        xml: drawing.clone(),
+        look: pic_look(drawing),
+    }
+    e.sheet.pictures.push(move picture)
+    e.sheet.pictures.len()
+}
+
+priv fn Editor.number_at(e: Editor, at: Pos) -> u64 {
+    if at.para >= e.paragraphs.len() || !is_picture_at(e.paragraphs[at.para], at.off) { return 0 }
+    let n = e.formats[e.styles[at.para][at.off].to_u64()].pic
+    if n > e.sheet.pictures.len() { 0 } else { n }
+}
+
+/// Gives the inline picture at `at` another drawing.
+pub fn Editor.redraw_inline(mut e: Editor, at: Pos, drawing: str) -> bool {
+    let n = e.number_at(at)
+    if n == 0 || drawing.is_empty() { return false }
+    e.checkpoint(false)
+    let number = e.add_drawing(n, drawing)
+    let row = e.styles[at.para].clone()
+    let next = e.formats[row[at.off].to_u64()].clone()
+    next.pic = number
+    let id = intern(mut e.formats, move next)
+    for k in at.off..at.off + PICTURE.len() { row[k] = id }
+    e.styles[at.para] = move row
+    true
+}
+
+/// The drawing within a run, "" when there is not exactly the plain one.
+priv fn drawing_in(run: str) -> str {
+    if run.contains("AlternateContent") || !run.contains(DRAWING_OPEN) || !run.contains(DRAWING_CLOSE) { return "" }
+    let from = run.find(DRAWING_OPEN) catch { _ => return "" }
+    let to = run.find(DRAWING_CLOSE) catch { _ => return "" }
+    if to < from { return "" }
+    run[from..to + DRAWING_CLOSE.len()].clone()
+}
+
+/// The registry place of the image a drawing shows.
+priv fn Editor.place_of(e: Editor, drawing: str) -> u64 {
+    let rid = tag_value(start_tag(drawing, "a:blip"), "r:embed")
+    if rid.is_empty() { return 0 }
+    let found: u64 = 0
+    for i in 0..e.sheet.pictures.len() {
+        if e.sheet.pictures[i].rid == rid { found = i + 1 }
+    }
+    found
+}
+
+/// The drawing of floating object `n`, "" when it is neither a picture nor a shape.
+pub fn Editor.float_drawing(e: Editor, n: u64) -> str {
+    let .Some((_, runs, r)) = e.float_run(n) else { return "" }
+    let drawing = drawing_in(bare_shape_run(runs[r]))
+    if e.place_of(drawing) == 0 && shape_look_of(drawing) is .None { "" } else { drawing }
+}
+
+/// Gives floating picture or shape `n` another drawing.
+pub fn Editor.redraw_float(mut e: Editor, n: u64, drawing: str) -> bool {
+    let .Some((p, runs, r)) = e.float_run(n) else { return false }
+    let run = bare_shape_run(runs[r])
+    let old = drawing_in(run)
+    let place = e.place_of(old)
+    if (place == 0 && shape_look_of(old) is .None) || drawing.is_empty() { return false }
+    e.checkpoint(false)
+    // Held in the registry too, which is where the screen finds the image as it now shows.
+    if place != 0 { let _ = e.add_drawing(place, drawing) }
+    runs[r] = run.replace(old, drawing)
+    e.set_anchors(p, joined_runs(runs, runs.len()))
+    true
+}
+
+/// Takes the inline picture at `at` out of its line and hangs `drawing`, an anchored one,
+/// from its paragraph. Returns the number it floats under, 0 when nothing was done.
+pub fn Editor.float_inline(mut e: Editor, at: Pos, drawing: str) -> u64 {
+    if e.number_at(at) == 0 || drawing.is_empty() { return 0 }
+    let n = e.number_at(at)
+    let rpr = e.formats[e.styles[at.para][at.off].to_u64()].rpr.clone()
+    e.checkpoint(false)
+    let _ = e.add_drawing(n, drawing)
+    let past = at.off + PICTURE.len()
+    let old = e.paragraphs[at.para].clone()
+    let row = part_of(e.styles[at.para], 0, at.off)
+    let rest = part_of(e.styles[at.para], past, old.len() + 1)
+    add_all(mut row, rest)
+    e.paragraphs[at.para] = "${old[0..at.off]}${old[past..old.len()]}"
+    e.styles[at.para] = move row
+    e.caret = at
+    e.anchor = at
+    e.set_anchors(at.para, joined_anchors(e.anchors_of(at.para), "<w:r>${rpr}${drawing}</w:r>"))
+    // It is the last of the floats that hang up to here.
+    let seen: u64 = 0
+    for q in 0..at.para + 1 {
+        let held = e.anchors_of(q)
+        if held.is_empty() { continue }
+        let split = held.split(ANCHOR_GAP)
+        for k in 0..split.len() {
+            if float_of(split[k].clone()) is .Some(_) { seen += 1 }
+        }
+    }
+    seen
+}
+
+/// Puts floating picture `n` in line, at the start of the paragraph it hung from, as
+/// `drawing`, and selects it.
+pub fn Editor.settle_float(mut e: Editor, n: u64, drawing: str) -> bool {
+    let .Some((p, runs, r)) = e.float_run(n) else { return false }
+    let place = e.place_of(drawing_in(runs[r]))
+    if place == 0 || drawing.is_empty() { return false }
+    e.checkpoint(false)
+    let number = e.add_drawing(place, drawing)
+    e.set_anchors(p, joined_runs(runs, r))
+    let start = Pos { para: p, off: 0 }
+    e.caret = start
+    e.anchor = start
+    let at_start = e.styles[p][0]
+    let next = e.formats[at_start.to_u64()].clone()
+    next.pic = number
+    next.anchors = ""
+    next.note = ""
+    next.math = 0
+    let id = intern(mut e.formats, move next)
+    e.splice(PICTURE, id)
+    e.anchor = start
+    true
+}

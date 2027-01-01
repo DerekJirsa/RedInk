@@ -1,0 +1,356 @@
+namespace redink
+
+// Change Case, Clear All Formatting, Ctrl+Space and the format painter. The rules are what
+// Word 16.0 did in docs/evidence/experiment_typing_behaviour.ps1.
+
+pub const CASE_SENTENCE: u8 = 0
+pub const CASE_LOWER: u8 = 1
+pub const CASE_UPPER: u8 = 2
+pub const CASE_TITLE: u8 = 3
+pub const CASE_TOGGLE: u8 = 4
+/// Shift+F3: the next of upper, lower and title or sentence case.
+pub const CASE_NEXT: u8 = 5
+
+// Only letters whose two cases take as many bytes, so formatting stays where it is.
+priv fn up_case(c: u32) -> u32 { capital(c) }
+
+priv fn low_case(c: u32) -> u32 {
+    if (c >= 65u32 && c <= 90u32) || (c >= 0xC0u32 && c <= 0xDEu32 && c != 0xD7u32) { c + 32u32 } else { c }
+}
+
+priv fn cased(c: u32) -> bool { up_case(c) != low_case(c) }
+
+priv fn ends_sentence(c: u32) -> bool { c == '.' || c == '!' || c == '?' }
+
+priv fn blank_code(c: u32) -> bool { c == 32u32 || c == 9u32 || c == 10u32 || c == 12u32 || c == 0xA0u32 }
+
+/// One character of a paragraph: its code, where it starts, and whether it is selected.
+@derive(Copy)
+priv struct CaseLetter {
+    code: u32,
+    at: u64,
+    picked: bool,
+}
+
+priv fn letters_of(text: str, lo: u64, hi: u64) -> Vec<CaseLetter> {
+    let out: Vec<CaseLetter> = []
+    let at: u64 = 0
+    for c in text.chars() {
+        let code: u32 = c
+        out.push(CaseLetter { code: code, at: at, picked: at >= lo && at < hi })
+        at = next_off(text, at)
+    }
+    out
+}
+
+/// True when the word holding letter `i` is written all in capitals. Hyphens part words.
+priv fn shouted(row: Vec<CaseLetter>, i: u64) -> bool {
+    let from = i
+    while from > 0 && !blank_code(row[from - 1].code) && row[from - 1].code != '-' { from -= 1 }
+    let any = false
+    let k = from
+    while k < row.len() && !blank_code(row[k].code) && row[k].code != '-' {
+        if cased(row[k].code) {
+            if row[k].code != up_case(row[k].code) { return false }
+            any = true
+        }
+        k += 1
+    }
+    any
+}
+
+priv fn starts_word(row: Vec<CaseLetter>, i: u64) -> bool {
+    if i == 0 { return true }
+    let c = row[i - 1].code
+    blank_code(c) || c == '-' || c == '(' || c == '"' || c == '[' || c == '/' || c == 0x201C
+}
+
+priv fn starts_sentence(row: Vec<CaseLetter>, i: u64) -> bool {
+    let k = i
+    // Back over what opens a quotation, then over the space before it.
+    while k > 0 && (row[k - 1].code == '(' || row[k - 1].code == '"' || row[k - 1].code == 0x201C) { k -= 1 }
+    let spaced = k
+    while k > 0 && blank_code(row[k - 1].code) { k -= 1 }
+    if k == 0 { return true }
+    spaced > k && ends_sentence(row[k - 1].code)
+}
+
+priv fn recased(row: Vec<CaseLetter>, i: u64, how: u8) -> u32 {
+    let c = row[i].code
+    if how == CASE_LOWER { return low_case(c) }
+    if how == CASE_UPPER { return up_case(c) }
+    if how == CASE_TOGGLE { return if c == low_case(c) { up_case(c) } else { low_case(c) } }
+    if shouted(row, i) { return c }
+    let first = if how == CASE_TITLE { starts_word(row, i) } else { starts_sentence(row, i) }
+    if first { up_case(c) } else { low_case(c) }
+}
+
+/// Which case Shift+F3 goes to from the letters picked.
+priv fn case_after(e: Editor, spans: Vec<Span>) -> u8 {
+    let upper = true
+    let lower = true
+    let sentence = false
+    for s in 0..spans.len() {
+        let row = letters_of(e.paragraphs[spans[s].para], spans[s].lo, spans[s].hi)
+        for i in 0..row.len() {
+            if !row[i].picked { continue }
+            let c = row[i].code
+            if ends_sentence(c) { sentence = true }
+            if !cased(c) { continue }
+            if c != up_case(c) { upper = false }
+            if c != low_case(c) { lower = false }
+        }
+    }
+    if upper { CASE_LOWER } else if lower { if sentence { CASE_SENTENCE } else { CASE_TITLE } } else { CASE_UPPER }
+}
+
+/// Changes the case of the selection, or of the word the caret is inside.
+pub fn Editor.change_case(mut e: Editor, how: u8) {
+    let spans = e.spans()
+    if spans.is_empty() { return }
+    let wanted = if how == CASE_NEXT { case_after(e, spans) } else { how }
+    e.checkpoint(false)
+    for s in 0..spans.len() {
+        let p = spans[s].para
+        let row = letters_of(e.paragraphs[p], spans[s].lo, spans[s].hi)
+        let out = ""
+        for i in 0..row.len() {
+            let code = if row[i].picked && cased(row[i].code) { recased(row, i, wanted) } else { row[i].code }
+            out.push(std.text.from_scalar(code))
+        }
+        e.paragraphs[p] = move out
+    }
+}
+
+/// `format` with no formatting of its own for the characters; highlighting stays, as does
+/// what the character is: a link, a picture, a field, a note.
+priv fn Editor.unformatted(mut e: Editor, format: u32) -> u32 {
+    let old = format.to_u64()
+    let rpr = e.formats[old].rpr.clone()
+    let mark = ""
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        if kids[i].name == "highlight" { mark = with_element("", "highlight", rpr[kids[i].start..kids[i].end]) }
+    }
+    let next = e.formats[old].clone()
+    next.flags = 0u8
+    next.set = 0u8
+    next.size = 0u16
+    next.rpr = move mark
+    intern(mut e.formats, move next)
+}
+
+/// True when the selection takes paragraphs whole, so that their settings count too.
+priv fn Editor.takes_paragraphs(e: Editor) -> bool {
+    let (from, to) = e.ordered()
+    from.para != to.para || e.block() is .Some(_) || (from.off == 0 && to.off == e.paragraphs[to.para].len())
+}
+
+priv fn Editor.reset_spans(mut e: Editor, spans: Vec<Span>) {
+    for s in 0..spans.len() {
+        let p = spans[s].para
+        let row = e.styles[p].clone()
+        for k in spans[s].lo..spans[s].hi { row[k] = e.unformatted(row[k]) }
+        e.styles[p] = move row
+    }
+}
+
+/// Ctrl+Space: the characters go back to what their style says.
+pub fn Editor.reset_characters(mut e: Editor) {
+    let spans = e.spans()
+    if spans.is_empty() {
+        let next = e.unformatted(e.typing_format())
+        e.leave_pending(next)
+        return
+    }
+    e.checkpoint(false)
+    e.reset_spans(spans)
+}
+
+/// Clear All Formatting: whole paragraphs, and the one the caret is in, become Normal;
+/// part of a paragraph loses only its characters' formatting.
+pub fn Editor.clear_formatting(mut e: Editor) {
+    if e.has_selection() && !e.takes_paragraphs() {
+        e.reset_characters()
+        return
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        if !e.picks(p) { continue }
+        let next = ParaFormat { cell: e.cell(p), control: e.control(p) }
+        e.props[p] = intern_para(mut e.paras, move next)
+        let row = e.styles[p].clone()
+        for k in 0..row.len() { row[k] = e.unformatted(row[k]) }
+        e.styles[p] = move row
+    }
+    e.pending = .None
+}
+
+/// What the format painter picked up.
+pub struct Painted {
+    flags: u8 = 0,
+    set: u8 = 0,
+    size: u16 = 0,
+    rpr: str = "",
+    /// True when it came with its paragraph's settings.
+    with_paragraph: bool = false,
+    style: str = "",
+    rest: str = "",
+}
+
+/// The formatting at the caret, or of the first selected character.
+pub fn Editor.pick_format(e: Editor) -> Painted {
+    let (from, _) = e.ordered()
+    let format = if e.has_selection() && from.off < e.paragraphs[from.para].len() { e.styles[from.para][from.off] } else { e.typing_format() }
+    let f = format.to_u64()
+    let para = e.paras[e.props[from.para].to_u64()].clone()
+    Painted {
+        flags: e.formats[f].flags,
+        set: e.formats[f].set,
+        size: e.formats[f].size,
+        rpr: e.formats[f].rpr.clone(),
+        with_paragraph: !e.has_selection() || e.takes_paragraphs(),
+        style: para.style.clone(),
+        rest: para.rest.clone(),
+    }
+}
+
+priv fn Editor.repainted(mut e: Editor, format: u32, p: Painted) -> u32 {
+    let next = e.formats[format.to_u64()].clone()
+    next.flags = p.flags
+    next.set = p.set
+    next.size = p.size
+    next.rpr = p.rpr.clone()
+    intern(mut e.formats, move next)
+}
+
+/// Gives the painter's formatting to the selection, or to the word and paragraph at the caret.
+pub fn Editor.paint_format(mut e: Editor, p: Painted) {
+    let spans = e.spans()
+    let (from, to) = e.ordered()
+    let paragraphs = p.with_paragraph && (!e.has_selection() || e.takes_paragraphs())
+    e.checkpoint(false)
+    if paragraphs {
+        for at in from.para..to.para + 1 {
+            if !e.picks(at) { continue }
+            let next = ParaFormat { style: p.style.clone(), rest: p.rest.clone(), cell: e.cell(at), control: e.control(at) }
+            e.props[at] = intern_para(mut e.paras, move next)
+        }
+    }
+    if spans.is_empty() {
+        let next = e.repainted(e.typing_format(), p)
+        e.leave_pending(next)
+        return
+    }
+    for s in 0..spans.len() {
+        let at = spans[s].para
+        let row = e.styles[at].clone()
+        for k in spans[s].lo..spans[s].hi { row[k] = e.repainted(row[k], p) }
+        e.styles[at] = move row
+    }
+}
+
+/// Where the sentences of `text` start: after a full stop, question or exclamation mark
+/// and the spaces that follow it, as Word parts them.
+priv fn sentence_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0u64]
+    let row = letters_of(text, 0, 0)
+    for i in 1..row.len() {
+        if blank_code(row[i].code) || !blank_code(row[i - 1].code) { continue }
+        let k = i
+        while k > 0 && blank_code(row[k - 1].code) { k -= 1 }
+        if k > 0 && ends_sentence(row[k - 1].code) { out.push(row[i].at) }
+    }
+    out
+}
+
+/// Ctrl+click: the sentence around `at`, with the spaces after it.
+pub fn Editor.select_sentence(mut e: Editor, at: Pos) {
+    e.place(at, false)
+    let p = e.caret.para
+    let starts = sentence_starts(e.paragraphs[p])
+    let from: u64 = 0
+    let to = e.paragraphs[p].len()
+    for i in 0..starts.len() {
+        if starts[i] <= e.caret.off { from = starts[i] } else {
+            to = starts[i]
+            break
+        }
+    }
+    e.anchor = Pos { para: p, off: from }
+    e.caret = Pos { para: p, off: to }
+}
+
+/// Where Ctrl+Up or Ctrl+Down goes: the start of this paragraph or the one before, or of
+/// the next one.
+pub fn Editor.paragraph_step(e: Editor, forward: bool) -> Pos {
+    let p = e.caret.para
+    if forward {
+        if p + 1 < e.paragraphs.len() { return Pos { para: p + 1, off: 0 } }
+        return Pos { para: p, off: e.paragraphs[p].len() }
+    }
+    if e.caret.off > 0 || p == 0 { Pos { para: p, off: 0 } } else { Pos { para: p - 1, off: 0 } }
+}
+
+priv fn hex_digit(c: u32) -> Option<u32> {
+    if c >= 48u32 && c <= 57u32 { return .Some(c - 48u32) }
+    let low = low_case(c)
+    if low >= 97u32 && low <= 102u32 { .Some(low - 87u32) } else { .None }
+}
+
+/// Alt+X: the hexadecimal code before the caret becomes its character; failing that, the
+/// character before the caret becomes its code.
+pub fn Editor.toggle_code(mut e: Editor) {
+    let p = e.caret.para
+    let text = e.paragraphs[p].clone()
+    let end = e.caret.off
+    if e.has_selection() || end == 0 { return }
+    let from = end
+    let value: u32 = 0
+    let scale: u32 = 1
+    let digits: u64 = 0
+    while from > 0 && digits < 6 {
+        let byte: u32 = text.byte(from - 1).to_u32()
+        let .Some(d) = hex_digit(byte) else { break }
+        value = value + d * scale
+        scale = scale * 16u32
+        from -= 1
+        digits += 1
+    }
+    let code_ok = value >= 32u32 && value <= 0x10FFFFu32 && !(value >= 0xD800u32 && value <= 0xDFFFu32)
+    let next = ""
+    if digits >= 2 && code_ok {
+        next = std.text.from_scalar(value)
+    } else {
+        from = prev_off(text, end)
+        let code: u32 = 0
+        for c in text[from..end].chars() {
+            let one: u32 = c
+            code = one
+        }
+        if code < 32u32 { return }
+        let names: str = "0123456789ABCDEF"
+        let rest = code
+        let places: u64 = 0
+        while rest > 0u32 || places < 4 {
+            let d: u64 = (rest % 16u32).to_u64()
+            next = "${names[d..d + 1]}${next}"
+            rest = rest / 16u32
+            places += 1
+        }
+    }
+    e.place(Pos { para: p, off: from }, false)
+    e.place(Pos { para: p, off: end }, true)
+    e.insert(next)
+}
+
+/// F8 pressed again: the word, the sentence, the paragraph, then everything. `level` is
+/// how many times it has been pressed.
+pub fn Editor.widen(mut e: Editor, level: u8) {
+    let at = e.caret
+    if level == 2u8 { e.select_word(at) }
+    if level == 3u8 { e.select_sentence(at) }
+    if level == 4u8 { e.select_paragraph(at.para) }
+    if level >= 5u8 { e.select_all() }
+}

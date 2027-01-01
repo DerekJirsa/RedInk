@@ -1,0 +1,227 @@
+namespace redink
+
+// Word's text effects: outline, shadow, emboss, engrave and glow. Word 2010 and later
+// write them as `w14` elements of a run; what is written here is what the measured Word
+// wrote (`docs/evidence/experiment_text_styles.ps1`). A reflection is kept as read: the
+// screen cannot draw mirrored text.
+
+pub const W14_NS: str = "http://schemas.microsoft.com/office/word/2010/wordml"
+
+pub const FX_NONE: u8 = 0
+pub const FX_OUTLINE: u8 = 1
+pub const FX_SHADOW: u8 = 2
+pub const FX_EMBOSS: u8 = 3
+pub const FX_ENGRAVE: u8 = 4
+/// A glow in accent 1; the next five are accents 2 to 6.
+pub const FX_GLOW: u8 = 10
+
+/// The children of `w:rPr` that Word adds, in its order.
+priv const LATE: [str; 5] = ["glow", "shadow", "reflection", "textOutline", "textFill"]
+
+priv const EDGE_START: str = "<w14:textOutline w14:w=\"9525\" w14:cap=\"flat\" w14:cmpd=\"sng\" w14:algn=\"ctr\"><w14:solidFill>"
+priv const EDGE_END: str = "</w14:solidFill><w14:prstDash w14:val=\"solid\"/><w14:round/></w14:textOutline>"
+
+/// How a run's effects are drawn: a colour of 0 means without, black is `MARKED`.
+@derive(Copy)
+pub struct Effects {
+    pub edge: u32 = 0,
+    /// The letters are white inside their edge.
+    pub hollow: bool = false,
+    pub shade: u32 = 0,
+    /// Where the shadow falls, in pixels.
+    pub dx: f32 = 0.0,
+    pub dy: f32 = 0.0,
+    pub glow: u32 = 0,
+    /// How far the glow reaches, in pixels.
+    pub reach: f32 = 0.0,
+}
+
+pub fn same_effects(a: Effects, b: Effects) -> bool {
+    a.edge == b.edge && a.hollow == b.hollow && a.shade == b.shade && a.dx == b.dx && a.dy == b.dy && a.glow == b.glow && a.reach == b.reach
+}
+
+/// `rgb` seen through `clear` of 100000 on white paper.
+priv fn thinned(rgb: u32, clear: u64) -> u32 {
+    let part = if clear > 100000 { 100000u64 } else { clear }
+    let mixed: u32 = 0
+    for i in 0..3u32 {
+        let shift = i * 8u32
+        let c = ((rgb >> shift) & 255u32).to_u64()
+        let seen = c + (255 - c) * part / 100000
+        mixed = mixed | (seen.to_u32() << shift)
+    }
+    mixed
+}
+
+/// The colour an element of `w14` paints with.
+priv fn paint_of(element: str, theme: Vec<u32>) -> u32 {
+    let plain = child(element, "srgbClr")
+    let named = child(element, "schemeClr")
+    let chosen = if plain.is_empty() { named.clone() } else { plain.clone() }
+    let rgb: u32 = 0
+    if !plain.is_empty() {
+        rgb = hex_value(attr_of(plain, "val") ?? "000000")
+    } else if !named.is_empty() {
+        let name = attr_of(named, "val") ?? ""
+        let column: u64 = if name == "bg1" { 0 } else if name == "tx1" { 1 } else if name == "bg2" { 2 } else if name == "tx2" { 3 } else if name.starts_with("accent") && name.len() == 7 { 3 + (name.byte(6) - '0').to_u64() } else { 1 }
+        rgb = theme_rgb(theme, if column < 10 { column } else { 1u64 })
+    }
+    let darker = attr_u64(child(chosen, "lumMod"), "val") ?? 100000
+    if darker < 100000 { rgb = theme_shade(rgb, false, (darker * 255 / 100000).to_u32()) }
+    let clear = attr_u64(child(chosen, "alpha"), "val") ?? 0
+    MARKED | thinned(rgb, clear)
+}
+
+/// What the effects of the run properties `rpr` look like.
+pub fn effects_of(rpr: str, theme: Vec<u32>) -> Effects {
+    let out = Effects {}
+    if rpr.is_empty() { return out }
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        let name = kids[i].name.clone()
+        if !(name == "outline" || name == "shadow" || name == "glow" || name == "textOutline" || name == "textFill" || name == "emboss" || name == "imprint") { continue }
+        let element = rpr[kids[i].start..kids[i].end].clone()
+        let val = attr_of(element, "val") ?? "1"
+        if val == "0" || val == "false" || val == "off" { continue }
+        // The elements of older files say only that the effect is on.
+        let old = !element.starts_with("<w14:")
+        if name == "outline" && old && out.edge == 0u32 {
+            out.edge = MARKED
+            out.hollow = true
+        }
+        if (name == "shadow" || name == "emboss" || name == "imprint") && old && out.shade == 0u32 {
+            let back = name == "emboss"
+            out.shade = MARKED | 0x808080u32
+            out.dx = if back { 0.0 - 1.0 } else { 1.0 }
+            out.dy = out.dx
+        }
+        if old { continue }
+        if name == "textOutline" {
+            let fill = child(element, "solidFill")
+            if !fill.is_empty() { out.edge = paint_of(fill, theme) }
+        }
+        if name == "textFill" && !child(element, "noFill").is_empty() { out.hollow = true }
+        if name == "shadow" {
+            let far = (attr_u64(element, "dist") ?? 0).to_f64().to_f32() / 9525.0
+            // Clockwise from the right, in 60000ths of a degree.
+            let turn = (attr_u64(element, "dir") ?? 0) / 60000 % 360
+            let across: f32 = if turn < 90 || turn > 270 { 1.0 } else if turn == 90 || turn == 270 { 0.0 } else { 0.0 - 1.0 }
+            let down: f32 = if turn > 0 && turn < 180 { 1.0 } else if turn == 0 || turn == 180 { 0.0 } else { 0.0 - 1.0 }
+            let along: f32 = if across != 0.0 && down != 0.0 { far * 0.7071 } else { far }
+            out.shade = paint_of(element, theme)
+            // Seen through a blur, it is paler than it is stated.
+            if (attr_u64(element, "blurRad") ?? 0) > 0 { out.shade = MARKED | thinned(out.shade - MARKED, 55000) }
+            out.dx = across * along
+            out.dy = down * along
+        }
+        if name == "glow" {
+            out.glow = MARKED | thinned(paint_of(element, theme) - MARKED, 35000)
+            out.reach = (attr_u64(element, "rad") ?? 0).to_f64().to_f32() / 9525.0
+        }
+    }
+    out
+}
+
+priv fn glow_element(accent: u64) -> str {
+    "<w14:glow w14:rad=\"63500\"><w14:schemeClr w14:val=\"accent${accent}\"><w14:alpha w14:val=\"60000\"/></w14:schemeClr></w14:glow>"
+}
+
+priv fn shadow_element(blur: str, dist: str, dir: str, scale: str, align: str, paint: str) -> str {
+    "<w14:shadow w14:blurRad=\"${blur}\" w14:dist=\"${dist}\" w14:dir=\"${dir}\" w14:sx=\"${scale}\" w14:sy=\"${scale}\" w14:kx=\"0\" w14:ky=\"0\" w14:algn=\"${align}\">${paint}</w14:shadow>"
+}
+
+priv fn late_rank(name: str, w14: bool) -> u64 {
+    if !w14 { return 0 }
+    for i in 0..5u64 {
+        if LATE[i] == name { return i + 1 }
+    }
+    6
+}
+
+/// `rpr` with the effect `kind` added in place of what it replaces; `FX_NONE` takes all
+/// effects off.
+pub fn with_effect(rpr: str, kind: u8) -> str {
+    let glow = kind >= FX_GLOW
+    let relief = kind == FX_EMBOSS || kind == FX_ENGRAVE
+    let none = kind == FX_NONE
+    let gone: Vec<str> = []
+    if none || glow { gone.push("glow") }
+    if none || kind == FX_SHADOW || relief { gone.push("shadow") }
+    if none || kind == FX_OUTLINE || relief {
+        gone.push("outline")
+        gone.push("textOutline")
+        gone.push("textFill")
+    }
+    if none || relief {
+        gone.push("emboss")
+        gone.push("imprint")
+    }
+    if none { gone.push("reflection") }
+
+    let fresh: Vec<str> = []
+    if glow { fresh.push(glow_element((kind - FX_GLOW).to_u64() + 1)) }
+    if kind == FX_SHADOW { fresh.push(shadow_element("63500", "37350", "2700000", "100000", "b", "<w14:srgbClr w14:val=\"000000\"/>")) }
+    if relief {
+        let dir = if kind == FX_EMBOSS { "13500000" } else { "2700000" }
+        fresh.push(shadow_element("0", "25400", dir, "0", "none", "<w14:srgbClr w14:val=\"000000\"><w14:alpha w14:val=\"50000\"/></w14:srgbClr>"))
+        fresh.push("${EDGE_START}<w14:schemeClr w14:val=\"bg1\"><w14:alpha w14:val=\"50000\"/><w14:lumMod w14:val=\"75000\"/></w14:schemeClr>${EDGE_END}")
+    }
+    if kind == FX_OUTLINE {
+        fresh.push("${EDGE_START}<w14:srgbClr w14:val=\"000000\"/>${EDGE_END}")
+        fresh.push("<w14:textFill><w14:noFill/></w14:textFill>")
+    }
+
+    let base = rpr.clone()
+    if kind == FX_OUTLINE {
+        base = with_element(base, "outline", "<w:outline/>")
+    }
+    // The elements that stay and the new ones, each before those that Word puts later.
+    let kids = children(base)
+    let body = ""
+    let next: u64 = 0
+    for i in 0..kids.len() {
+        let element = base[kids[i].start..kids[i].end].clone()
+        let w14 = element.starts_with("<w14:")
+        let dropped = false
+        for g in 0..gone.len() {
+            if gone[g] == kids[i].name && (w14 || kind != FX_OUTLINE) { dropped = true }
+        }
+        if dropped { continue }
+        let rank = late_rank(kids[i].name, w14)
+        while next < fresh.len() && rank > 0 && late_rank(element_name(fresh[next]), true) < rank {
+            body.push(fresh[next])
+            next += 1
+        }
+        body.push(element)
+    }
+    while next < fresh.len() {
+        body.push(fresh[next])
+        next += 1
+    }
+    if body.is_empty() { return "" }
+    "<w:rPr>${body}</w:rPr>"
+}
+
+/// The name of a `w14` element written here, without its prefix.
+priv fn element_name(element: str) -> str {
+    for i in 0..5u64 {
+        let opening = "<w14:${LATE[i]} "
+        let bare = "<w14:${LATE[i]}>"
+        if element.starts_with(opening) || element.starts_with(bare) { return LATE[i].clone() }
+    }
+    ""
+}
+
+/// `xml`, a part of a document, with the namespace of the effects declared on its root
+/// where it uses them and does not yet.
+pub fn with_w14_declared(xml: str) -> str {
+    if !xml.contains("<w14:") || xml.contains("xmlns:w14=") { return xml.clone() }
+    for root in ["<w:document", "<w:hdr", "<w:ftr", "<w:styles"] {
+        if !xml.contains(root) { continue }
+        let at = (xml.find(root) catch { _ => return xml.clone() }) + root.len()
+        // A reader of before 2010 is told to pass over them.
+        let ignorable = if xml.contains("mc:Ignorable=") { "" } else if xml.contains("xmlns:mc=") { " mc:Ignorable=\"w14\"" } else { " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\"" }
+        return "${xml[0..at]} xmlns:w14=\"${W14_NS}\"${ignorable}${xml[at..xml.len()]}"
+    }
+    xml.clone()
+}

@@ -1,0 +1,90 @@
+namespace redink
+
+// Wrapping, turning and cropping pictures. The values are Word's
+// (docs/evidence/experiment_wrap_crop.ps1).
+
+/// A drawing of a picture 150 by 75 points, in line.
+priv fn two_to_one() -> str {
+    drawing_xml(Picture { cx: 1905000, cy: 952500, rid: "rId9" }, "w", 1)
+}
+
+test "turning writes the angle and the room Word writes" {
+    let turned = changed_drawing(two_to_one(), PictureAct.TurnRight)
+    assert turned.contains("<a:xfrm rot=\"5400000\">")
+    assert turned.contains("<wp:effectExtent l=\"0\" t=\"476250\" r=\"0\" b=\"476250\"/>")
+    assert turned.contains("<wp:extent cx=\"1905000\" cy=\"952500\"/>")
+    let look = pic_look(turned)
+    let (w, h) = box_size(look, 1905000, 952500)
+    assert w == 1905000 && h == 1905000 && quarter_turns(look) == 1
+    let back = changed_drawing(turned, PictureAct.TurnLeft)
+    assert back.contains("<a:xfrm>") && pic_look(back).rot == 0
+    // A mirrored turned picture turns the other way.
+    let mirrored = pic_look(changed_drawing(turned, PictureAct.FlipAcross))
+    assert mirrored.flip_h && mirrored.rot == 16200000
+}
+
+test "cropping keeps the scale and can be taken off" {
+    let cut = cropped_to(two_to_one(), 10000, 0, 20000, 0)
+    assert cut.contains("<a:srcRect l=\"10000\" t=\"0\" r=\"20000\" b=\"0\"/><a:stretch>")
+    assert cut.contains("<wp:extent cx=\"1333500\" cy=\"952500\"/>")
+    let whole_again = changed_drawing(cut, PictureAct.Uncrop)
+    assert !whole_again.contains("srcRect") && whole_again.contains("<wp:extent cx=\"1905000\" cy=\"952500\"/>")
+}
+
+test "a crop drag takes the side of the image that is under the square" {
+    let area = Area { x: 0.0, y: 0.0, w: 100.0, h: 200.0 }
+    // Turned right, the image's bottom shows on the left.
+    let look = PicLook { rot: 5400000 }
+    let c = crop_drag(area, look, 8u8, 25.0, 0.0)
+    assert c.b == 25000 && c.l == 0 && c.t == 0 && c.r == 0
+    assert c.area.x == 25.0 && c.area.w == 75.0 && c.area.h == 200.0
+    // Dragging outward past the image restores nothing that was not cut.
+    let out = crop_drag(area, PicLook {}, 4u8, 50.0, 0.0)
+    assert out.r == 0 && out.area.w == 100.0
+}
+
+test "wrapping changes the element and keeps the picture" {
+    let square = reflowed(two_to_one(), FLOW_SQUARE, 100, 200) ?? ""
+    assert flow_of(square) == FLOW_SQUARE && square.contains("<wp:posOffset>200</wp:posOffset>")
+    let behind = reflowed(square, FLOW_BEHIND, 0, 0) ?? ""
+    assert flow_of(behind) == FLOW_BEHIND && behind.contains("behindDoc=\"1\"") && behind.contains("<wp:posOffset>200</wp:posOffset>")
+    let top = reflowed(behind, FLOW_BLOCK, 0, 0) ?? ""
+    assert flow_of(top) == FLOW_BLOCK && !top.contains("wrapNone")
+    let inline = reflowed(top, FLOW_INLINE, 0, 0) ?? ""
+    assert flow_of(inline) == FLOW_INLINE && !inline.contains("wrap") && !inline.contains("position")
+    assert inline.contains("r:embed=\"rId9\"")
+}
+
+test "the image is cropped and turned as it shows" {
+    // Two pixels side by side: red, then green.
+    let pixels: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8]
+    let down = baked(image.Image { w: 2, h: 1, pixels: move pixels }, PicLook { rot: 5400000 }, 2, 1)
+    assert down.w == 1u32 && down.h == 2u32 && down.pixels[0] == 255u8 && down.pixels[5] == 255u8
+    let two: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8]
+    let right = baked(image.Image { w: 2, h: 1, pixels: move two }, PicLook { crop_l: 50000 }, 2, 1)
+    assert right.w == 1u32 && right.pixels[1] == 255u8 && right.pixels[0] == 0u8
+}
+
+test "a picture starts to float, comes back in line and is saved either way" {
+    let e = pictured()?
+    let at = Pos { para: 0, off: 1 }
+    e.place(at, false)
+    e.place(Pos { para: 0, off: 4 }, true)
+    let inline = e.drawing_of(e.formats[e.styles[0][1].to_u64()].pic)
+    let n = e.float_inline(at, reflowed(inline, FLOW_SQUARE, 9525, 0) ?? "")
+    assert n == 1 && e.paragraphs[0] == "ab" && floats_of(e.rich()).len() == 1
+    assert floats_of(e.rich())[0].wrap == 1u8 && floats_of(e.rich())[0].pic != 0
+    let first = new_docx(e.rich())?
+    let back = Editor.open_rich(read_docx(first.view_of())?.rich())
+    assert floats_of(back.rich()).len() == 1 && flow_of(back.float_drawing(1)) == FLOW_SQUARE
+    assert back.redraw_float(1, changed_drawing(back.float_drawing(1), PictureAct.TurnRight))
+    let f = floats_of(back.rich())[0].clone()
+    assert near_enough(f.cx, 20.0) && near_enough(f.cy, 40.0)
+    assert back.settle_float(1, reflowed(back.float_drawing(1), FLOW_INLINE, 0, 0) ?? "")
+    assert back.paragraphs[0] == "${PICTURE}ab" && floats_of(back.rich()).is_empty() && back.picked_picture() is .Some(_)
+    let second = save_docx(first.view_of(), back.rich())?
+    let again = Editor.open_rich(read_docx(second.view_of())?.rich())
+    assert again.paragraphs[0] == "${PICTURE}ab" && floats_of(again.rich()).is_empty()
+    e.undo()
+    assert e.paragraphs[0] == "a${PICTURE}b" && floats_of(e.rich()).is_empty()
+}

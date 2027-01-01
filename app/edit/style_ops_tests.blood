@@ -1,0 +1,55 @@
+namespace redink
+
+priv fn reread(e: Editor) -> Rich {
+    let data = new_docx(e.rich()) catch { _ => Vec<u8>.new() }
+    let back = read_docx(data.view_of()) catch { _ => return e.rich() }
+    back.rich()
+}
+
+test "a new style takes the formatting and survives a save" {
+    let e = Editor.open(["A heading of my own", "and text"])
+    e.select_all()
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 19 }, true)
+    e.toggle(BOLD)
+    e.set_color("2F5496/accent1/S/BF")
+    assert e.new_style("My Head")
+    assert !e.new_style("my head")
+    assert e.style_of(0) == "MyHead"
+    let look = para_look(e.sheet, "MyHead", "")
+    assert (look.flags & BOLD) != 0u8 && look.color == 0x2F5496u32
+    let back = Editor.open_rich(reread(e))
+    let .Some(at) = back.sheet.find("MyHead") else { return assert false }
+    assert back.sheet.list[at].custom && back.sheet.list[at].name == "My Head" && back.style_of(0) == "MyHead"
+    assert back.sheet.list[at].rpr.contains("w:themeColor=\"accent1\"")
+    // A second save changes the part in place.
+    back.modify_style("MyHead", StyleValues { size: 40, align: CENTER, after: "240" })
+    let again = Editor.open_rich(reread(back))
+    let seen = para_look(again.sheet, "MyHead", "")
+    assert seen.size == 40 && seen.align == CENTER && seen.after == 16.0 && (seen.flags & BOLD) != 0u8
+}
+
+test "update to match changes every paragraph of the style" {
+    let e = Editor.open(["One", "Two"])
+    e.select_all()
+    e.set_style("Heading1")
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 3 }, true)
+    e.toggle(ITALIC)
+    e.update_style("Heading1")
+    assert (para_look(e.sheet, e.style_of(1), "").flags & ITALIC) != 0u8
+    e.undo()
+    assert (para_look(e.sheet, e.style_of(1), "").flags & ITALIC) == 0u8
+    e.redo()
+    assert (para_look(e.sheet, e.style_of(1), "").flags & ITALIC) != 0u8
+}
+
+test "only a style of the user's own can be deleted" {
+    let e = Editor.open(["One"])
+    assert !e.delete_style("Heading1")
+    assert e.new_style("Gone Soon")
+    assert e.delete_style("GoneSoon")
+    assert e.sheet.find("GoneSoon") is .None && e.style_of(0).is_empty()
+    e.undo()
+    assert e.sheet.find("GoneSoon") is .Some(_) && e.style_of(0) == "GoneSoon"
+}

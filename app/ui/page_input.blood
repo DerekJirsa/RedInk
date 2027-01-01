@@ -223,18 +223,34 @@ priv fn whole_table(s: State) -> bool {
 /// The action for a named key or a shortcut; `.None` leaves the key to the window.
 priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<Act> {
     let word = mods.cmd || mods.ctrl
-    let shift = mods.shift
+    // In extend mode everything that moves the caret carries the selection along.
+    let shift = mods.shift || s.extending > 0u8
+    let plain_shift = mods.shift
+    let alt = mods.opt
     match key {
+        .F { n } => {
+            if n == 3u8 && plain_shift { return .Some(Act.ChangeCase { how: CASE_NEXT }) }
+            if n == 4u8 && !word && !alt { return .Some(Act.Repeat) }
+            if n == 5u8 && plain_shift { return .Some(Act.GoBack) }
+            if n == 8u8 && !word { return .Some(Act.Extend { wider: !plain_shift }) }
+            .None
+        }
+        .Enter if alt && !word => .Some(Act.Repeat),
+        .Backspace if alt => .Some(if plain_shift { Act.Redo } else { Act.Undo }),
         .Enter => .Some(if word && shift { Act.ColumnBreak } else if word { Act.PageBreak } else if shift { Act.LineBreak } else { Act.Enter }),
         .Tab => if word { .None } else { .Some(Act.Tab { back: shift }) },
-        .Space => if word { .None } else { .Some(Act.Type { text: " " }) },
+        .Space => .Some(if word && plain_shift { Act.Symbol { text: "\u{A0}" } } else if word { Act.ResetCharacters } else { Act.Type { text: " " } }),
         .Backspace => .Some(Act.Erase { forward: false, word: word }),
         .Delete => .Some(Act.Erase { forward: true, word: word }),
-        .Left => .Some(Act.Arrow { forward: false, word: word, extend: shift }),
-        .Right => .Some(Act.Arrow { forward: true, word: word, extend: shift }),
+        // The arrows move a picked floating picture: by Word's drawing grid, or with Ctrl
+        // by a pixel.
+        .Left => .Some(if s.picked != 0 && !shift { Act.NudgePicture { dx: 0.0 - nudge_step(word), dy: 0.0 } } else { Act.Arrow { forward: false, word: word, extend: shift } }),
+        .Right => .Some(if s.picked != 0 && !shift { Act.NudgePicture { dx: nudge_step(word), dy: 0.0 } } else { Act.Arrow { forward: true, word: word, extend: shift } }),
         // Alt+Shift+Up and Down move a selected table.
-        .Up => .Some(if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: true } } else { vertical(s, f, s.goal, false, 1, shift) }),
-        .Down => .Some(if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: false } } else { vertical(s, f, s.goal, true, 1, shift) }),
+        .Up if word && s.picked == 0 => .Some(Act.Jump { at: s.ed.paragraph_step(false), extend: shift }),
+        .Down if word && s.picked == 0 => .Some(Act.Jump { at: s.ed.paragraph_step(true), extend: shift }),
+        .Up => .Some(if s.picked != 0 && !shift { Act.NudgePicture { dx: 0.0, dy: 0.0 - nudge_step(word) } } else if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: true } } else { vertical(s, f, s.goal, false, 1, shift) }),
+        .Down => .Some(if s.picked != 0 && !shift { Act.NudgePicture { dx: 0.0, dy: nudge_step(word) } } else if mods.opt && shift && whole_table(s) { Act.NudgeTable { up: false } } else { vertical(s, f, s.goal, true, 1, shift) }),
         .PageUp if !word => .Some(vertical(s, f, s.goal, false, f.visible, shift)),
         .PageDown if !word => .Some(vertical(s, f, s.goal, true, f.visible, shift)),
         .Home => .Some(Act.Jump {
@@ -251,14 +267,35 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
             .Some(Act.Jump { at: at, extend: shift })
         }
         .Char { ch } => {
+            // Word's shortcuts for the date, the time and the page number.
+            if alt && plain_shift && !word {
+                if ch == 'd' || ch == 'D' { return .Some(Act.InsertDate { picture: "M/d/yyyy" }) }
+                if ch == 't' || ch == 'T' { return .Some(Act.InsertDate { picture: "h:mm am/pm" }) }
+                if ch == 'p' || ch == 'P' { return .Some(Act.PageField { total: false }) }
+                return .None
+            }
+            if alt && !word && (ch == 'x' || ch == 'X') { return .Some(Act.ToggleCode) }
             if !word { return .None }
             if mods.opt {
+                if ch == 'c' || ch == 'C' { return .Some(Act.CopyFormat) }
+                if ch == 'v' || ch == 'V' { return .Some(Act.PasteFormat) }
+                // AltGr types characters of its own on many keyboards, so only those
+                // that none of them uses.
+                if ch == '.' { return .Some(Act.Symbol { text: "\u{2026}" }) }
+                if ch == 'r' || ch == 'R' { return .Some(Act.Symbol { text: "\u{AE}" }) }
+                if ch == 't' || ch == 'T' { return .Some(Act.Symbol { text: "\u{2122}" }) }
                 // Word's shortcuts for the headings.
                 if ch == '1' { return .Some(Act.Style { name: "Heading1" }) }
                 if ch == '2' { return .Some(Act.Style { name: "Heading2" }) }
                 if ch == '3' { return .Some(Act.Style { name: "Heading3" }) }
                 return .None
             }
+            if shift && (ch == '>' || ch == '.') { return .Some(Act.Size { grow: true, one: false }) }
+            if shift && (ch == '<' || ch == ',') { return .Some(Act.Size { grow: false, one: false }) }
+            if shift && (ch == 'a' || ch == 'A') { return .Some(Act.Emphasize { what: MARK_CAPS }) }
+            if shift && (ch == 'k' || ch == 'K') { return .Some(Act.Emphasize { what: MARK_SMALL_CAPS }) }
+            if shift && (ch == 'd' || ch == 'D') { return .Some(Act.Emphasize { what: MARK_DOUBLE_LINE }) }
+            if shift && (ch == 'w' || ch == 'W') { return .Some(Act.Emphasize { what: MARK_WORD_LINE }) }
             // Word's spacing shortcuts.
             if !shift && ch == '1' { return .Some(Act.Spacing { line: .Some(240), before: .None, after: .None }) }
             if !shift && ch == '2' { return .Some(Act.Spacing { line: .Some(480), before: .None, after: .None }) }
@@ -277,7 +314,7 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
             if ch == ']' { return .Some(Act.Size { grow: true, one: true }) }
             if ch == '[' { return .Some(Act.Size { grow: false, one: true }) }
             if ch == 'a' || ch == 'A' { return .Some(Act.SelectAll) }
-            if ch == 'z' || ch == 'Z' { return .Some(if shift { Act.Redo } else { Act.Undo }) }
+            if ch == 'z' || ch == 'Z' { return .Some(if plain_shift { Act.ResetCharacters } else { Act.Undo }) }
             if ch == 'y' || ch == 'Y' { return .Some(Act.Redo) }
             if ch == 'b' || ch == 'B' { return .Some(Act.Toggle { bit: BOLD }) }
             if ch == 'i' || ch == 'I' { return .Some(Act.Toggle { bit: ITALIC }) }
@@ -312,6 +349,8 @@ fn clip_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ClipKind> {
     }
 }
 
+priv fn nudge_step(fine: bool) -> f32 { if fine { 1.0 } else { 12.0 } }
+
 fn whole(x: f32) -> u64 { if x > 0.0 { (x + 0.5).to_f64().to_u64() } else { 0 } }
 
 /// The pointer on the pages, from the left margin and from the top of the view's contents.
@@ -341,7 +380,10 @@ priv fn picture_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
         let i = s.view.floats.len() - 1 - k
         if s.view.floats[i].look != DRAWN_FLOAT || s.view.floats[i].shape == 0 { continue }
         let top = VIEW_GAP + s.view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.view.floats[i].y
-        if across >= s.view.floats[i].x && across < s.view.floats[i].x + s.view.floats[i].cx && down >= top && down < top + s.view.floats[i].cy {
+        // A level or upright line still has room to be taken hold of.
+        let thin_x: f32 = if s.view.floats[i].cx < 10.0 { (10.0 - s.view.floats[i].cx) / 2.0 } else { 0.0 }
+        let thin_y: f32 = if s.view.floats[i].cy < 10.0 { (10.0 - s.view.floats[i].cy) / 2.0 } else { 0.0 }
+        if across >= s.view.floats[i].x - thin_x && across < s.view.floats[i].x + s.view.floats[i].cx + thin_x && down >= top - thin_y && down < top + s.view.floats[i].cy + thin_y {
             return .Some(Msg.Shape { grab: GRAB_BODY, stage: 1u8, x: across, y: down, float: s.view.floats[i].shape, at: Pos { para: 0, off: 0 } })
         }
     }
@@ -472,13 +514,19 @@ priv fn drop_under(s: State, f: Frame, x: f32, y: f32) -> u64 {
 }
 
 /// The right-click menu for the place `at`, opened at a point of the window.
-priv fn context_at(s: State, at: Pos, x: f32, y: f32) -> Msg {
+priv fn context_at(s: State, at: Pos, x: f32, y: f32, held: Option<Msg>) -> Msg {
+    if held is .Some(found) {
+        match found {
+            .Shape { float, at: start, .. } => return Msg.ContextMenu { x: x, y: y, at: start, from: start, to: start, wrong: false, doubled: false, float: float, picture: float == 0 },
+            _ => {}
+        }
+    }
     let misses = s.misses_in(at.para)
     for i in 0..misses.len() {
         if at.off < misses[i].start || at.off > misses[i].end { continue }
-        return Msg.ContextMenu { x: x, y: y, at: at, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, wrong: true, doubled: misses[i].doubled }
+        return Msg.ContextMenu { x: x, y: y, at: at, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, wrong: true, doubled: misses[i].doubled, float: 0, picture: false }
     }
-    Msg.ContextMenu { x: x, y: y, at: at, from: at, to: at, wrong: false, doubled: false }
+    Msg.ContextMenu { x: x, y: y, at: at, from: at, to: at, wrong: false, doubled: false, float: 0, picture: false }
 }
 
 fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
@@ -496,7 +544,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                     let inside = down - leaf.top
                     if inside >= leaf.geo.top && inside <= leaf.geo.top + leaf.geo.text_h { return .Take }
                 }
-                return .Send(context_at(s, hit(s, f, e.x, e.y), e.rect.x + e.x, e.rect.y + e.y))
+                return .Send(context_at(s, hit(s, f, e.x, e.y), e.rect.x + e.x, e.rect.y + e.y, picture_under(s, f, e.x, e.y)))
             }
             if !(button is .Left) { return .Pass }
             let card = drawn_under(s, f, e.x, e.y, DRAWN_CARD)
@@ -522,6 +570,10 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                 if clicks == 2u32 && !margin { return .Send(Msg.Edit { top: top, act: Act.Body }) }
                 return .Take
             }
+            if s.part == 0 && s.placing != 0 {
+                let (across, down) = on_sheet(s, f, e.x, e.y)
+                return .Send(Msg.Shape { grab: GRAB_NEW, stage: 1u8, x: across, y: down, float: 0, at: Pos { para: 0, off: 0 } })
+            }
             if s.part == 0 && clicks == 1u32 {
                 if table_press(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
                 if picture_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
@@ -530,14 +582,33 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             if clicks == 1u32 && (e.mods.ctrl || e.mods.cmd) {
                 let url = link_under(s, f, e.x, e.y)
                 if !url.is_empty() { return .Send(Msg.Follow { url: move url }) }
+                return .Send(Msg.Edit { top: top, act: Act.SelectSentence { at: hit(s, f, e.x, e.y) } })
             }
             let at = hit(s, f, e.x, e.y)
+            let (across, _) = on_sheet(s, f, e.x, e.y)
+            // Left of the text, a click takes the line, two the paragraph and three everything.
+            if across < 0.0 - 4.0 / f.zoom && !e.mods.shift && !s.view.lines.is_empty() {
+                let line = s.view.lines[line_of(s.view.lines, at)]
+                let act = if clicks == 1u32 {
+                    Act.SelectLine { from: Pos { para: line.para, off: line.start }, to: Pos { para: line.para, off: line.end } }
+                } else if clicks == 2u32 {
+                    Act.SelectPara { para: line.para }
+                } else {
+                    Act.SelectAll
+                }
+                return .Send(Msg.Edit { top: top, act: move act })
+            }
+            // On the selection, the pointer takes hold of it.
+            if clicks == 1u32 && !e.mods.shift && s.extending == 0u8 && s.brush == 0u8 && s.ed.has_selection() && !s.ed.whole_cells {
+                let (first, last) = s.ed.ordered()
+                if !before(at, first) && before(at, last) { return .Send(Msg.Edit { top: top, act: Act.Hold { at: at } }) }
+            }
             let act = if clicks == 2u32 {
                 Act.SelectWord { at: at }
             } else if clicks > 2u32 {
                 Act.SelectPara { para: at.para }
             } else {
-                Act.Press { at: at, extend: e.mods.shift }
+                Act.Press { at: at, extend: e.mods.shift || s.extending > 0u8 }
             }
             .Send(Msg.Edit { top: top, act: move act })
         }
@@ -551,6 +622,12 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
                 return if url == s.over { .Pass } else { .Send(Msg.Over { url: move url }) }
             }
             let at = hit(s, f, e.x, e.y)
+            if s.held is .Some(start) {
+                // Not a drag until the pointer has left where it went down.
+                let still = s.drop is .None && at.para == start.para && at.off == start.off
+                let same = if s.drop is .Some(now) { now.para == at.para && now.off == at.off } else { false }
+                return if still || same { .Take } else { .Send(Msg.Edit { top: top, act: Act.Drag { at: at } }) }
+            }
             if at.para == s.ed.caret.para && at.off == s.ed.caret.off { return .Take }
             .Send(Msg.Edit { top: top, act: Act.Drag { at: at } })
         }
@@ -558,6 +635,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             if s.table_grab is .Some(held) { return .Send(Msg.TableGrab { para: held, stage: 3u8, to: drop_under(s, f, e.x, e.y) }) }
             if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 3u8, e.x, e.y)) }
             if !s.dragging { return .Pass }
+            if s.held is .Some(_) { return .Send(Msg.Edit { top: top, act: Act.Drop { copy: e.mods.ctrl || e.mods.cmd } }) }
             .Send(Msg.Edit { top: top, act: Act.Release })
         }
         .Wheel { dx, dy, precise } => {
@@ -584,12 +662,13 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             .Send(Msg.Edit { top: top, act: Act.Type { text: text.clone() } })
         }
         .Key { key, repeat } => {
+            if s.placing != 0 && key is .Escape { return .Send(Msg.StopShape) }
             // Shift+F10 opens the right-click menu at the caret.
             if key is .F { n } && n == 10u8 && e.mods.shift {
                 let line = s.view.lines[f.caret_line]
                 let x = f.lead + (s.view.page.left + f.caret_x) * f.zoom
                 let y = (line_y(line, s.view.page) + line.h) * f.zoom - f.scroll
-                return .Send(context_at(s, s.ed.caret, e.rect.x + x, e.rect.y + y))
+                return .Send(context_at(s, s.ed.caret, e.rect.x + x, e.rect.y + y, .None))
             }
             if clip_key(key, e.mods) is .Some(what) {
                 return .Send(Msg.Clip { what: what, top: top, page: .None })

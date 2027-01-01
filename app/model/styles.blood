@@ -53,6 +53,11 @@ pub struct Style {
     pub table_style: str = "",
     /// True for the paragraph style that paragraphs without one have.
     pub is_default: bool = false,
+    /// A character style; the others are for paragraphs or tables.
+    pub character: bool = false,
+    /// Made by the user, and shown in the gallery.
+    pub custom: bool = false,
+    pub quick: bool = false,
 }
 
 pub struct Sheet {
@@ -92,6 +97,11 @@ pub struct Sheet {
     /// The theme's fonts for headings and for body text.
     pub major_font: str = "",
     pub minor_font: str = "",
+    /// The ids of the styles made or changed, and of those deleted: what saving rewrites.
+    pub styled: Vec<str> = [],
+    pub dropped: Vec<str> = [],
+    /// The theme's colours in the palette's order; empty for Office's.
+    pub theme: Vec<u32> = [],
     /// The hyperlinks and bookmarks, carried the same way.
     pub links: Vec<Link> = [],
     pub bookmarks: Vec<Bookmark> = [],
@@ -124,6 +134,9 @@ pub fn parse_sheet(data: str) -> Sheet {
             tbl_pr: child(element, "tblPr"),
             table_style: if kind == "table" { element.clone() } else { "" },
             is_default: kind == "paragraph" && (flag == "1" || flag == "true" || flag == "on"),
+            character: kind == "character",
+            custom: (attr_of(element, "customStyle") ?? "0") == "1",
+            quick: !child(element, "qFormat").is_empty(),
         })
     }
     sheet

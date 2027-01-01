@@ -23,6 +23,8 @@ pub struct Picture {
     pub data: Vec<u8> = [],
     /// The `w:drawing` as it was read, empty for a picture RedInk makes.
     pub xml: str = "",
+    /// What that XML says of cropping and turning; see `pic_look`.
+    pub look: PicLook = PicLook {},
 }
 
 pub fn is_picture_at(text: str, off: u64) -> bool {
@@ -32,7 +34,7 @@ pub fn is_picture_at(text: str, off: u64) -> bool {
 /// What tells two pictures apart in a document; `n` is one more than the registry place.
 pub fn picture_key(pictures: Vec<Picture>, n: u64) -> str {
     if n == 0 || n > pictures.len() { return "" }
-    "${pictures[n - 1].cx} ${pictures[n - 1].cy} ${pictures[n - 1].rid}"
+    "${pictures[n - 1].cx} ${pictures[n - 1].cy} ${pictures[n - 1].rid} ${look_key(pictures[n - 1].look)}"
 }
 
 // ---------- the image file

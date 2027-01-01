@@ -1,0 +1,81 @@
+namespace redink
+
+priv fn three() -> Editor { Editor.open(["First paragraph of three.", "The second one, a little longer than the first.", "Third."]) }
+
+priv fn select_in(mut e: Editor, para: u64, from: u64, to: u64) {
+    e.anchor = Pos { para: para, off: from }
+    e.caret = Pos { para: para, off: to }
+}
+
+/// Lays `after` out reusing what `before` made, and compares it with laying it out from
+/// nothing. Returns how many paragraphs were reused.
+priv fn reused_as_fresh(before: Rich, after: Rich) -> u64 {
+    let (_, rows) = rich_looks(before)
+    let from: Vec<u64> = []
+    let ready = kept_rows(after, before, mut rows, mut from)
+    let reused: u64 = 0
+    for p in 0..ready.len() {
+        if !ready[p].is_empty() { reused += 1 }
+    }
+    let none: Vec<Family> = []
+    let (looks, inks) = rich_looks_over(after, none, mut ready)
+    let (fresh_looks, fresh) = rich_looks(after)
+    assert inks.len() == fresh.len() && looks.len() == fresh_looks.len()
+    for p in 0..fresh.len() {
+        assert inks[p].len() == fresh[p].len()
+        for k in 0..fresh[p].len() {
+            assert inks[p][k].flags == fresh[p][k].flags && inks[p][k].size == fresh[p][k].size
+            assert inks[p][k].color == fresh[p][k].color && inks[p][k].mark == fresh[p][k].mark
+        }
+    }
+    // The lines too: those of `before`, broken again for `after`, against fresh ones.
+    let widths = helvetica_widths()
+    let (old_looks, old_inks) = rich_looks(before)
+    let was = Wraps {}
+    let none_before: Vec<u64> = []
+    let _ = wrap_again(before.paragraphs, old_inks, old_looks, 600.0, widths, none_before, mut was)
+    let lines = wrap_again(after.paragraphs, inks, looks, 600.0, widths, from, mut was)
+    let direct = wrap(after.paragraphs, fresh, fresh_looks, 600.0, widths)
+    assert lines.len() == direct.len()
+    for i in 0..lines.len() {
+        assert lines[i].para == direct[i].para && lines[i].start == direct[i].start && lines[i].end == direct[i].end
+        assert lines[i].tall == direct[i].tall && lines[i].shift == direct[i].shift
+    }
+    reused
+}
+
+test "typing redoes only the paragraph typed in" {
+    let e = three()
+    let before = e.rich()
+    select_in(mut e, 1, 3, 3)
+    e.insert("x")
+    assert reused_as_fresh(before, e.rich()) == 2
+}
+
+test "a new and a removed paragraph leave the others reused" {
+    let e = three()
+    let before = e.rich()
+    select_in(mut e, 1, 3, 3)
+    e.enter()
+    assert reused_as_fresh(before, e.rich()) == 2
+    let split = e.rich()
+    select_in(mut e, 2, 0, 0)
+    e.erase(false, false)
+    assert reused_as_fresh(split, e.rich()) == 2
+}
+
+test "formatting and styles are not taken from the last layout" {
+    let e = three()
+    let before = e.rich()
+    select_in(mut e, 2, 0, 5)
+    e.toggle(1u8)
+    assert reused_as_fresh(before, e.rich()) == 2
+    let bold = e.rich()
+    select_in(mut e, 0, 0, 0)
+    e.set_style("Heading1")
+    let _ = reused_as_fresh(bold, e.rich())
+    let styled = e.rich()
+    let other = e.rich()
+    other.sheet.rpr_default = "<w:rPr><w:sz w:val=\"40\"/></w:rPr>"
+    assert reused_as_fresh(styled, other) == 0
+}
