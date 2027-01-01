@@ -759,6 +759,8 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let behind = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { behind.push(shaded[i]) }
+    let rules = column_rules(plan, lines)
+    for i in 0..rules.len() { behind.push(rules[i]) }
     leaves = leaves_of(plan, lines, pages_used(lines, notes))
     seat_boxes(leaves, page, mut boxes, false)
     seat_patches(leaves, page, mut behind, false)

@@ -5,6 +5,7 @@ namespace redink
 
 /// A manual page break inside a paragraph's text.
 pub const PAGE_BREAK: str = "\u{c}"
+pub const COLUMN_BREAK: str = "\u{e}"
 
 /// The paper and margins of a document, in twentieths of a point, as `w:sectPr` states them.
 /// The default is US Letter with one-inch margins.
@@ -24,6 +25,11 @@ pub struct PageSetup {
     /// Written as a negative margin: a tall header or footer does not move the text.
     pub top_fixed: bool = false,
     pub bottom_fixed: bool = false,
+    /// Newspaper columns: how many, the room between them, and a line in that room.
+    /// Columns of unequal width are shown equal.
+    pub columns: u64 = 1,
+    pub column_space: u64 = 720,
+    pub column_sep: bool = false,
 }
 
 /// The value of the attribute with this local name, or `other` when it is not a number.
@@ -167,7 +173,7 @@ priv fn xml_slice(data: [u8], from: u64, to: u64) -> str fails { DocxError } {
 /// Settles the fields of paragraph number `para` once it is read: a whole one gives its
 /// result's text its number; the start of one that runs on is kept as a marker. Puts the
 /// paragraph's markers in the order of the XML. False when the fields cannot be kept.
-priv fn end_fields(data: [u8], begun: Vec<FieldSpan>, whole: Vec<FieldSpan>, para: u64, mut marks: Vec<Marker>, mut sources: Vec<u64>, mut fields: Vec<DocField>, mut formats: Vec<Format>, mut row: Vec<u32>) -> bool fails { DocxError } {
+priv fn end_fields(data: [u8], begun: Vec<FieldSpan>, whole: Vec<FieldSpan>, para: u64, mut marks: Vec<Marker>, mut sources: Vec<u64>, mut fields: Vec<DocField>, mut formats: Vec<Format>, mut row: Vec<u32>, mut open_fields: Vec<bool>, mut anchored: str) -> bool fails { DocxError } {
     let fine = true
     // The stretches of XML that are kept whole: markers already in them are not kept twice.
     let taken: Vec<FieldSpan> = []
@@ -220,7 +226,15 @@ priv fn end_fields(data: [u8], begun: Vec<FieldSpan>, whole: Vec<FieldSpan>, par
     }
     for i in 0..begun.len() {
         if begun[i].head_end == 0 { continue }
-        found.push(Marker { para: para, at: begun[i].at, xml: xml_slice(data, begun[i].start, begun[i].head_end)? })
+        let head = xml_slice(data, begun[i].start, begun[i].head_end)?
+        // A table of contents starts before its first entry, and stays with it.
+        let contents = begun[i].at == 0 && starts_toc(head)
+        open_fields.push(contents)
+        if contents {
+            anchored = joined_anchors(anchored, head)
+            continue
+        }
+        found.push(Marker { para: para, at: begun[i].at, xml: move head })
         from.push(begun[i].start)
     }
     for i in 0..whole.len() {
@@ -308,6 +322,9 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     let drawing_from: u64 = 0
     // The floating objects of the paragraph being read.
     let anchored = ""
+    // The fields begun in earlier paragraphs and not ended: true for a table of contents.
+    let open_fields: Vec<bool> = []
+    let own_mark = ""
     let pictures: Vec<Picture> = []
     let links: Vec<Link> = []
     let bookmarks: Vec<Bookmark> = []
@@ -513,6 +530,23 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
 
                 if name == "sectPrChange" { old_section = opens }
                 if name == "sectPr" && !old_section { last_section = opens }
+                // A section that says nothing of columns has one.
+                if name == "sectPr" && !old_section && !closes {
+                    page.columns = 1
+                    page.column_space = 720
+                    page.column_sep = false
+                }
+                if name == "cols" && last_section && !closes && !old_section {
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        let value = a.value(buf)
+                        if key == "num" { page.columns = number(value, page.columns) }
+                        if key == "space" { page.column_space = number(value, page.column_space) }
+                        if key == "sep" { page.column_sep = std.bytes.eq(value, "1") || std.bytes.eq(value, "true") || std.bytes.eq(value, "on") }
+                    }
+                }
                 if name == "sectPr" && level == 3 && !closes { empty_at = token.start }
                 if name == "type" && last_section && !old_section && !closes {
                     let attrs = token.attrs(buf)
@@ -570,7 +604,7 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                     if closes || empty {
                         in_para = false
                         para.end = token.end
-                        if !end_fields(data, begun, whole, paras.len(), mut marks, mut sources, mut fields, mut formats, mut row)? { para.simple = false }
+                        if !end_fields(data, begun, whole, paras.len(), mut marks, mut sources, mut fields, mut formats, mut row, mut open_fields, mut anchored)? { para.simple = false }
                         if !para.simple { other = true }
                         paras.push(para)
                         let mark = format_at(mut formats, data, para.mark_start, para.mark_end)?
@@ -614,6 +648,17 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                 let marker = name == "bookmarkStart" || name == "bookmarkEnd" || name == "commentRangeStart" || name == "commentRangeEnd"
                 if marker && in_para && empty {
                     let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+                    // A table of contents' own bookmark is empty, ahead of its heading: it
+                    // goes where the paragraph goes.
+                    if name == "bookmarkStart" && current.len() == 0 && element.contains("w:name=\"_Toc") && bytes_follow(data, token.end, "<w:bookmarkEnd ") {
+                        own_mark = element.clone()
+                        continue
+                    }
+                    if name == "bookmarkEnd" && !own_mark.is_empty() {
+                        anchored = joined_anchors(anchored, "${own_mark}${element}")
+                        own_mark = ""
+                        continue
+                    }
                     marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
                     sources.push(token.start)
                     continue
@@ -732,8 +777,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                             } else if field_char != 0u8 {
                                 // The field began in an earlier paragraph.
                                 let element = std.text.from_utf8_slice(data[run_start..token.end]) catch { _ => fail DocxError.BadXml }
-                                marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
-                                sources.push(run_start)
+                                let contents = false
+                                if field_char == FIELD_END && !open_fields.is_empty() {
+                                    contents = open_fields.pop() catch { _ => fail DocxError.BadXml }
+                                }
+                                if contents && current.len() == 0 {
+                                    anchored = joined_anchors(anchored, element)
+                                } else {
+                                    marks.push(Marker { para: paras.len(), at: current.len(), xml: element.clone() })
+                                    sources.push(run_start)
+                                }
                             } else if begun.is_empty() {
                                 para.simple = false
                             }
@@ -760,14 +813,21 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
                         if in_run && !closes {
                             let breaks_page = false
                             let others = false
+                            let breaks_column = false
                             let attrs = token.attrs(buf)
                             loop {
                                 let .Some(a) = attrs.next(buf) else { break }
                                 let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
-                                if key == "type" && a.value(buf) == "page" { breaks_page = true } else { others = true }
+                                if key == "type" && a.value(buf) == "page" {
+                                    breaks_page = true
+                                } else if key == "type" && a.value(buf) == "column" {
+                                    breaks_column = true
+                                } else {
+                                    others = true
+                                }
                             }
-                            current.push_str(if breaks_page { PAGE_BREAK } else { "\n" })
-                            // Column breaks and the like carry attributes we would lose.
+                            current.push_str(if breaks_page { PAGE_BREAK } else if breaks_column { COLUMN_BREAK } else { "\n" })
+                            // A break that clears pictures and the like carries attributes we would lose.
                             if others { para.simple = false }
                             row.push(run)
                         }
@@ -817,6 +877,16 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     sheet.bookmarks = move bookmarks
     sheet.fields = move fields
     Scan { doc: Document { paragraphs: move paragraphs, styles: move styles, formats: move formats, props: move settings, paras: move kinds, sheet: move sheet, page: page, has_other_content: other }, paras: move paras, prefix: move prefix, marks: move marks }
+}
+
+/// True when `data` goes on at `at` with `next`.
+priv fn bytes_follow(data: [u8], at: u64, next: str) -> bool {
+    let want = std.bytes.of_str(next)
+    if at + want.len() > data.len() { return false }
+    for i in 0..want.len() {
+        if data[at + i] != want[i] { return false }
+    }
+    true
 }
 
 /// The text, formatting and flags of the main document XML.

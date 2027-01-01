@@ -42,6 +42,12 @@ priv fn be(data: [u8], at: u64, count: u64) -> u64 {
     out
 }
 
+/// `be` for four bytes, without its loop: kerning asks for many of them.
+priv fn be4(data: [u8], at: u64) -> u64 {
+    if at + 4 > data.len() { return 0 }
+    data[at].to_u64() * 16777216 + data[at + 1].to_u64() * 65536 + data[at + 2].to_u64() * 256 + data[at + 3].to_u64()
+}
+
 /// A signed 16-bit value as a float.
 priv fn signed(value: u64) -> f32 {
     if value >= 32768 { 0.0 - (65536 - value).to_f64().to_f32() } else { value.to_f64().to_f32() }
@@ -141,8 +147,16 @@ pub fn Face.glyph(f: Face, code: u64) -> u64 {
     let starts = ends + 2 * segments + 2
     let deltas = starts + 2 * segments
     let ranges = deltas + 2 * segments
-    for i in 0..segments {
-        if code > be(f.data.view_of(), ends + 2 * i, 2) { continue }
+    // The segments are in the order of their last characters: halve to the first that
+    // reaches `code`. This is asked for every character of the document.
+    let low: u64 = 0
+    let high = segments
+    while low < high {
+        let mid = (low + high) / 2
+        if code > be(f.data.view_of(), ends + 2 * mid, 2) { low = mid + 1 } else { high = mid }
+    }
+    if low < segments {
+        let i = low
         let first = be(f.data.view_of(), starts + 2 * i, 2)
         if code < first { return 0 }
         let delta = be(f.data.view_of(), deltas + 2 * i, 2)
@@ -168,7 +182,7 @@ pub fn Face.kerning(f: Face, left: u64, right: u64) -> f32 {
     let high = f.pairs
     while low < high {
         let mid = (low + high) / 2
-        let key = be(f.data.view_of(), f.kern + 6 * mid, 4)
+        let key = be4(f.data.view_of(), f.kern + 6 * mid)
         if key == wanted { return signed(be(f.data.view_of(), f.kern + 6 * mid + 4, 2)) }
         if key < wanted { low = mid + 1 } else { high = mid }
     }

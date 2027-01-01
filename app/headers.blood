@@ -712,16 +712,26 @@ pub fn with_page(section: str, page: PageSetup) -> str fails { DocxError } {
     let later: Vec<str> = ["paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
     let out = section[0..open_end + 1].clone()
     let placed = false
+    // `w:cols` stays as the file has it, unequal widths and all, unless the columns changed.
+    let had = setup_of(section, page)
+    let same = had.columns == page.columns && had.column_space == page.column_space && had.column_sep == page.column_sep
+    let after_cols: Vec<str> = ["formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    let columned = same
     let kids = children(section)
     for i in 0..kids.len() {
-        if kids[i].name == "pgSz" || kids[i].name == "pgMar" { continue }
+        if kids[i].name == "pgSz" || kids[i].name == "pgMar" || (kids[i].name == "cols" && !same) { continue }
         if !placed && later.contains(kids[i].name.clone()) {
             out.push(page_elements(page))
             placed = true
         }
+        if !columned && after_cols.contains(kids[i].name.clone()) {
+            out.push(cols_element(page))
+            columned = true
+        }
         out.push(section[kids[i].start..kids[i].end])
     }
     if !placed { out.push(page_elements(page)) }
+    if !columned { out.push(cols_element(page)) }
     out.push("</w:sectPr>")
     out
 }

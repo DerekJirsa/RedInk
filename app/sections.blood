@@ -292,7 +292,7 @@ pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
         row[end] = with_section(mut e.formats, row[end], turned)
         e.styles[p] = move row
     } else {
-        let body = if e.sheet.last_section.is_empty() { "<w:sectPr>${page_elements(e.page)}</w:sectPr>" } else { e.sheet.last_section.clone() }
+        let body = if e.sheet.last_section.is_empty() { "<w:sectPr>${page_elements(e.page)}${cols_element(e.page)}</w:sectPr>" } else { e.sheet.last_section.clone() }
         // With the page as it is now, which may not be as the file said.
         let started = with_start(body, e.sheet.last_start)
         copied = match try with_page(started, e.page) {

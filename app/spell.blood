@@ -9,7 +9,8 @@ namespace redink
 pub struct Miss { pub start: u64, pub end: u64, pub doubled: bool = false }
 
 /// What was found in one paragraph, and the text it was found in.
-pub struct Checked { pub text: str, pub misses: Vec<Miss> }
+/// `done` is false for a paragraph still waiting to be checked.
+pub struct Checked { pub text: str, pub misses: Vec<Miss>, pub done: bool = true }
 
 /// The Windows checker, open for one language. It lives as long as the window.
 @derive(Copy)
@@ -23,6 +24,8 @@ pub extern service WinCom {
     fn create(clsid: ComId, outer: u64, context: u32, iid: ComId, mut out: u64) -> i32 = "CoCreateInstance"
     fn free(p: u64) = "CoTaskMemFree"
     fn locale(mut name: [u16]) -> i32 = "GetUserDefaultLocaleName"
+    /// For the date fields (field_update.blood).
+    fn local_time(mut out: [u16]) = "GetLocalTime"
     @indirect fn make_checker(fp: u64, this: u64, @ptr language: Option<[u16]>, mut out: u64) -> i32
     @indirect fn with_text(fp: u64, this: u64, @ptr text: Option<[u16]>, mut out: u64) -> i32
     @indirect fn tell(fp: u64, this: u64, @ptr word: Option<[u16]>) -> i32

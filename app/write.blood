@@ -3,22 +3,27 @@ namespace redink
 // Module 2: write paragraphs back to .docx.
 // Rule: copy what did not change byte for byte; rewrite only paragraphs we fully understand.
 
-/// Writes `<w:r>` content for `text`: '\t' becomes a tab, '\n' a line break, '\f' a page break.
+/// Writes `<w:r>` content for `text`: '\t' becomes a tab, '\n' a line break, '\f' a page break,
+/// '\u{e}' a column break.
 /// `tag` is the name of the text elements: `t`, or `delText` in a deletion.
 priv fn push_run_text(mut out: std.bytes.Bytes, prefix: str, text: str, tag: str) {
     let pages = text.replace("\r", "").split(PAGE_BREAK)
     for p in 0..pages.len() {
         if p > 0 { out.push_str("<${prefix}:br ${prefix}:type=\"page\"/>") }
-        let lines = pages[p].split("\n")
-        for i in 0..lines.len() {
-            if i > 0 { out.push_str("<${prefix}:br/>") }
-            let cells = lines[i].split("\t")
-            for j in 0..cells.len() {
-                if j > 0 { out.push_str("<${prefix}:tab/>") }
-                if !cells[j].is_empty() {
-                    out.push_str("<${prefix}:${tag} xml:space=\"preserve\">")
-                    xml.escape_text(mut out, cells[j])
-                    out.push_str("</${prefix}:${tag}>")
+        let columns = pages[p].split(COLUMN_BREAK)
+        for c in 0..columns.len() {
+            if c > 0 { out.push_str("<${prefix}:br ${prefix}:type=\"column\"/>") }
+            let lines = columns[c].split("\n")
+            for i in 0..lines.len() {
+                if i > 0 { out.push_str("<${prefix}:br/>") }
+                let cells = lines[i].split("\t")
+                for j in 0..cells.len() {
+                    if j > 0 { out.push_str("<${prefix}:tab/>") }
+                    if !cells[j].is_empty() {
+                        out.push_str("<${prefix}:${tag} xml:space=\"preserve\">")
+                        xml.escape_text(mut out, cells[j])
+                        out.push_str("</${prefix}:${tag}>")
+                    }
                 }
             }
         }
@@ -393,13 +398,15 @@ fn add_missing_styles(mut archive: zip.Archive, body_path: str, text: Rich) fail
         existing = data.clone()
     }
     let sheet = parse_sheet(existing)
-    let elements = [NORMAL_STYLE, H1_STYLE, H2_STYLE, H3_STYLE, TITLE_STYLE, LIST_STYLE, HEADER_STYLE, FOOTER_STYLE]
-    let ids = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph", "Header", "Footer"]
+    let elements = [NORMAL_STYLE, H1_STYLE, H2_STYLE, H3_STYLE, TITLE_STYLE, LIST_STYLE, HEADER_STYLE, FOOTER_STYLE, TOC_HEADING_STYLE, TOC1_STYLE, TOC2_STYLE, TOC3_STYLE]
+    let ids = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph", "Header", "Footer", "TOCHeading", "TOC1", "TOC2", "TOC3"]
     let more = ""
     for i in 1..ids.len() {
         let used = false
         for p in 0..text.props.len() {
-            if text.paras[text.props[p].to_u64()].style == ids[i] { used = true }
+            let style = text.paras[text.props[p].to_u64()].style.clone()
+            // The contents' title is based on the first heading.
+            if style == ids[i] || (ids[i] == "Heading1" && style == "TOCHeading") { used = true }
         }
         if !used || sheet.find(ids[i]) is .Some(_) { continue }
         // It is based on, and followed by, this document's default style.
@@ -636,7 +643,7 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
     let start = text.sheet.last_start.clone()
     let kind = if start.is_empty() { "" } else { "<w:type w:val=\"${start}\"/>" }
-    body.push_str("<w:sectPr>${kind}${page_elements(page)}</w:sectPr></w:body></w:document>")
+    body.push_str("<w:sectPr>${kind}${page_elements(page)}${cols_element(page)}</w:sectPr></w:body></w:document>")
 
     let archive = zip.Archive.new()
     let body_text = body.to_str() catch { _ => fail DocxError.BadXml }

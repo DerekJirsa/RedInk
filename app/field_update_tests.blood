@@ -1,0 +1,81 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_field_update.ps1).
+
+priv const NOON: Moment = Moment { year: 2027, month: 1, day: 1, weekday: 5, hour: 5, minute: 24, second: 21 }
+
+test "a date is written by the field's picture as Word writes it" {
+    assert date_text("M/d/yyyy", NOON) == "1/1/2027"
+    assert date_text("dddd, MMMM d, yyyy", NOON) == "Friday, January 1, 2027"
+    assert date_text("d-MMM-yy", NOON) == "1-Jan-27"
+    assert date_text("h:mm am/pm", NOON) == "5:24 AM" && date_text("HH:mm:ss", NOON) == "05:24:21"
+    assert date_text("yy.MM.dd 'at' H", NOON) == "27.01.01 at 5"
+}
+
+test "the instruction is read from either form of a field" {
+    assert instruction("<w:fldSimple w:instr=\" DATE \\@ &quot;d&quot; \">") == "DATE \\@ \"d\""
+    assert instruction("<w:r><w:instrText xml:space=\"preserve\"> PAGE</w:instrText></w:r><w:r><w:instrText>REF x \\h </w:instrText></w:r>") == "PAGEREF x \\h"
+}
+
+priv fn dated() -> State {
+    let paragraphs: Vec<str> = ["Made  today"]
+    let s = blank()
+    s.ed = Editor.open_rich(Rich.plain(paragraphs))
+    s.clock = NOON
+    s.ed.place(Pos { para: 0, off: 5 }, false)
+    insert_date(mut s, "M/d/yyyy")
+    move s
+}
+
+test "a date is inserted as a field that saves and reads back" {
+    let s = dated()
+    assert s.ed.paragraphs[0] == "Made 1/1/2027 today"
+    let data = new_docx(s.ed.rich())?
+    let document = xml_part(data.view_of(), "word/document.xml")
+    assert document.contains(" DATE \\@ \"M/d/yyyy\" </w:instrText>")
+    let back = read_docx(data.view_of())?
+    assert same_shown(back.rich(), s.ed.rich())
+}
+
+test "F9 writes the field at the caret anew, as one step to undo" {
+    let s = dated()
+    s.clock = Moment { year: 2028, month: 12, day: 31, weekday: 0 }
+    s.ed.place(Pos { para: 0, off: 7 }, false)
+    update_fields(mut s)
+    assert s.ed.paragraphs[0] == "Made 12/31/2028 today"
+    // The text beside it is still not part of it.
+    assert s.ed.field_at(0, 4) == 0 && s.ed.field_at(0, 5) != 0 && s.ed.field_at(0, 14) != 0 && s.ed.field_at(0, 15) == 0
+    s.ed.undo()
+    assert s.ed.paragraphs[0] == "Made 1/1/2027 today"
+    // Away from any field nothing changes.
+    s.ed.place(Pos { para: 0, off: 1 }, false)
+    update_fields(mut s)
+    assert s.ed.paragraphs[0] == "Made 1/1/2027 today" && s.status.starts_with("There is no field here")
+}
+
+test "F9 over a selection updates every field in it" {
+    let s = dated()
+    s.ed.place(Pos { para: 0, off: s.ed.paragraphs[0].len() }, false)
+    insert_date(mut s, "d-MMM-yy")
+    s.clock = Moment { year: 2030, month: 3, day: 2, weekday: 6 }
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    s.ed.place(Pos { para: 0, off: s.ed.paragraphs[0].len() }, true)
+    update_fields(mut s)
+    assert s.ed.paragraphs[0] == "Made 3/2/2030 today2-Mar-30"
+}
+
+priv fn simple_field(code: str, result: str) -> str {
+    "<w:fldSimple w:instr=\" ${code} \"><w:r><w:t>${result}</w:t></w:r></w:fldSimple>"
+}
+
+test "F9 counts words, finds a bookmark's page and leaves what it cannot work out" {
+    let body = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p>${simple_field("NUMWORDS", "0")}<w:r><w:t xml:space=\"preserve\"> and </w:t></w:r>${simple_field("PAGEREF mark \\h", "9")}<w:r><w:t xml:space=\"preserve\"> and </w:t></w:r>${simple_field("SEQ Figure", "7")}</w:p><w:p><w:bookmarkStart w:id=\"1\" w:name=\"mark\"/><w:r><w:t>there</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p><w:sectPr/></w:body></w:document>"
+    let data = std.bytes.of_str(body)
+    let s = blank()
+    s.ed = Editor.open_rich(parse_body(data.view_of())?.rich())
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    s.ed.place(Pos { para: 0, off: s.ed.paragraphs[0].len() }, true)
+    update_fields(mut s)
+    assert s.ed.paragraphs[0] == "6 and 1 and 7"
+    assert s.status == "Updated 2 field(s); 1 of a kind RedInk does not work out kept their text"
+}

@@ -403,7 +403,7 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
                 let continues = !merge.is_empty() && (attr_of(merge, "val") ?? "continue") != "restart"
                 boxes.push(CellBox {
                     page: page,
-                    x: looks[p].cell_x - pad_px(),
+                    x: lines[k].col_x + looks[p].cell_x - pad_px(),
                     // Each line lies in the room kept for it, and is drawn about the edge.
                     y: high + line_room(over) / 2.0,
                     w: looks[p].cell_w + pad_px() * 2.0,

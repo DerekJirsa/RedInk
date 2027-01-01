@@ -68,6 +68,13 @@ pub fn PageSetup.fits(p: PageSetup) -> bool {
         && p.width >= p.left + p.right + p.gutter + 720 && p.height >= p.top + p.bottom + 720
 }
 
+/// `w:cols` for this page; nothing for one column, which is what a section without has.
+pub fn cols_element(p: PageSetup) -> str {
+    if p.columns <= 1 { return "" }
+    let sep = if p.column_sep { " w:sep=\"1\"" } else { "" }
+    "<w:cols w:num=\"${p.columns}\" w:space=\"${p.column_space}\"${sep}/>"
+}
+
 /// `w:pgSz` and `w:pgMar` for this page.
 pub fn page_elements(p: PageSetup) -> str {
     let turned = if p.landscape() { " w:orient=\"landscape\"" } else { "" }

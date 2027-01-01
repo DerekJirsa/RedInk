@@ -1,0 +1,115 @@
+namespace redink
+
+// The rules here are what Word 16.0 did in docs/evidence/experiment_columns.ps1.
+
+priv fn two_columns() -> PageSetup { PageSetup { columns: 2 } }
+
+priv fn col_looks(count: u64) -> Vec<ParaLook> {
+    let looks: Vec<ParaLook> = []
+    for _ in 0..count { looks.push(ParaLook { cols: 2, pitch: 336.0, widow: false }) }
+    move looks
+}
+
+priv fn one_liners(count: u64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for i in 0..count { lines.push(Line { para: i, start: 0, end: 0 }) }
+    move lines
+}
+
+test "text fills one column, then the next, then the next page" {
+    let lines = one_liners(25)
+    paginate(mut lines, col_looks(25), 10.0 * LINE_H)
+    assert lines[9].page == 0 && lines[9].col_x == 0.0
+    assert lines[10].page == 0 && lines[10].col_x == 336.0 && lines[10].y == 0.0
+    assert lines[20].page == 1 && lines[20].col_x == 0.0
+}
+
+test "a column break goes to the next column, a page break past both" {
+    let lines = one_liners(3)
+    lines[0].breaks = true
+    lines[0].column_break = true
+    lines[1].breaks = true
+    paginate(mut lines, col_looks(3), 10.0 * LINE_H)
+    assert lines[1].page == 0 && lines[1].col_x == 336.0
+    assert lines[2].page == 1 && lines[2].col_x == 0.0
+}
+
+test "after a continuous break the text goes under the deepest column" {
+    let lines = one_liners(8)
+    let looks = col_looks(6)
+    for i in 6..8u64 { looks.push(ParaLook { widow: false, recolumn: i == 6 }) }
+    lines[3].breaks = true
+    lines[3].column_break = true
+    paginate(mut lines, looks, 10.0 * LINE_H)
+    assert lines[4].col_x == 336.0 && lines[4].y == 0.0
+    assert lines[6].col_x == 0.0 && lines[6].y == lines[3].y + lines[3].h
+}
+
+test "two columns of Letter paper are 216 points wide, half an inch apart" {
+    let g = geometry(two_columns())
+    assert g.column_width() == 288.0 && g.gap == 48.0
+    // Columns that would be narrower than half an inch are not made.
+    assert geometry(PageSetup { columns: 20 }).cols == 1
+}
+
+test "columns and the line between them are written as Word writes them, and read back" {
+    let words: Vec<str> = ["one\u{e}two"]
+    let setup = PageSetup { columns: 3, column_space: 360, column_sep: true }
+    let e = Editor.open(words)
+    let data = (try new_docx_for(e.rich(), setup))?
+    let doc = (try read_docx(data.view_of()))?
+    assert doc.page == setup
+    assert doc.paragraphs[0] == "one\u{e}two"
+    assert cols_element(setup) == "<w:cols w:num=\"3\" w:space=\"360\" w:sep=\"1\"/>"
+}
+
+test "a change of columns replaces the section's own, and leaves unchanged ones alone" {
+    let section = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:cols w:num=\"2\" w:space=\"720\" w:equalWidth=\"0\"><w:col w:w=\"5000\"/></w:cols><w:docGrid/></w:sectPr>"
+    let page = setup_of(section, PageSetup {})
+    assert page.columns == 2
+    let kept = (try with_page(section, page))?
+    assert kept.contains("w:equalWidth=\"0\"")
+    page.columns = 1
+    let dropped = (try with_page(section, page))?
+    assert !dropped.contains("<w:cols")
+    page.columns = 3
+    let three = (try with_page(section, page))?
+    assert three.contains("<w:cols w:num=\"3\" w:space=\"720\"/><w:docGrid/>")
+}
+
+test "Ctrl+Shift+Enter puts a column break in the paragraph" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("beforeafter")
+    e.place(Pos { para: 0, off: 6 }, false)
+    e.column_break()
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "before\u{e}after"
+    assert e.styles[0].len() == e.paragraphs[0].len() + 1
+    e.undo()
+    assert e.paragraphs[0] == "beforeafter"
+}
+
+test "the line between columns is as deep as their text" {
+    let plan = Plan { pages: [geometry(PageSetup { columns: 2, column_sep: true })], of_para: [0, 0] }
+    let lines = one_liners(2)
+    lines[0].y = 0.0
+    lines[1].col_x = 336.0
+    lines[1].h = 40.0
+    let rules = column_rules(plan, lines)
+    assert rules.len() == 1
+    assert rules[0].x == 312.0 && rules[0].h == 40.0
+}
+
+test "a line also breaks after a hyphen inside a word, as Word does" {
+    let text: Vec<str> = ["ab Multi-Page"]
+    let lines = wrap(text, [], [], 100.0, Widths { advance: std.Map.new<u32, f32>(), other: 10.0 })
+    assert lines.len() == 2 && lines[0].end == 9
+}
+
+test "the PDF uses the columns too" {
+    let words: Vec<str> = []
+    for _ in 0..90u64 { words.push("line") }
+    let one = export_pdf(Rich.plain(words.clone()))
+    let two = export_pdf_with(Rich.plain(words), two_columns(), [])
+    assert one.pages == 2 && two.pages == 1
+}

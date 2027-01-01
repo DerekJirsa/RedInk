@@ -1703,3 +1703,135 @@ Limits:
 - A restart on a continuous section that starts part of the way down a page counts from the next page it
   heads. Neither this nor a different first page there was measured.
 - As before, Undo does not reach back into typing in a header once it is closed.
+
+## 48. Table of contents (2027-01-01)
+
+### What Word does (measured: `docs/evidence/experiment_toc.ps1`)
+
+- The table is one `TOC` field over several paragraphs. The field's start is ahead of the first entry,
+  and its end is in an ordinary paragraph of its own after the last one.
+- Levels 1 to 3 are listed, in styles `TOC 1` to `TOC 3` (100 twips after; levels 2 and 3 indented 240
+  and 480). A level 4 heading and an empty heading are left out.
+- An entry is a hyperlink to a `_Toc` bookmark on the heading: the text, a tab to a right stop with dot
+  leaders, and the page number in a `PAGEREF` field.
+- A heading holding a tab keeps it, and its entry gains a left stop (960 twips in the case measured).
+- The runs carry the `Hyperlink` character style, yet Word draws the entries black and not underlined
+  (seen in its PDF export).
+- "Update page numbers only" keeps the old words. A full update takes the headings as they are and
+  makes new bookmark names.
+- With no headings the table is one paragraph: "No table of contents entries found."
+
+### What RedInk does
+
+- References > Table of Contents puts a "Contents" title (`TOC Heading`) and the table ahead of the
+  caret's paragraph. Where there is a table already, it updates it. The title is modelled on Word's
+  gallery and was not measured.
+- Update Table, or F9, rebuilds the entries and page numbers, as one step to undo (`app/toc.blood`).
+- The page numbers come from laying the document out with the table in it, numbered as each section
+  numbers its pages.
+- The field's start and end, and the heading bookmarks it makes, travel with their paragraphs, ahead of
+  the text. Enter at the end of a heading leaves the bookmark on it.
+- A table that Word made is recognised, updated and saved.
+- The link style is not shown inside `TOC` paragraphs. Ctrl+click on an entry goes to its heading.
+- The width that places a tabbed heading's left stop is estimated at 110 twips a character.
+
+Tested: automated tests. In the real window: a table inserted in a 36-page sample and saved, and one
+Word made updated with the button and saved; F9. Word opened both, counted one table in each, and its
+own update gave the same page numbers (all 18 in the long sample). Ctrl+click was not tried in the window.
+
+Limits:
+
+- Levels 1 to 3 from the heading styles only: no choice of levels, no headings made by outline level, and
+  list numbers of numbered headings are not copied into the entries.
+- No "update page numbers only". (F9 and other fields: section 50.)
+- Each update makes new bookmarks. Those a file already had stay in it, unused.
+- A table that holds a section break or a table is left as it is.
+
+## 49. Speed with long documents (2027-01-01)
+
+### Word (measured: `docs/evidence/experiment_long_speed.ps1`)
+
+A 281-page file (the 36-page sample's body eight times over) opens in 0.36 s, its pages are counted by
+1.4 s, and a typed character takes about 10 ms with the screen refreshed. It shows the first page before
+it has laid out the rest.
+
+### RedInk, before and after
+
+Processor time per typed character in the real window: 36 pages, 17 ms to 11 ms; 281 pages, 88 ms to
+36 ms. Scrolling was about 1 ms a frame at both lengths, and saving the long file about 0.2 s.
+
+What the time was, and what changed:
+
+- Reading the fonts for each character's width took about 50 ms of the long file's relayout. The
+  styles' font names are now read once for each style and format, glyphs are found by halving the
+  character map, and kerning pairs are read without a loop.
+- Finding which font files to load laid out every character's look, on each keystroke. It no longer does.
+- The looks of all characters were copied for floating objects even with none.
+- Spell check ran over the whole file before the first page showed (2.5 s). It now works 12 ms at a
+  time, from the caret's paragraph on, and the rest follows while the window is idle.
+
+The whole document is still laid out on each change. At 281 pages a character takes about three to four times Word's time;
+a cache of unchanged paragraphs is the next step if longer files matter.
+
+Tested: automated tests; timings and screenshots in the real window. The spelling slices have no
+automated test.
+
+## 50. Inserting and updating fields (2027-01-01)
+
+### What Word does (measured: `docs/evidence/experiment_field_update.ps1`, en-US)
+
+- Insert > Date & Time with "Update automatically" writes a `DATE` field with a `\@` format, runs marked
+  `w:noProof`. A time format is a `DATE` field too.
+- Field shading is "When selected" by default: grey while the caret is in the field.
+- Updating gives: `DATE` as `1/1/2027` and `TIME` as `5:24 AM` without a format; `PAGE`, `NUMPAGES`,
+  `PAGEREF` numbers, in roman numerals with `\* roman` or `\* ROMAN`; `NUMWORDS`; `FILENAME` with the
+  document's name; `REF` the bookmark's text.
+
+### What RedInk does
+
+- Insert > Date & Time offers six formats, shown as they read now, and inserts a `DATE` field.
+- F9 updates the field at the caret, or the fields in the selection, and the table of contents where the
+  caret or selection is in it. The table's own button still updates it from anywhere.
+- It works out `DATE`, `TIME`, `PAGE`, `NUMPAGES`, `NUMWORDS`, `FILENAME` and `PAGEREF`. Other fields
+  keep their text, and the status bar says how many did.
+- The caret's field, or the whole table of contents, is shaded grey.
+
+Tested: automated tests. In the real window: a time inserted from the menu, shaded, updated with F9 and
+saved; Word read one `DATE` field and updated it.
+
+Limits: English month and day names only; no `REF`, and no field over several paragraphs other than
+the table of contents; fields in headers and footers update `DATE`, `TIME`, `NUMPAGES`, `NUMWORDS` and
+`FILENAME` only; no `w:noProof` on the inserted date; no "Update automatically" choice (a plain date is
+typed by hand).
+
+## 51. Columns (2027-01-01)
+
+### What Word does (measured: `docs/evidence/experiment_columns.ps1`, Letter, 1" margins)
+
+- The section's `w:cols`: `w:num`, `w:space` (720 by default), and `w:sep="1"` for the line between.
+- Two columns are 216 pt wide, 36 pt apart; three are 132 pt. Text fills a column, then the next, then
+  the next page.
+- A column break is `<w:br w:type="column"/>`; the text after it starts the next column.
+- Columns set on selected text are meant to add continuous section breaks; the experiment through COM
+  did not, so that is not established.
+- A picture wider than its column keeps its size (seen in a saved RedInk file opened in Word).
+- Word breaks a line after a hyphen inside a word ("Sample Multi-" / "Page Document").
+
+### What RedInk does
+
+- Layout > Columns: One, Two, Three, Line Between, Column Break, for the section the caret is in.
+  Ctrl+Shift+Enter also inserts a column break.
+- Reads and writes `w:cols` and column breaks. A `w:cols` that did not change is kept as it was.
+- Lays the text out column by column, on screen and in the PDF, with the line between; a continuous
+  section break goes on under the deepest column; the Down and Up arrows cross columns.
+- Lines now also break after a hyphen inside a word.
+
+Tested: automated tests. In the real window: two columns, the line between, a column break, typing, the
+Down arrow into the second column. Word read both saved files with the same column count and the same
+number of pages (18, and 19 with the break).
+
+Limits: columns are always equal (unequal ones are kept in the file but shown equal); no balancing at a
+continuous break, which Word does; tables are not narrowed to the column, and a row split over two
+columns is shaded in one; floating objects are placed as if there were one column and text does not
+wrap around them inside columns; footnotes go across the page, not under their column; a non-breaking
+hyphen in a file is treated as a plain one and can now end a line.

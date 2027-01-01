@@ -1,0 +1,173 @@
+namespace redink
+
+// The cases are the ones measured in Word (docs/evidence/experiment_toc.ps1).
+
+priv fn toc_headed() -> State {
+    let paragraphs: Vec<str> = ["Alpha heading", "Body text", "Beta heading", "Gamma heading", "Delta heading"]
+    let s = blank()
+    s.ed = Editor.open_rich(Rich.plain(paragraphs))
+    s.ed.sheet = builtin_sheet()
+    for (p, name) in [(0u64, "Heading1"), (2u64, "Heading2"), (3u64, "Heading3")] {
+        s.ed.place(Pos { para: p, off: 0 }, false)
+        s.ed.set_style(name)
+    }
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    move s
+}
+
+priv fn toc_text(s: State) -> str {
+    let out = ""
+    for p in 0..s.ed.paragraphs.len() {
+        if p > 0 { out.push("/") }
+        out.push(s.ed.paragraphs[p])
+    }
+    move out
+}
+
+priv fn toc_style_at(s: State, p: u64) -> str { s.ed.style_of(p) }
+
+test "a table of contents lists the headings with their pages" {
+    let s = toc_headed()
+    insert_toc(mut s)
+    assert toc_text(s) == "Contents/Alpha heading\t1/Beta heading\t1/Gamma heading\t1//Alpha heading/Body text/Beta heading/Gamma heading/Delta heading"
+    assert toc_style_at(s, 0) == "TOCHeading" && toc_style_at(s, 1) == "TOC1" && toc_style_at(s, 2) == "TOC2" && toc_style_at(s, 3) == "TOC3"
+    assert s.ed.toc_range() is .Some((1, 4))
+    // Each entry links to the bookmark on its heading.
+    assert s.ed.bookmark_para("_Toc200000000") is .Some(5)
+    assert s.ed.bookmark_para("_Toc200000002") is .Some(8)
+}
+
+test "the table of contents is saved as Word writes one and is found again" {
+    let s = toc_headed()
+    insert_toc(mut s)
+    let data = new_docx(s.ed.rich())?
+    let document = xml_part(data.view_of(), "word/document.xml")
+    assert document.contains(" TOC \\o \"1-3\" \\h \\z \\u </w:instrText>")
+    assert document.contains("<w:hyperlink w:anchor=\"_Toc200000000\" w:history=\"1\">")
+    assert document.contains(" PAGEREF _Toc200000001 \\h </w:instrText>")
+    assert document.contains("<w:tab w:val=\"right\" w:leader=\"dot\"")
+    assert document.contains("<w:bookmarkStart w:id=\"200000000\" w:name=\"_Toc200000000\"/>")
+    let styles = xml_part(data.view_of(), "word/styles.xml")
+    assert styles.contains("w:styleId=\"TOC2\"") && styles.contains("w:styleId=\"TOCHeading\"")
+
+    let back = read_docx(data.view_of())?
+    let e = Editor.open_rich(back.rich())
+    assert e.toc_range() is .Some((1, 4))
+    assert e.paragraphs[2] == "Beta heading\t1"
+    // Saving what was read changes nothing.
+    let again = save_docx(data.view_of(), e.rich())?
+    assert xml_part(again.view_of(), "word/document.xml") == document
+}
+
+test "a table added to a file keeps its bookmarks through saving" {
+    let paragraphs: Vec<str> = ["Alpha heading", "Body text"]
+    let plain = new_docx(Rich.plain(paragraphs))?
+    let s = blank()
+    s.ed = Editor.open_rich(read_docx(plain.view_of())?.rich())
+    s.ed.set_style("Heading1")
+    insert_toc(mut s)
+    let data = save_docx(plain.view_of(), s.ed.rich())?
+    let back = read_docx(data.view_of())?
+    assert same_shown(back.rich(), s.ed.rich())
+    let e = Editor.open_rich(back.rich())
+    assert e.bookmark_para("_Toc200000000") is .Some(3) && e.toc_range() is .Some((1, 2))
+}
+
+test "a heading with a tab has a stop of its own in its entry" {
+    let paragraphs: Vec<str> = ["Epsilon\twith a tab"]
+    let s = blank()
+    s.ed = Editor.open_rich(Rich.plain(paragraphs))
+    s.ed.sheet = builtin_sheet()
+    s.ed.set_style("Heading1")
+    insert_toc(mut s)
+    assert s.ed.paras[s.ed.props[1]].rest.contains("<w:tab w:val=\"left\" w:pos=\"960\"/>")
+}
+
+test "Update Table takes the headings as they are now" {
+    let s = toc_headed()
+    insert_toc(mut s)
+    // The second heading is retyped and the third is no longer one.
+    s.ed.place(Pos { para: 7, off: 4 }, false)
+    s.ed.insert("!")
+    s.ed.place(Pos { para: 8, off: 0 }, false)
+    s.ed.set_style("Normal")
+    update_toc(mut s)
+    assert toc_text(s) == "Contents/Alpha heading\t1/Beta! heading\t1//Alpha heading/Body text/Beta! heading/Gamma heading/Delta heading"
+    assert s.ed.toc_range() is .Some((1, 3))
+    // Insert with a table already there updates it.
+    insert_toc(mut s)
+    assert s.ed.paragraphs.len() == 9
+    // One undo step takes an update back.
+    s.ed.undo()
+    s.ed.undo()
+    assert s.ed.toc_range() is .Some((1, 4))
+}
+
+test "the page numbers count the room the table takes" {
+    let s = toc_headed()
+    s.ed.place(Pos { para: 2, off: 0 }, false)
+    s.ed.insert(PAGE_BREAK)
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    insert_toc(mut s)
+    assert toc_text(s).starts_with("Contents/Alpha heading\t1/Beta heading\t2/Gamma heading\t2//")
+}
+
+test "with no headings the table says so" {
+    let paragraphs: Vec<str> = ["Only text"]
+    let s = blank()
+    s.ed = Editor.open_rich(Rich.plain(paragraphs))
+    insert_toc(mut s)
+    assert toc_text(s) == "Contents/${TOC_EMPTY}//Only text"
+    assert s.ed.toc_range() is .Some((1, 2))
+    update_toc(mut s)
+    assert toc_text(s) == "Contents/${TOC_EMPTY}//Only text"
+}
+
+test "Enter at the end of a heading leaves its bookmark on it" {
+    let s = toc_headed()
+    insert_toc(mut s)
+    s.ed.place(Pos { para: 5, off: 13 }, false)
+    s.ed.enter()
+    assert s.ed.bookmark_para("_Toc200000000") is .Some(5)
+    // At its start the bookmark goes on with the words.
+    s.ed.place(Pos { para: 5, off: 0 }, false)
+    s.ed.enter()
+    assert s.ed.bookmark_para("_Toc200000000") is .Some(6)
+}
+
+priv const TOC_OPEN: str = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+
+priv fn run_of_text(text: str) -> str { "<w:r><w:t xml:space=\"preserve\">${text}</w:t></w:r>" }
+
+priv fn field_char(kind: str) -> str { "<w:r><w:fldChar w:fldCharType=\"${kind}\"/></w:r>" }
+
+priv fn field_code(code: str) -> str { "<w:r><w:instrText xml:space=\"preserve\"> ${code} </w:instrText></w:r>" }
+
+/// An entry as Word writes one; `before` holds what stands ahead of its link.
+priv fn word_entry(before: str, name: str, text: str) -> str {
+    "<w:p><w:pPr><w:pStyle w:val=\"TOC1\"/></w:pPr>${before}<w:hyperlink w:anchor=\"${name}\" w:history=\"1\">${run_of_text(text)}<w:r><w:tab/></w:r>${field_char("begin")}${field_code("PAGEREF ${name} \\h")}<w:r/>${field_char("separate")}${run_of_text("1")}${field_char("end")}</w:hyperlink></w:p>"
+}
+
+priv fn word_heading(name: str, id: str, text: str) -> str {
+    "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:bookmarkStart w:id=\"${id}\" w:name=\"${name}\"/>${run_of_text(text)}<w:bookmarkEnd w:id=\"${id}\"/></w:p>"
+}
+
+priv fn word_made() -> Vec<u8> {
+    let begin = "${field_char("begin")}${field_code("TOC \\o \"1-3\" \\h")}${field_char("separate")}"
+    let table = "${word_entry(begin, "_Toc1", "Alpha")}${word_entry("", "_Toc2", "Beta")}<w:p>${field_char("end")}</w:p>"
+    std.bytes.of_str("${TOC_OPEN}${table}${word_heading("_Toc1", "0", "Alpha")}${word_heading("_Toc2", "1", "Beta")}<w:sectPr/></w:body></w:document>")
+}
+
+test "a table of contents that Word made is updated and saved" {
+    let data = word_made()
+    let s = blank()
+    s.ed = Editor.open_rich(parse_body(data.view_of())?.rich())
+    s.ed.sheet = builtin_sheet()
+    s.ed.sheet.links = parse_body(data.view_of())?.rich().sheet.links.clone()
+    s.ed.sheet.fields = parse_body(data.view_of())?.rich().sheet.fields.clone()
+    assert s.ed.toc_range() is .Some((0, 2))
+    update_toc(mut s)
+    assert toc_text(s) == "Alpha\t1/Beta\t1//Alpha/Beta"
+    let out = rewrite_body(data.view_of(), s.ed.rich())?
+    assert out.len() > 0
+}

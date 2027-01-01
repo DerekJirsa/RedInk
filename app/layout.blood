@@ -11,6 +11,11 @@ pub struct Line {
     pub end: u64,
     /// A manual page break follows this line.
     pub breaks: bool = false,
+    /// That break goes to the next column, not the next page.
+    pub column_break: bool = false,
+    /// For a line in columns: how far right of the first column its column is.
+    pub columned: bool = false,
+    pub col_x: f32 = 0.0,
     /// The largest size on the line, in half-points.
     pub size: u16 = 22,
     /// Where `paginate` put it: the page, the distance from the top of its text area,
@@ -156,7 +161,7 @@ pub fn advance(x: f32, piece: str, ink: Ink, w: Widths) -> f32 {
         while stop <= x + 0.01 { stop += TAB_W }
         return stop
     }
-    if piece == PAGE_BREAK || piece == "\n" { return x }
+    if piece == PAGE_BREAK || piece == COLUMN_BREAK || piece == "\n" { return x }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
     let spaced: f32 = 0.0
     if ink.space != 0.0 {
@@ -296,6 +301,7 @@ priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p:
         let piece = text[off..end]
         if piece == "\n" { return (off, end, 1u8) }
         if piece == PAGE_BREAK { return (off, end, 2u8) }
+        if piece == COLUMN_BREAK { return (off, end, 3u8) }
         let next = x
         let ink = ink_at(inks, p, off)
         if piece == "\t" && ink.fixed <= 0.0 {
@@ -321,7 +327,8 @@ priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p:
             return (cut, cut, 0u8)
         }
         x = next
-        if piece == " " || piece == "\t" || piece == PICTURE { space = end }
+        // Word also breaks after a hyphen that is inside a word.
+        if piece == " " || piece == "\t" || piece == PICTURE || (piece == "-" && off > start && text.byte(off - 1) != ' ') { space = end }
         off = end
     }
     (text.len(), text.len(), 0u8)
@@ -340,7 +347,9 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
         let start: u64 = 0
         loop {
             let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w)
-            lines.push(finished(paragraphs, inks, look, limit, across, w, p, start, end, hard == 2u8))
+            let line = finished(paragraphs, inks, look, limit, across, w, p, start, end, hard >= 2u8)
+            line.column_break = hard == 3u8
+            lines.push(line)
             // A page break at the very end of a paragraph leaves nothing for another line.
             if hard == 0u8 && next >= length { break }
             start = next
@@ -364,7 +373,7 @@ priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limi
         let ink = ink_at(inks, p, off)
         if ink.pic_w > 0.0 {
             line.pic = larger(line.pic, ink.pic_h)
-        } else if paragraphs[p][off..next] != "\n" && paragraphs[p][off..next] != PAGE_BREAK {
+        } else if paragraphs[p][off..next] != "\n" && paragraphs[p][off..next] != PAGE_BREAK && paragraphs[p][off..next] != COLUMN_BREAK {
             line.words = true
         }
         off = next
@@ -444,12 +453,45 @@ priv fn paragraph_end(lines: Vec<Line>, i: u64, to: u64) -> u64 {
     j
 }
 
+/// The stretch of pages being filled with `cols` columns, which starts `top` down `page`.
+@derive(Copy)
+priv struct ColumnRun {
+    cols: u64 = 1,
+    page: u64 = 0,
+    top: f32 = 0.0,
+}
+
+priv fn ColumnRun.top_of(r: ColumnRun, page: u64) -> f32 { if page == r.page { r.top } else { 0.0 } }
+
+/// On to the next column, or after the last one to the next page.
+priv fn ColumnRun.next(r: ColumnRun, mut page: u64, mut col: u64, mut y: f32) {
+    if col + 1 < r.cols {
+        col += 1
+        y = r.top_of(page)
+    } else {
+        page += 1
+        col = 0
+        y = 0.0
+    }
+}
+
+priv fn put_column(mut line: Line, look: ParaLook, col: u64) {
+    line.columned = look.cols > 1
+    line.col_x = col.to_f64().to_f32() * look.pitch
+}
+
 /// Where the text of a vertically merged cell ends, until its last row is placed.
 @derive(Copy)
 priv struct Owed {
     x: f32,
     page: u64,
+    col: u64,
     y: f32,
+}
+
+/// Whether one place in the columns is further on than another.
+priv fn further(page: u64, col: u64, y: f32, than_page: u64, than_col: u64, than_y: f32) -> bool {
+    page > than_page || (page == than_page && (col > than_col || (col == than_col && y > than_y)))
 }
 
 /// Places the lines `from..to`, which make one table row: each cell's text goes down
@@ -465,7 +507,7 @@ pub fn row_rule(lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, unde
     out
 }
 
-priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut y: f32, text_h: f32, mut owed: Vec<Owed>) {
+priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64, mut page: u64, mut col: u64, mut y: f32, run: ColumnRun, text_h: f32, mut owed: Vec<Owed>) {
     // A row that cannot start here starts on the next page.
     let tallest: f32 = 0.0
     for k in from..to {
@@ -484,14 +526,15 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
     // Word adds the border to a height that is a least one; an exact one holds it.
     let high: f32 = if set.row_min <= 0.0 { 0.0 } else if set.row_exact { set.row_min - rule } else { set.row_min }
     tallest = if set.row_exact && high > 0.0 { high } else { larger(tallest, high) }
-    if y > 0.0 && y + rule + tallest > text_h + 0.05 {
-        page += 1
-        y = 0.0
+    while y > 0.0 && y + rule + tallest > text_h + 0.05 {
+        run.next(mut page, mut col, mut y)
     }
     let top = y + rule
     let on = page
+    let across = col
     let down = top
     let end_page = page
+    let end_col = col
     let end_y = top
     let after: f32 = 0.0
     let i = from
@@ -500,6 +543,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         let look = look_at(looks, p)
         if i == from || look_at(looks, lines[i - 1].para).cell_x != look.cell_x {
             on = page
+            across = col
             down = top
             after = 0.0
         } else {
@@ -520,18 +564,20 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             if take == 0 && down <= rule { take = if fit > 0 { fit } else { 1 } }
             for k in next..next + take {
                 lines[k].page = on
+                put_column(mut lines[k], look, across)
                 lines[k].y = down
                 lines[k].h = height_of(lines[k], look)
                 down += lines[k].h
             }
-            if take > 0 && look.merged != 1u8 && (on > end_page || (on == end_page && down > end_y)) {
+            if take > 0 && look.merged != 1u8 && further(on, across, down, end_page, end_col, end_y) {
                 end_page = on
+                end_col = across
                 end_y = down
             }
             next += take
             if next < j {
-                on += 1
-                down = rule
+                run.next(mut on, mut across, mut down)
+                down += rule
             }
         }
         after = look.after
@@ -540,11 +586,11 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         let last = j == to || look_at(looks, lines[j].para).cell_x != look.cell_x
         // The text of a cell merged downwards makes its last row higher, not this one.
         if look.merged == 1u8 {
-            if last { owed.push(Owed { x: look.cell_x, page: on, y: down + after }) }
+            if last { owed.push(Owed { x: look.cell_x, page: on, col: across, y: down + after }) }
         } else {
-            if under > 0.0 && on == end_page && down > end_y { end_y = down }
+            if under > 0.0 && on == end_page && across == end_col && down > end_y { end_y = down }
             // The space after a cell's last paragraph is part of the row.
-            if last && on == end_page && down + after > end_y { end_y = down + after }
+            if last && on == end_page && across == end_col && down + after > end_y { end_y = down + after }
         }
         if look.merged == 2u8 {
             let keep: Vec<Owed> = []
@@ -553,8 +599,9 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
                     keep.push(owed[k])
                     continue
                 }
-                if owed[k].page > end_page || (owed[k].page == end_page && owed[k].y > end_y) {
+                if further(owed[k].page, owed[k].col, owed[k].y, end_page, end_col, end_y) {
                     end_page = owed[k].page
+                    end_col = owed[k].col
                     end_y = owed[k].y
                 }
             }
@@ -562,13 +609,15 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         }
         i = j
     }
-    if high > 0.0 && end_page == page && (set.row_exact || top + high > end_y) { end_y = top + high }
+    if high > 0.0 && end_page == page && end_col == col && (set.row_exact || top + high > end_y) { end_y = top + high }
     for k in from..to {
         // A cell that only goes on from above takes no room of its own.
         if look_at(looks, lines[k].para).merged >= 2u8 { lines[k].h = 0.0 }
-        lines[k].foot = if lines[k].page == end_page { end_y } else { 0.0 }
+        let there = end_col.to_f64().to_f32() * look_at(looks, lines[k].para).pitch
+        lines[k].foot = if lines[k].page == end_page && lines[k].col_x == there { end_y } else { 0.0 }
     }
     page = end_page
+    col = end_col
     y = end_y
 }
 
@@ -610,6 +659,8 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
     let held: f32 = 0.0
     let held_page: u64 = 0
     let page: u64 = 0
+    let col: u64 = 0
+    let run = ColumnRun { cols: look_at(looks, 0).cols }
     let y: f32 = 0.0
     let after: f32 = 0.0
     // Set at the top of a new section: the space that was left behind on the page before.
@@ -621,11 +672,23 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
         let look = look_at(looks, p)
         let text_h = if look.deep > 0.0 { look.deep } else { sheet.text_h }
         let starts = i == 0 || lines[i - 1].para != p
+        if starts && look.recolumn {
+            // Under the deepest of the columns that end here.
+            if col > 0 {
+                let k = i
+                while k > 0 && lines[k - 1].page == page {
+                    k -= 1
+                    y = larger(y, lines[k].y + lines[k].h)
+                }
+            }
+            col = 0
+            run = ColumnRun { cols: look.cols, page: page, top: y }
+        }
         if look.row != 0 {
             let end = i + 1
             while end < lines.len() && look_at(looks, lines[end].para).row == look.row { end += 1 }
             if i > 0 && look_at(looks, lines[i - 1].para).row == 0 { y += after }
-            place_row(mut lines, looks, i, end, mut page, mut y, text_h, mut owed)
+            place_row(mut lines, looks, i, end, mut page, mut col, mut y, run, text_h, mut owed)
             for k in i..end { hold(around, lines[k], mut held, mut held_page) }
             // In a table the text does not move out of an object's way.
             for k in i..end {
@@ -646,11 +709,13 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             // An empty paragraph that ends a section stays where it is, even on a full
             // page: it never makes a page of its own.
             lines[i].page = page
+            put_column(mut lines[i], look, col)
             lines[i].y = y
             lines[i].h = height_of(lines[i], look)
             if look.turn != 0u8 {
                 left_behind = .Some(look.after)
                 page = turned_page(page, look.turn)
+                col = 0
                 y = 0.0
                 after = 0.0
             }
@@ -658,8 +723,9 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             continue
         }
 
-        if starts && look.page_before && y > 0.0 {
+        if starts && look.page_before && (y > 0.0 || col > 0) {
             page += 1
+            col = 0
             y = 0.0
             after = 0.0
         }
@@ -670,15 +736,15 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             if look.contextual { before = 0.0 }
             if look_at(looks, p - 1).contextual { above = 0.0 }
         }
-        let gap = if !starts { 0.0 } else if i == 0 { before } else if y > 0.0 { larger(above, before) } else { 0.0 }
+        let topmost = y <= 0.0 || (col > 0 && y <= run.top_of(page))
+        let gap = if !starts { 0.0 } else if i == 0 { before } else if !topmost { larger(above, before) } else { 0.0 }
         // After a section break Word keeps what the space before adds to the space after.
         if starts && y == 0.0 && left_behind is .Some(gone) { gap = larger(before - gone, 0.0) }
         left_behind = .None
         if starts && y > 0.0 && look.keep_next && (p == 0 || !look_at(looks, p - 1).keep_next) {
             let need = kept_height(lines, looks, i)
             if y + gap + need > text_h + 0.05 && need <= text_h {
-                page += 1
-                y = 0.0
+                run.next(mut page, mut col, mut y)
                 gap = 0.0
             }
         }
@@ -688,14 +754,14 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
         if starts {
             // A paragraph whose first line does not fit takes its objects along.
             if y > 0.0 && y + gap + height_of(lines[i], look) > text_h + 0.05 {
-                page += 1
-                y = 0.0
+                run.next(mut page, mut col, mut y)
                 gap = 0.0
             }
             place_floats(around, p, sheet, page, y + gap, mut placed, mut zones)
         }
         let flowed = false
-        if zoned(zones, page, y) {
+        // Text does not move out of the way of objects inside columns.
+        if run.cols <= 1 && zoned(zones, page, y) {
             flowed = true
             let made = flow(around, look, p, lines[i], lines[j - 1].end, zones, sheet, mut page, mut y, gap)
             let kept: Vec<Line> = []
@@ -735,6 +801,7 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             if take > 0 { y += gap }
             for k in next..next + take {
                 lines[k].page = page
+                put_column(mut lines[k], look, col)
                 lines[k].y = y
                 lines[k].h = height_of(lines[k], look)
                 y += lines[k].h
@@ -742,21 +809,24 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
             }
             next += take
             gap = 0.0
-            if next < j {
-                page += 1
-                y = 0.0
-            }
+            if next < j { run.next(mut page, mut col, mut y) }
         }
         y += under
         after = look.after
         if lines[j - 1].breaks {
-            page += 1
-            y = 0.0
+            if lines[j - 1].column_break {
+                run.next(mut page, mut col, mut y)
+            } else {
+                page += 1
+                col = 0
+                y = 0.0
+            }
             after = 0.0
         }
         if look.turn != 0u8 {
             left_behind = .Some(look.after)
             page = turned_page(page, look.turn)
+            col = 0
             y = 0.0
             after = 0.0
         }
@@ -806,14 +876,15 @@ priv fn flow(around: Around, look: ParaLook, p: u64, first: Line, end: u64, zone
                 let last = around.paragraphs[p].byte(to - 1)
                 if last != ' ' && last != '\t' { continue }
             }
-            let line = finished(around.paragraphs, around.inks, narrowed, limit, limit, around.widths, p, start, to, hard == 2u8)
+            let line = finished(around.paragraphs, around.inks, narrowed, limit, limit, around.widths, p, start, to, hard >= 2u8)
+            line.column_break = hard == 3u8
             line.page = page
             line.y = y
             line.h = height_of(line, look)
             tallest = larger(tallest, line.h)
             out.push(line)
             // A page break ends this piece; a line break at the very end has a line after it.
-            done = hard == 2u8 || (hard == 0u8 && next >= length)
+            done = hard >= 2u8 || (hard == 0u8 && next >= length)
             start = next
         }
         if tallest > 0.0 {
@@ -837,6 +908,14 @@ pub struct Geometry {
     /// From the edge to the header's top and the footer's bottom.
     pub header: f32,
     pub footer: f32,
+    /// Columns, the room between two, and whether a line is drawn there.
+    pub cols: u64 = 1,
+    pub gap: f32 = 0.0,
+    pub sep: bool = false,
+}
+
+pub fn Geometry.column_width(g: Geometry) -> f32 {
+    if g.cols <= 1 { g.text_w } else { (g.text_w - g.gap * (g.cols - 1).to_f64().to_f32()) / g.cols.to_f64().to_f32() }
 }
 
 priv fn pixels(twips: u64) -> f32 { twips.to_f64().to_f32() / 15.0 }
@@ -844,7 +923,13 @@ priv fn pixels(twips: u64) -> f32 { twips.to_f64().to_f32() / 15.0 }
 /// The page in pixels. Numbers that leave no room for text give the default page.
 pub fn geometry(p: PageSetup) -> Geometry {
     let s = if p.fits() { p } else { PageSetup {} }
+    // Columns narrower than half an inch are not made.
+    let text = s.width - s.left - s.right - s.gutter
+    let fit = s.columns > 1 && s.columns <= 45 && s.column_space <= text && text >= s.columns * 720 + (s.columns - 1) * s.column_space
     Geometry {
+        cols: if fit { s.columns } else { 1 },
+        gap: if fit { pixels(s.column_space) } else { 0.0 },
+        sep: fit && s.column_sep,
         width: pixels(s.width),
         height: pixels(s.height),
         left: pixels(s.left + s.gutter),
@@ -894,7 +979,6 @@ priv fn needs_file(name: str, kerned: bool) -> bool { !name.is_empty() && (name 
 
 /// The fonts whose files the text needs.
 pub fn wanted_fonts(text: Rich) -> Vec<str> {
-    let (_, inks) = rich_looks(text)
     let names: Vec<str> = []
     let chains: Vec<Vec<str>> = []
     for i in 0..text.paras.len() { chains.push(style_runs(text.sheet, text.paras[i].style)) }
@@ -912,7 +996,10 @@ pub fn wanted_fonts(text: Rich) -> Vec<str> {
             let n = text.styles[p][k].to_u64()
             if n == last { continue }
             last = n
-            let (name, kerned) = run_font(text.sheet, own, text.formats[n], inks[p][k].size)
+            // Asked as for the largest text: a font kerned only from some size is then
+            // loaded even where all its text is smaller, which saves laying the text out
+            // here, on every keystroke.
+            let (name, kerned) = run_font(text.sheet, own, text.formats[n], 0xFFFFu16)
             if needs_file(name, kerned) && !names.contains(name) { names.push(move name) }
         }
     }
@@ -921,7 +1008,10 @@ pub fn wanted_fonts(text: Rich) -> Vec<str> {
 
 /// Gives the characters of paragraph `p` that take their font from `library` their
 /// widths and heights.
-priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, library: Vec<Family>) {
+/// `known` keeps what was read for a style and a format: paragraphs of one style share it.
+priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, library: Vec<Family>, mut known: std.Map<u64, u64>) {
+    // A cell's chain is its own: nothing is kept for it.
+    let shared = text.cell_of(p) == 0
     let line = text.paragraphs[p]
     let last: u64 = text.formats.len()
     let found: u64 = 0
@@ -930,13 +1020,21 @@ priv fn use_fonts(mut row: Vec<Ink>, text: Rich, p: u64, chain: Vec<str>, librar
         let n = text.styles[p][k].to_u64()
         if n != last {
             last = n
-            let (name, kern) = run_font(text.sheet, chain, text.formats[n], row[k].size)
-            found = 0
-            kerned = kern
-            if needs_file(name, kern) {
-                for i in 0..library.len() {
-                    if library[i].name == name { found = i + 1 }
+            let key = (text.props[p].to_u64() * text.formats.len() + n) * 65536 + row[k].size.to_u64()
+            let had: Option<u64> = if shared { known.lookup(key) } else { .None }
+            if had is .Some(kept) {
+                found = kept / 2
+                kerned = kept % 2 == 1
+            } else {
+                let (name, kern) = run_font(text.sheet, chain, text.formats[n], row[k].size)
+                found = 0
+                kerned = kern
+                if needs_file(name, kern) {
+                    for i in 0..library.len() {
+                        if library[i].name == name { found = i + 1 }
+                    }
                 }
+                if shared { known.insert(key, found * 2 + if kern { 1u64 } else { 0u64 }) }
             }
         }
         if found == 0 { continue }
@@ -1017,6 +1115,16 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
         styled.push(deco)
     }
 
+    // The styles' fonts, read once for each kind of paragraph.
+    let chains: Vec<Vec<str>> = []
+    if !library.is_empty() {
+        for i in 0..text.paras.len() {
+            let none: Vec<str> = []
+            chains.push(cell_chain(style_runs(text.sheet, text.paras[i].style), none))
+        }
+    }
+    let known: std.Map<u64, u64> = std.Map.new()
+
     let cells = cell_styles(text)
     let merges = merge_marks(text)
     let looks: Vec<ParaLook> = []
@@ -1056,7 +1164,9 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                 let flags = look.flags
                 let size = look.size
                 let color = look.color
-                if !runs[n].style.is_empty() {
+                // As Word draws it: a table of contents' entries are not in link colours.
+                let quiet = runs[n].style == LINK_STYLE_ID && text.paras[text.props[p].to_u64()].style.starts_with("TOC")
+                if !runs[n].style.is_empty() && !quiet {
                     if text.sheet.find(runs[n].style) is .Some(at) {
                         let named = run_of(text.sheet.list[at].rpr)
                         flags = (flags & (255u8 ^ named.set)) | (named.flags & named.set)
@@ -1079,7 +1189,7 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
                     let chain = cell_chain(style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
                     for c in 0..chain.len() { apply_deco(mut deco, chain[c]) }
                 }
-                if !runs[n].style.is_empty() {
+                if !runs[n].style.is_empty() && !quiet {
                     if text.sheet.find(runs[n].style) is .Some(at) { apply_deco(mut deco, text.sheet.list[at].rpr) }
                 }
                 apply_deco(mut deco, text.formats[n].rpr)
@@ -1094,8 +1204,13 @@ pub fn rich_looks_in(text: Rich, library: Vec<Family>) -> (Vec<ParaLook>, Vec<Ve
             row.push(decorated(ink, deco, code))
         }
         if !library.is_empty() {
-            let chain = cell_chain(style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
-            use_fonts(mut row, text, p, chain, library)
+            let kind = text.props[p].to_u64()
+            if cell != 0 {
+                let chain = cell_chain(style_runs(text.sheet, text.paras[kind].style), cell_runs)
+                use_fonts(mut row, text, p, chain, library, mut known)
+            } else {
+                use_fonts(mut row, text, p, chains[kind], library, mut known)
+            }
         }
         let line = text.paragraphs[p]
         for k in 0..line.len() {

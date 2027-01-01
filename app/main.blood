@@ -21,7 +21,11 @@ pub struct State {
     pub opened_page: PageSetup = PageSetup {},
     pub kept_page: PageSetup = PageSetup {},
     /// The misspelled words of each paragraph, as last checked.
+    /// The time now, for the date fields; the window sets it before each message.
+    pub clock: Moment = Moment {},
     pub spelled: Vec<Checked> = [],
+    /// True while some paragraphs still wait for the spelling checker.
+    pub spelling_left: bool = false,
     pub no_spelling: bool = false,
     /// The word the spelling menu is about, where the menu opens, and what it offers.
     pub spell_word: str = "",
@@ -444,6 +448,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
     // A header or footer holds text only: no page breaks or tables.
     let body_only = match act {
         .PageBreak => true,
+        .ColumnBreak => true,
         .SectionBreak { .. } => true,
         .Table { .. } => true,
         _ => false,
@@ -462,6 +467,9 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         }
         .DifferentPages { even } => switch_pages(mut s, even),
         .LinkHeader => switch_link(mut s),
+        .Contents { update } => if update { update_toc(mut s) } else { insert_toc(mut s) },
+        .UpdateFields => update_fields(mut s),
+        .InsertDate { picture } => insert_date(mut s, picture),
         .Color { color } => {
             if color != "auto" { s.font_color = color.clone() }
             s.ed.set_color(color)
@@ -482,6 +490,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             s.ed.enter()
         }
         .LineBreak => s.ed.insert("\n"),
+        .ColumnBreak => s.ed.column_break(),
         .PageBreak => s.ed.page_break(),
         .SectionBreak { kind } => {
             if s.part != 0 || !s.ed.insert_section(kind) { s.status = "A section break cannot be put in a table, a header or a control" }
@@ -658,6 +667,9 @@ pub fn State.misses_in(s: State, p: u64) -> Vec<Miss> {
     out
 }
 
+/// How long the checker works before the page is drawn again.
+priv const SPELL_SLICE_NS: u64 = 12000000
+
 /// Does what the menu asked of the checker, then checks the paragraphs that changed.
 pub fn refresh_spelling(mut s: State, speller: Speller) needs { std.Unsafe, WinCom } {
     if !s.learn_word.is_empty() {
@@ -671,14 +683,20 @@ pub fn refresh_spelling(mut s: State, speller: Speller) needs { std.Unsafe, WinC
     }
     if s.no_spelling { return }
     let count = s.ed.paragraphs.len()
-    let same = count == s.spelled.len()
+    let same = count == s.spelled.len() && !s.spelling_left
     for i in 0..count {
         if !same { break }
         same = s.spelled[i].text == s.ed.paragraphs[i]
     }
-    if same { return }
-    let next: Vec<Checked> = []
-    for i in 0..count {
+    if same || count == 0 { return }
+    // A long document is checked a slice at a time, so that it shows and takes typing at
+    // once. The caret's paragraph is first, then those after it.
+    let from = if s.ed.caret.para < count { s.ed.caret.para } else { 0 }
+    let until = std.perf.now_ns() + SPELL_SLICE_NS
+    let left = false
+    let order: Vec<Checked> = []
+    for n in 0..count {
+        let i = (from + n) % count
         let text = s.ed.paragraphs[i].clone()
         // A paragraph added or removed above moves the others by one.
         let found: Option<u64> = .None
@@ -686,14 +704,27 @@ pub fn refresh_spelling(mut s: State, speller: Speller) needs { std.Unsafe, WinC
             if found is .None && k < s.spelled.len() && s.spelled[k].text == text { found = .Some(k) }
         }
         let misses: Vec<Miss> = []
-        if found is .Some(k) {
+        let done = true
+        if found is .Some(k) && s.spelled[k].done {
             for j in 0..s.spelled[k].misses.len() { misses.push(s.spelled[k].misses[j]) }
-        } else {
+        } else if std.perf.now_ns() < until {
             misses = speller.misses(text)
+        } else {
+            done = false
+            left = true
         }
-        next.push(Checked { text: move text, misses: move misses })
+        order.push(Checked { text: move text, misses: move misses, done: done })
+    }
+    // Back into the order of the paragraphs.
+    let next: Vec<Checked> = []
+    for i in 0..count {
+        let at = (i + count - from) % count
+        let misses: Vec<Miss> = []
+        for j in 0..order[at].misses.len() { misses.push(order[at].misses[j]) }
+        next.push(Checked { text: order[at].text.clone(), misses: move misses, done: order[at].done })
     }
     s.spelled = move next
+    s.spelling_left = left
 }
 
 /// Puts the body on `page`, unless nothing would be left for text.
@@ -866,9 +897,13 @@ priv fn save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    let checking = match msg {
+        .SpellMore => true,
+        _ => false,
+    }
     // Edits say for themselves whether they change the layout.
     let elsewhere = match msg {
-        .Edit { .. } | .Tick | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
+        .Edit { .. } | .Tick | .SpellMore | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
         .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
         .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
         .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
@@ -1204,10 +1239,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
         }
         .CloseAsked => request(mut s, .Close, mut cmds),
         .Tick => {}
+        // Waking the window is all it is for: drawing it checks the next slice.
+        .SpellMore => {}
         // The window loop turns these into edits before they get here.
         .Clip { .. } => {}
     }
-    if !typing { sync_recovery(mut s) }
+    // Nothing of the document changes while its spelling is checked.
+    if !typing && !checking { sync_recovery(mut s) }
 }
 
 pub fn main() -> u8 {

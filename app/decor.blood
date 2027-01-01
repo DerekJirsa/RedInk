@@ -285,12 +285,12 @@ pub fn patches(looks: Vec<ParaLook>, lines: Vec<Line>, text_w: f32) -> Vec<Patch
         // The lines of one frame on one page.
         let page = lines[i].page
         let j = i + 1
-        while j < lines.len() && lines[j].page == page && (lines[j].para == lines[j - 1].para || one_frame(looks[lines[j - 1].para], looks[lines[j].para])) { j += 1 }
+        while j < lines.len() && lines[j].page == page && lines[j].col_x == lines[i].col_x && (lines[j].para == lines[j - 1].para || one_frame(looks[lines[j - 1].para], looks[lines[j].para])) { j += 1 }
         let look = looks[p]
         let f = look.frame
         let first = if look.first < 0.0 { look.first } else { 0.0 }
-        let left = look.cell_x + look.left + first - BESIDE - f.left.space
-        let right = look.cell_x + (if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { text_w }) - look.right + BESIDE + f.right.space
+        let left = lines[i].col_x + look.cell_x + look.left + first - BESIDE - f.left.space
+        let right = lines[i].col_x + look.cell_x + (if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { text_w }) - look.right + BESIDE + f.right.space
         // Where the frame begins and ends on this page.
         let starts = lines[i].start == 0 && (p == 0 || !one_frame(looks[p - 1], look))
         let end = lines[j - 1].para

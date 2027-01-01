@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "redink.main"
     test_caps: [.Fs]
-    // The Windows spell checker.
+    // The Windows spell checker, and the clock for date fields.
     ffi: Ffi {
-        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "@indirect"]
+        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "GetLocalTime", "@indirect"]
         windows: Link { libs: ["ole32"] }
     }
     deps: [

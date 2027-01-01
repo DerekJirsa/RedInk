@@ -29,6 +29,7 @@ pub enum Act {
     Type { text: str },
     Enter,
     LineBreak,
+    ColumnBreak,
     PageBreak,
     /// End a section here; what follows starts as `kind` says (`w:type`).
     SectionBreak { kind: str },
@@ -91,6 +92,9 @@ pub enum Act {
     /// Edit the header, or with `FOOTER` the footer, that a page shows.
     Story { kind: u64, page: u64 },
     LinkHeader,
+    Contents { update: bool },
+    UpdateFields,
+    InsertDate { picture: str },
     /// Go back from a header or footer to the body.
     Body,
     /// Add page numbers at the top or bottom of every page, `total` with their count.
@@ -214,6 +218,8 @@ pub enum Msg {
     Over { url: str },
     /// Time to update the recovery copy.
     Tick,
+    /// Time to check more of a long document's spelling.
+    SpellMore,
 }
 
 /// The document laid out. Laying out is slow, so it is kept until the text changes.
@@ -286,7 +292,9 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
         add_measured(mut v, mut widths, asides[i].paragraphs, aside_inks)
     }
     let rooms = footnote_rooms(text, page, fonts, widths)
-    let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: same_widths(widths), floats: floats, notes: rooms }
+    // Only floating objects read the text while pages are made, and copying the look of
+    // every character of a long document for nothing takes a while.
+    let around = Around { paragraphs: if floats.is_empty() { [] } else { text.paragraphs.clone() }, inks: if floats.is_empty() { [] } else { inks.clone() }, widths: same_widths(widths), floats: floats, notes: rooms }
     let placed = paginate_around(mut lines, looks, page, around)
     let drawn = drawn_floats(text, around.floats, placed, page, fonts, widths)
     let leaves = leaves_of(plan, lines, pages_used(lines, drawn))
@@ -301,6 +309,8 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let fills = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { fills.push(shaded[i]) }
+    let rules = column_rules(plan, lines)
+    for i in 0..rules.len() { fills.push(rules[i]) }
     // Everything is laid out: now to where each page is.
     leaves = leaves_of(plan, lines, pages_used(lines, drawn))
     seat_boxes(leaves, page, mut boxes, true)
@@ -414,6 +424,10 @@ struct Frame {
     caret_x: f32,
     /// The box that notes are typed into.
     bar: ui.Id,
+    /// What is shaded because the caret is in it: a field's number, 0 for none, and the
+    /// paragraphs of a table of contents.
+    field: u64,
+    contents: Option<(u64, u64)>,
 }
 
 /// The window's number for a face: Arial's four, then the library's from `LIBRARY_FACE`.
@@ -448,7 +462,7 @@ priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.siz
 
 priv fn is_field(piece: str) -> bool { piece == PAGE_FIELD || piece == PAGES_FIELD }
 
-priv fn is_gap(piece: str) -> bool { piece == "\t" || piece == PAGE_BREAK || is_field(piece) }
+priv fn is_gap(piece: str) -> bool { piece == "\t" || piece == PAGE_BREAK || piece == COLUMN_BREAK || is_field(piece) }
 
 /// Where the stretch of equal formatting that starts at `from` ends, at most `hi`.
 /// A tab or a page break is a stretch of its own, and so is a space on a justified line.
@@ -471,7 +485,7 @@ priv fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64
 /// than the table says cannot push a tab on to the next stop.
 priv fn stretch_right(mut v: ui.View<Msg>, x: f32, after_tab: f32, piece: str, ink: Ink) -> f32 {
     if piece == "\t" { return after_tab }
-    if piece == PAGE_BREAK { return x }
+    if piece == PAGE_BREAK || piece == COLUMN_BREAK { return x }
     if is_field(piece) || ink.note != 0 { return x + ink.fixed }
     if ink.pic_w > 0.0 { return x + ink.pic_w }
     let spaced: f32 = 0.0
@@ -615,14 +629,17 @@ priv fn hit(s: State, f: Frame, x: f32, y: f32) -> Pos {
         let top = line_y(s.view.lines[i], s.view.page)
         let under = top + s.view.lines[i].h
         let up = if at < top { top - at } else if at >= under { at - under + 0.01 } else { 0.0 }
-        let d = up * 1000.0 + outside(s.view.lines[i], s.view.page.text_w, across)
+        let aside = outside(s.view.lines[i], s.view.page.text_w, across)
+        // Beside a column, its lines come before those level with the point in another.
+        let d = up * 1000.0 + aside + (if s.view.lines[i].columned && aside > 18.0 { 500000.0 } else { 0.0 })
         if d < best_d {
             best = i
             best_d = d
         }
     }
-    // Dragging above the view selects upwards.
+    // Dragging above the view selects upwards, and below it downwards.
     if y < 0.0 && best > 0 { best -= 1 }
+    if y > f.room && best + 1 < s.view.lines.len() { best += 1 }
     let scale: f32 = 1.0
     for k in 0..f.shown.len() {
         if f.shown[k] == best { scale = f.scales[k] }
@@ -668,6 +685,12 @@ fn drawn_under(s: State, f: Frame, x: f32, y: f32, kind: u8) -> str {
 
 /// The line one step below or above line `i`, under the column `x`.
 priv fn next_line(s: State, i: u64, down: bool, x: f32) -> u64 {
+    // From the end of a column the caret goes on to the next one, in the order of the text.
+    if s.view.lines[i].columned && (if down { i + 1 < s.view.lines.len() } else { i > 0 }) {
+        let j = if down { i + 1 } else { i - 1 }
+        let next = s.view.lines[j]
+        if next.columned && next.h > 0.0 && (next.col_x != s.view.lines[i].col_x || next.page != s.view.lines[i].page) { return j }
+    }
     let here = line_y(s.view.lines[i], s.view.page)
     let best = i
     let best_d: f32 = 100000000.0
@@ -690,7 +713,12 @@ priv fn next_line(s: State, i: u64, down: bool, x: f32) -> u64 {
 priv fn vertical(s: State, f: Frame, goal: Option<f32>, down: bool, by: u64, extend: bool) -> Act {
     let x = goal ?? f.caret_x
     let i = f.caret_line
-    for _ in 0..by { i = next_line(s, i, down, x) }
+    for _ in 0..by {
+        let j = next_line(s, i, down, x)
+        // The place across is kept within the column.
+        x += s.view.lines[j].col_x - s.view.lines[i].col_x
+        i = j
+    }
     Act.Vertical { at: pos_at(s.ed.paragraphs, s.view.inks, s.view.lines, i, x, 1.0, s.view.widths), extend: extend, goal: x }
 }
 
@@ -708,7 +736,7 @@ priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<A
     let word = mods.cmd || mods.ctrl
     let shift = mods.shift
     match key {
-        .Enter => .Some(if word { Act.PageBreak } else if shift { Act.LineBreak } else { Act.Enter }),
+        .Enter => .Some(if word && shift { Act.ColumnBreak } else if word { Act.PageBreak } else if shift { Act.LineBreak } else { Act.Enter }),
         .Tab => if word { .None } else { .Some(Act.Tab { back: shift }) },
         .Space => if word { .None } else { .Some(Act.Type { text: " " }) },
         .Backspace => .Some(Act.Erase { forward: false, word: word }),
@@ -1280,6 +1308,35 @@ priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, view: PageView, te
     pen
 }
 
+/// The bytes of a line to shade: all of a table of contents' entry, else the caret's field.
+priv fn shaded_part(s: State, f: Frame, line: Line) -> (u64, u64) {
+    if f.contents is .Some((first, last)) {
+        if line.para >= first && line.para <= last { return (line.start, line.end) }
+    }
+    if f.field == 0 || line.para != s.ed.caret.para { return (0, 0) }
+    let lo = line.start
+    while lo < line.end && s.ed.field_at(line.para, lo) != f.field { lo += 1 }
+    let hi = lo
+    while hi < line.end && s.ed.field_at(line.para, hi) == f.field { hi += 1 }
+    (lo, hi)
+}
+
+/// The grey behind a line of a field that the caret is in. It goes under the fills, which
+/// hold the dots that lead to a table of contents' page numbers.
+priv fn draw_shade(s: State, mut v: ui.View<Msg>, f: Frame, line: Line) {
+    let (lo, hi) = shaded_part(s, f, line)
+    if lo >= hi { return }
+    let z = f.zoom
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+    let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths))
+    let grey = v.style(ui.Style { bg: .Some(if s.dark_page { ui.Color.srgb(80u8, 80u8, 80u8, 1.0) } else { ui.Color.srgb(217u8, 217u8, 217u8, 1.0) }) })
+    v.row("shade", ui.Box { h: tall }) { mut v =>
+        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+        v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: (x1 - x0) * z }, h: tall, style: grey })
+    }
+}
+
 /// One line: the selection behind, the text, and the caret in front.
 priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: str, pages_label: str) {
     let line = s.view.lines[i]
@@ -1324,7 +1381,8 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: s
         }
         let pen = draw_words(mut v, s.ed.paragraphs, s.view, s.textures, line, z, s.dark_page, false, page_label, pages_label)
         v.stack("spelling", ui.Box { h: tall }) { mut v => draw_waves(s, mut v, line, z) }
-        if line.breaks {
+        // A column break shows nothing, as in Word without its formatting marks.
+        if line.breaks && !line.column_break {
             let grey = v.style(ui.Style { color: .Some(ui.Color.srgb(120u8, 120u8, 120u8, 1.0)), font: text_font(Ink {}, z) })
             v.row("break", ui.Box { h: tall }) { mut v =>
                 v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: (onto(s.view.page.left + drawn_x(line, text, pen, line.end)) + 6.0) * z }, h: tall })
@@ -1609,8 +1667,16 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
     }
     s.left = whole(left)
     let lead = if widest > 0.0 { VIEW_GAP - left } else { (width - sheet_w) * 0.5 }
+    // As Word does by default, a field is shaded while the caret is in it.
+    let inside = s.ed.caret.para
+    let contents: Option<(u64, u64)> = match s.ed.toc_range() {
+        .Some((first, last)) => if inside >= first && inside <= last { .Some((first, last)) } else { .None },
+        .None => .None,
+    }
     let frame = Frame {
         bar: bar,
+        field: s.ed.caret_field(),
+        contents: contents,
         shown: move shown,
         scales: move scales,
         top: whole(target),
@@ -1669,6 +1735,16 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
             }
         }
         v.stack("floats_behind", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, true, wide) }
+        v.stack("shades", ui.Box { w: wide, h: inside }) { mut v =>
+            for row in 0..frame.shown.len() {
+                let at = frame.shown[row]
+                let line = s.view.lines[at]
+                v.col_ix(at, ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) * z } })
+                    draw_shade(s, mut v, frame, line)
+                }
+            }
+        }
         v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, heads, frame, pages) }
         // The borders of the table cells, under the text.
         v.stack("borders", ui.Box { w: wide, h: inside }) { mut v =>

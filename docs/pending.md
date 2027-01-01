@@ -5,11 +5,26 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 ## Next module: fields and table of contents
 
-Proposed, not started. Measure Word first, then build in this order:
+1. [x] Table of Contents (References tab), Update Table and F9 for it (48).
+2. [x] Update other fields with F9; shade fields as Word does; insert Date and Time (50).
 
-1. Table of Contents (References tab): built from the headings, with page numbers, leaders and links.
-2. Update Table, and F9 to update a field.
-3. Shade fields as Word does; insert Date and Time.
+- [ ] Fields (50): `REF`, other languages for dates, page fields typed in headers
+
+- [ ] Table of contents (48): choose the levels, update page numbers only, headings by outline level,
+  list numbers in entries, drop the bookmarks an update leaves unused; try Ctrl+click by hand
+- [ ] The "(not saved)" mark can linger for a few seconds after saving a long document
+- [ ] The screen once showed 5 of 20 typed characters three seconds later (window driven off-screen;
+  all 20 were in the document and showed later): check by hand on a long file
+- [ ] Speed (49): keep the layout of unchanged paragraphs, so that longer files type as fast as Word
+
+## Queue
+
+In this order:
+
+1. [x] Speed with long documents (49)
+2. [x] Finish fields: F9 for other fields, field shading, Insert Date and Time (50)
+3. [x] Columns (51)
+4. [x] Hand testing of what is listed under "To try by hand"
 
 ## To revisit
 
@@ -44,7 +59,7 @@ Proposed, not started. Measure Word first, then build in this order:
 - [ ] Other line styles, widths and colours for borders; check Word's Shading button by hand (37)
 - [ ] Border styles other than a single line; hidden text
 - [x] Edit around fields (a table of contents, a date) (30)
-- [ ] Insert and update fields; shade them as Word does
+- [x] Insert and update fields; shade them as Word does (50)
 - [x] Next-page section breaks: show them and edit the paragraph that holds one (31)
 - [x] Insert section breaks (44)
 - [x] Each section's own paper, orientation and margins (45)
@@ -85,6 +100,14 @@ Proposed, not started. Measure Word first, then build in this order:
 
 These have automated tests or were built, but were not confirmed in a real window.
 
+A round on 2027-01-01 confirmed: find and replace (Next, Previous, Match case, Whole words, Replace,
+Replace All, Undo, Ctrl+F and Ctrl+H); the right, first-line and hanging ruler markers; zoom buttons and
+slider; Page Up and Down; landscape and Undo; typing in a footer and leaving it with Escape; a date in a
+header; typing in a table of contents; Shift+Tab, table row and column removal; Ctrl+A, B, E, M, Z. It
+found and fixed: Escape did not close menus; dragging below the view did not scroll; field shading hid
+the dots in a table of contents. Not driven, because they open a system dialog, a browser or change the
+Windows dictionary: Save As, PDF export, Picture, web links, Add to Dictionary.
+
 - [ ] Track changes (40): paste and replace while tracking, deleting across table cells, a document
   with another person's changes
 - [ ] Notes and comments (33): footnotes at the foot of a page by eye in the window, typing beside a note
@@ -93,22 +116,21 @@ These have automated tests or were built, but were not confirmed in a real windo
   exported PDF, a text box while a header is edited
 - [ ] Section breaks (31): Delete before a break, Enter beside one, even, odd and continuous breaks by eye,
   the exported PDF
-- [ ] Fields (30): Backspace beside one, typing in a table of contents, a date in a header
+- [ ] Fields (30): Backspace beside one
 - [ ] Spell check (27): Add to Dictionary, View > Spelling, a long document while typing, in a header
-- [ ] Page layout (26): Undo, the header and footer boxes, saving with Save As, a landscape PDF
+- [ ] Page layout (26): the header and footer boxes, saving with Save As, a landscape PDF
 - [ ] Links (25): the address in the status bar while the pointer is over a link, Ctrl+click opening a web
   address in the browser, Remove Link, the Insert tab's Link button
 - [ ] Highlighting (25): in the exported PDF, and in a header or footer
 - [ ] Headers and footers (24): a footer by double-click, odd and even pages, a header taller than the margin,
   the nav pane while editing, saving with Save As, the exported PDF by eye
-- [ ] Find and replace (23): replacing one match, Previous, Match case, Whole words, the shortcuts
-- [ ] Rulers (22): right, first-line and hanging markers, hiding the rulers
-- [ ] Zoom (22): slider and its buttons, Ctrl+wheel, sideways scroll bar, View tab buttons
+- [ ] Rulers (22): hiding the rulers
+- [ ] Zoom (22): Ctrl+wheel, sideways scroll bar, View tab buttons
 - [ ] Ribbon (21): size list, File tab buttons, narrow windows
-- [ ] Mouse (21): selecting by dragging past the edge, touchpad scrolling
-- [ ] Editing (15 to 19): keyboard shortcuts, Shift+Tab, table row and column removal, the Picture button
+- [ ] Mouse (21): touchpad scrolling
+- [ ] Editing (15 to 19): the other keyboard shortcuts, the Picture button
 - [ ] Files (13, 15 to 18): saving over a formatted Word file, opening a Word file with lists or tables
-- [ ] Pages (14): Page Up and Down, A5 and landscape pages
+- [ ] Pages (14): A5 pages
 - [ ] PDF (20): open in other readers, copy text out of it
 - [ ] Check whether clicking an empty part of the toolbar still takes the keyboard from the page (17)
 
@@ -116,6 +138,8 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Find and replace (23)
 
+- [ ] Enter in the search box does nothing (Word goes to the next match); Blood's text field has no
+  submit event
 - [ ] Wildcards, sounds-like, word forms, prefix and suffix, ignore punctuation and spaces
 - [ ] Search by formatting, Find in selection, Go To
 - [ ] Find a match that runs from one table cell into another
@@ -136,7 +160,8 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Page layout (26)
 
-- [ ] Columns (page settings per section and section breaks are done, 44, 45)
+- [ ] Columns (51): unequal widths, balancing at continuous breaks, Left and Right presets, spacing
+  settings, tables and floating objects in columns, footnotes under their column
 - [ ] Mirrored margins and setting the gutter; margins in centimetres
 - [ ] Dragging margins on the rulers
 
@@ -156,7 +181,6 @@ These have automated tests or were built, but were not confirmed in a real windo
 ### Text and paragraphs (15 to 17)
 
 - [ ] Character-based indents, right-to-left text, distributed alignment
-- [ ] Columns
 - [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
 
 ### Fonts and PDF (20)

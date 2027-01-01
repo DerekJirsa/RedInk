@@ -218,7 +218,7 @@ pub fn Editor.autolink(mut e: Editor, end: u64) {
     while lo > 0 {
         let before = prev_off(text, lo)
         let piece = text[before..lo]
-        if piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK || piece == PICTURE { break }
+        if piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK || piece == COLUMN_BREAK || piece == PICTURE { break }
         lo = before
     }
     let hi = end
@@ -240,6 +240,10 @@ pub fn Editor.autolink(mut e: Editor, end: u64) {
 
 /// The paragraph a bookmark is in.
 pub fn Editor.bookmark_para(e: Editor, name: str) -> Option<u64> {
+    let mark = "w:name=\"${name}\""
+    for p in 0..e.paragraphs.len() {
+        if e.anchors_of(p).contains(mark) { return .Some(p) }
+    }
     for i in 0..e.sheet.bookmarks.len() {
         if e.sheet.bookmarks[i].name != name { continue }
         let p = e.sheet.bookmarks[i].para

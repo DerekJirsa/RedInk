@@ -158,7 +158,7 @@ pub fn step_at(x: f32, text: str, inks: Vec<Vec<Ink>>, p: u64, off: u64, to: u64
     while at < end {
         let next = next_off(text, at)
         let piece = text[at..next]
-        if piece == "\t" || piece == "\n" || piece == PAGE_BREAK { break }
+        if piece == "\t" || piece == "\n" || piece == PAGE_BREAK || piece == COLUMN_BREAK { break }
         if point_before(mut point, piece) { lead = width }
         width = advance(width, piece, ink_at(inks, p, at), w)
         at = next

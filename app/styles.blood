@@ -8,6 +8,10 @@ pub const WORD_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/200
 /// The styles RedInk offers. Sizes, spacing and keep-with-next of the headings are Word's;
 /// the font and the body text are RedInk's own.
 pub const NORMAL_STYLE: str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
+pub const TOC_HEADING_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Heading1\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:qFormat/><w:pPr><w:spacing w:before=\"240\" w:after=\"0\"/><w:outlineLvl w:val=\"9\"/></w:pPr><w:rPr><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+pub const TOC1_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/></w:pPr></w:style>"
+pub const TOC2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC2\"><w:name w:val=\"toc 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/><w:ind w:left=\"240\"/></w:pPr></w:style>"
+pub const TOC3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC3\"><w:name w:val=\"toc 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/><w:ind w:left=\"480\"/></w:pPr></w:style>"
 pub const H1_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"360\" w:after=\"80\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/></w:rPr></w:style>"
 pub const H2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
 pub const H3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>"
@@ -32,7 +36,7 @@ pub fn note_reference_style(end: bool) -> str {
 
 /// The `styles.xml` of a new document.
 pub fn builtin_styles_xml() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${HYPERLINK_STYLE}${note_text_style(false)}${note_reference_style(false)}${note_text_style(true)}${note_reference_style(true)}</w:styles>"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${TOC_HEADING_STYLE}${TOC1_STYLE}${TOC2_STYLE}${TOC3_STYLE}${HYPERLINK_STYLE}${note_text_style(false)}${note_reference_style(false)}${note_text_style(true)}${note_reference_style(true)}</w:styles>"
 }
 
 pub struct Style {
@@ -292,6 +296,11 @@ pub struct ParaLook {
     /// The width and depth of its section's text area, where not the usual; 0 for the usual.
     pub area: f32 = 0.0,
     pub deep: f32 = 0.0,
+    /// How many columns the section has, from one column's left to the next one's, and
+    /// whether columns start or end before this paragraph.
+    pub cols: u64 = 1,
+    pub pitch: f32 = 0.0,
+    pub recolumn: bool = false,
     pub cell_x: f32 = 0.0,
     pub cell_w: f32 = 0.0,
     /// How thick the cell's lines above and below are; a row takes that much more room.

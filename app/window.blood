@@ -146,6 +146,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
         r.sh.window(ui.app.MAIN, "RedInk", 1180.0, 820.0)
         r.sh.on_close(Msg.CloseAsked)
         r.sh.every("recovery", std.time.seconds(5), Msg.Tick)
+        if s.spelling_left && !s.no_spelling { r.sh.every("spelling", std.time.millis(30), Msg.SpellMore) }
         r.reconcile_windows()
         if !opened {
             if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
@@ -184,6 +185,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                 }
                 .On { slot, msg } => {
                     let sink = r.begin_on_any(slot)
+                    s.clock = local_moment()
                     let host = r.window_handle(ui.app.MAIN)
                     match move msg {
                         .Clip { what, top, page } => {

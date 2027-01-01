@@ -61,7 +61,7 @@ pub fn next_off(text: str, off: u64) -> u64 {
     at
 }
 
-priv fn is_blank(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK }
+priv fn is_blank(piece: str) -> bool { piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK || piece == COLUMN_BREAK }
 
 /// A document always has at least one paragraph, so the caret has somewhere to be.
 pub fn Editor.open_rich(text: Rich) -> Editor {
@@ -673,6 +673,20 @@ pub fn Editor.insert(mut e: Editor, raw: str) {
     e.track_new(start, e.caret)
 }
 
+/// Ctrl+Shift+Enter, as Word does it: the text after the caret starts the next column.
+pub fn Editor.column_break(mut e: Editor) {
+    if e.in_table() { return }
+    let typed = e.outside_links(e.typing_format())
+    let format = e.outside_fields(typed)
+    e.checkpoint(false)
+    e.keep_anchored()
+    e.drop_selection()
+    e.pending = .None
+    let start = e.caret
+    e.splice(COLUMN_BREAK, format)
+    e.track_new(start, e.caret)
+}
+
 /// Puts a picture at the caret, replacing the selection, scaled to fit `max_cx` by
 /// `max_cy` and the cell it is in. False when the file is not a PNG or JPEG.
 pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max_cy: u64) -> bool {
@@ -1039,8 +1053,10 @@ pub fn Editor.enter(mut e: Editor) {
         let text = e.paragraphs[i].clone()
         next.push(text[0..at.off].clone())
         next.push(text[at.off..text.len()].clone())
+        let (kept, others) = toc_bookmarks(anchors)
+        let stays = at.off == text.len() && at.off > 0 && !kept.is_empty()
         let first = part_of(e.styles[i], 0, at.off)
-        first.push(format)
+        first.push(if stays { with_anchors(mut e.formats, format, kept) } else { format })
         styles.push(move first)
         props.push(e.props[i])
 
@@ -1054,7 +1070,7 @@ pub fn Editor.enter(mut e: Editor) {
         let second = part_of(e.styles[i], at.off, text.len() + 1)
         if at.off == text.len() {
             let closed = with_section(mut e.formats, carried, section)
-            second[0] = with_anchors(mut e.formats, closed, anchors)
+            second[0] = with_anchors(mut e.formats, closed, if stays { others.clone() } else { anchors.clone() })
         }
         styles.push(move second)
         props.push(settings)

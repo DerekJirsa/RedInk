@@ -7,12 +7,21 @@ namespace redink
 /// The paper and margins a `w:sectPr` states; what it does not say comes from `base`.
 pub fn setup_of(section: str, base: PageSetup) -> PageSetup {
     let page = base
+    // Columns are each section's own: one that says nothing has one.
+    page.columns = 1
+    page.column_space = 720
+    page.column_sep = false
     let kids = children(section)
     for i in 0..kids.len() {
         let element = section[kids[i].start..kids[i].end].clone()
         if kids[i].name == "pgSz" {
             page.width = length_of(element, "w", page.width)
             page.height = length_of(element, "h", page.height)
+        } else if kids[i].name == "cols" {
+            page.columns = length_of(element, "num", 1)
+            page.column_space = length_of(element, "space", 720)
+            let sep = attr_of(element, "sep") ?? ""
+            page.column_sep = sep == "1" || sep == "true" || sep == "on"
         } else if kids[i].name == "pgMar" {
             page.left = length_of(element, "left", page.left)
             page.right = length_of(element, "right", page.right)
@@ -69,7 +78,12 @@ pub fn fit_looks(plan: Plan, mut looks: Vec<ParaLook>, canon: Geometry) {
     for p in 0..looks.len() {
         let s = plan.of_para[p]
         let page = plan.pages[s]
-        looks[p].area = if page.text_w == canon.text_w { 0.0 } else { page.text_w }
+        let across = page.column_width()
+        looks[p].area = if across == canon.text_w { 0.0 } else { across }
+        looks[p].cols = page.cols
+        looks[p].pitch = if page.cols > 1 { across + page.gap } else { 0.0 }
+        // Where columns start or end, the text goes on under the deepest column.
+        looks[p].recolumn = p > 0 && plan.of_para[p - 1] != s && (page.cols > 1 || plan.pages[plan.of_para[p - 1]].cols > 1)
         looks[p].deep = if page.text_h == canon.text_h { 0.0 } else { page.text_h }
         if p + 1 < looks.len() && plan.of_para[p + 1] != s && looks[p].turn == 0u8 {
             let next = plan.pages[plan.of_para[p + 1]]
@@ -162,11 +176,44 @@ pub fn seat_lines(plan: Plan, leaves: Vec<Leaf>, canon: Geometry, mut lines: Vec
         let leaf = leaf_at(leaves, canon, lines[i].page)
         let (_, dy) = moved_by(leaves, canon, lines[i].page, screen)
         let dx = page.left - canon.left + (if screen { leaf.x } else { 0.0 })
-        lines[i].shift += dx
-        lines[i].inset = dx
-        lines[i].room = page.text_w
+        lines[i].shift += dx + lines[i].col_x
+        lines[i].inset = dx + lines[i].col_x
+        lines[i].room = page.column_width()
         lines[i].y += dy
     }
+}
+
+/// The lines Word draws between columns, as deep as the text of the columns on each page.
+/// They are given relative to `paginate`'s places, like other patches.
+pub fn column_rules(plan: Plan, lines: Vec<Line>) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let s = plan.of_para[lines[i].para]
+        let page = lines[i].page
+        let top = lines[i].y
+        let under = lines[i].y + lines[i].h
+        let furthest = lines[i].col_x
+        let j = i + 1
+        while j < lines.len() && lines[j].page == page && plan.of_para[lines[j].para] == s {
+            if lines[j].y < top { top = lines[j].y }
+            if lines[j].y + lines[j].h > under { under = lines[j].y + lines[j].h }
+            if lines[j].col_x > furthest { furthest = lines[j].col_x }
+            j += 1
+        }
+        let geo = plan.pages[s]
+        if geo.cols > 1 && geo.sep {
+            let pitch = geo.column_width() + geo.gap
+            let x = pitch
+            // Only between columns that have text.
+            while x <= furthest + 0.5 {
+                out.push(Patch { page: page, x: x - geo.gap * 0.5, y: top, w: 1.0, h: under - top, color: 0u32 })
+                x += pitch
+            }
+        }
+        i = j
+    }
+    move out
 }
 
 /// Moves floating objects, notes, cards and change bars to their pages.
