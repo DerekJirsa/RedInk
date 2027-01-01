@@ -1562,7 +1562,15 @@ Limits:
 - A cell splits into two columns only, never into rows; there is no dialog to choose.
 - The table's left edge cannot be dragged, and the pointer does not change over a border.
 - A row of exact height does not clip text that does not fit.
-- The caret can still be moved into the hidden paragraph of a cell merged from above.
+
+### The caret and merged cells
+
+Behaviour (`evidence/experiment_merged_caret.ps1`): the cells merged from above are never a stop. Right and
+Left pass over them, Down from the merged cell goes below the merge and Up comes back into it.
+
+RedInk does the same, and a click anywhere in a merged cell goes to its text. One difference: by the object
+model, Tab into a covered cell goes back to the merged cell; RedInk goes on to the next cell instead, since
+going back would make Tab circle.
 
 ## 44. Inserting section breaks (2027-01-01)
 
@@ -1588,8 +1596,40 @@ Word opened it with two sections, two pages and the header on both.
 
 Limits:
 
-- Every section has the same paper, margins, columns, headers and footers: a section cannot yet have its
-  own.
+- Every section has the same columns, headers and footers (paper and margins: section 45).
 - A break cannot be inserted in a table, a header or a content control.
 - With "Different first page" on, a header lent to the first section makes Word show the first-page header
   at the start of the last section too.
+
+## 45. Each section's own page (2027-01-01)
+
+### What Word does
+
+Behaviour (`evidence/experiment_section_pages.ps1`):
+
+- A page setup change reaches only the section that holds the caret.
+- A different paper size or orientation always starts a new page, also after a continuous break.
+- A continuous break with other margins moves the left margin at the break, in the middle of the page; the
+  top margin changes from the next page.
+- Landscape is written as `w:orient="landscape"` with width and height swapped.
+- Turning a section narrows an auto-fit table that filled the line, by the change in the text width.
+
+### What RedInk does
+
+- Layout tab: Margins, Orientation and Size apply to the caret's section (`app/sections.blood`,
+  `set_section_page`); saving changes only that section's `w:sectPr`.
+- Lines wrap at their own section's width, pages have their own size and are centred, and the rulers follow
+  the caret's page (`app/section_pages.blood`). The PDF gives each page its own size.
+
+Tested: automated tests, including the PDF page sizes. In the real window: a portrait and a landscape
+section shown together; each one turned in turn and saved, and Word read the other one unchanged.
+
+Limits:
+
+- Headers and footers are still shared by all sections, laid out at the last section's width.
+- Tables keep their column widths when the page changes, so a full-width table can stick out. Word
+  narrows an auto-fit one.
+- In a section unlike the last one: footnotes use the last section's width, floating objects placed from
+  the page are approximate, and paragraph shading may be offset in a continuous section.
+- A continuous section with other top and bottom margins uses its own page depth from the break on.
+- Columns of earlier sections are not shown.

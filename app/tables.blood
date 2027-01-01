@@ -542,7 +542,7 @@ pub fn Editor.delete_row(mut e: Editor) {
     if end - start == e.paragraphs.len() { none.push(0u32) }
     e.put(start, end, none)
     let at = if start < e.paragraphs.len() { start } else { e.paragraphs.len() - 1 }
-    e.go(Pos { para: at, off: 0 })
+    e.go(e.uncovered(Pos { para: at, off: 0 }, true))
 }
 
 /// Adds a column right of the caret's, or removes the caret's.
@@ -642,11 +642,11 @@ pub fn Editor.next_cell(mut e: Editor, back: bool) {
     let (from, to) = e.table_range(e.caret.para)
     let p = e.caret.para
     if back {
-        while p > from && e.cell(p) == number { p -= 1 }
-        if e.cell(p) != number { e.select_cell(p) }
+        while p > from && (e.cell(p) == number || e.covered(p)) { p -= 1 }
+        if e.cell(p) != number && !e.covered(p) { e.select_cell(p) }
         return
     }
-    while p < to && e.cell(p) == number { p += 1 }
+    while p < to && (e.cell(p) == number || e.covered(p)) { p += 1 }
     if p < to {
         e.select_cell(p)
     } else {

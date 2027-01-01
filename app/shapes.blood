@@ -336,11 +336,11 @@ priv fn finish_shape(mut s: State, drop: Pos) {
     if s.picked > floats.len() { return }
     let n = s.picked - 1
     let page = s.view.page
-    let step = page.height + VIEW_GAP
     // The page the object's top is on, and its place from that page's text area.
     let down = next.y - VIEW_GAP
-    let on = if down > 0.0 { (down / step).to_f64().to_u64() } else { 0 }
-    let y = down - on.to_f64().to_f32() * step - page.top
+    let on = page_at(s.view.leaves, page, next.y)
+    // In the measure the lines and objects are kept in.
+    let y = down - on.to_f64().to_f32() * (page.height + VIEW_GAP) - page.top
     let from_text = floats[n].v_from == "paragraph" || floats[n].v_from == "line" || floats[n].v_from.is_empty()
     let para = floats[n].para
     if s.shaping == GRAB_BODY {
@@ -380,5 +380,5 @@ priv fn finish_shape(mut s: State, drop: Pos) {
         }
         v_off = y - top
     }
-    s.picked = s.ed.reshape_float(s.picked, next.w, next.h, next.x - base_x, v_off, para)
+    s.picked = s.ed.reshape_float(s.picked, next.w, next.h, next.x - base_x - moved_by(s.view.leaves, page, on, true).0, v_off, para)
 }

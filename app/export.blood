@@ -519,7 +519,7 @@ priv fn pdf_image(data: [u8], name: u64) -> PdfImage {
 
 /// Assembles the file: objects 1 catalog, 2 page tree, 3-6 fonts, the images, then a page
 /// and its content each.
-priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, fonts: Vec<PdfFont>, library: Vec<Family>, width: u64, height: u64) -> Vec<u8> {
+priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, fonts: Vec<PdfFont>, library: Vec<Family>, sizes: Vec<(u64, u64)>) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     let offsets: Vec<u64> = []
     out.push_str("%PDF-1.4\n")
@@ -563,6 +563,7 @@ priv fn write_file(pages: Vec<Vec<u8>>, images: Vec<PdfImage>, fonts: Vec<PdfFon
 
     for i in 0..pages.len() {
         begin_object(mut out, mut offsets)
+        let (width, height) = sizes[i]
         out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
         push_length(mut out, width)
         out.push_byte(' ')
@@ -692,7 +693,9 @@ pub fn export_pdf_with(text: Rich, setup: PageSetup, library: Vec<Family>) -> Ex
 /// `export_pdf_with` and the headers, footers and page numbers.
 pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, heads: Heads) -> Exported {
     let page = geometry(body_setup(setup, heads, library))
+    let plan = section_plan(text, setup, heads, library)
     let (looks, inks) = rich_looks_in(text, library)
+    fit_looks(plan, mut looks, page)
     // Comments are not printed, nor the tint behind what they are about.
     for p in 0..inks.len() {
         for k in 0..inks[p].len() {
@@ -749,23 +752,34 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let drawn = drawn_floats(text, around.floats, placed, page, library, w)
     let bars = change_bars(text, lines)
     for i in 0..bars.len() { drawn.push(Drawn { look: DRAWN_BAR, page: bars[i].page, x: bars[i].x, y: bars[i].y, cx: bars[i].cx, cy: bars[i].cy }) }
-    let notes = drawn_notes(text, lines, looks, page, library, w)
+    let leaves = leaves_of(plan, lines, pages_used(lines, drawn))
+    let notes = drawn_notes(text, lines, looks, page, leaves, library, w)
     let boxes = cell_boxes(text, looks, lines, page.text_h)
     // The cells' shading, then the paragraphs' own.
     let behind = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { behind.push(shaded[i]) }
+    leaves = leaves_of(plan, lines, pages_used(lines, notes))
+    seat_boxes(leaves, page, mut boxes, false)
+    seat_patches(leaves, page, mut behind, false)
+    seat_drawn(leaves, page, mut drawn, false)
+    seat_drawn(leaves, page, mut notes, false)
+    seat_lines(plan, leaves, page, mut lines, false)
     let tabbed = tab_marks(looks, text.paragraphs, inks, lines, w)
     for i in 0..tabbed.len() { behind.push(tabbed[i]) }
 
     let pages: Vec<Vec<u8>> = []
     let current = std.bytes.Bytes.new()
     let replaced: u64 = 0
-    let height = points(page.height)
+    let sizes: Vec<(u64, u64)> = []
     let last: u64 = 0
     last = pages_used(lines, notes) - 1
     for on in 0..last + 1 {
         current.clear()
+        let leaf = leaf_at(leaves, page, on)
+        let height = points(leaf.geo.height)
+        sizes.push((points(leaf.geo.width), height))
+        let (dx, _) = moved_by(leaves, page, on, false)
         replaced += draw_floats_pdf(mut current, text, drawn, on, true, page, height, w, library, mut used_fonts)
         for b in 0..behind.len() {
             if behind[b].page == on { draw_patch(mut current, behind[b], page.left, page.top, height) }
@@ -793,18 +807,18 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
             let shown = filled(heads.stories[at].text, number_text(heads.start + on, heads.number_style), "${last + 1}")
             let laid = lay_story(shown, page, library, 1, w)
             let top = if part == 0 {
-                page.header
+                leaf.geo.header
             } else {
-                page.height - page.footer - laid.height
+                leaf.geo.height - leaf.geo.footer - laid.height
             }
-            for b in 0..laid.fills.len() { draw_patch(mut current, laid.fills[b], page.left, top, height) }
+            for b in 0..laid.fills.len() { draw_patch(mut current, laid.fills[b], page.left + dx, top, height) }
             for i in 0..laid.lines.len() {
                 let line = laid.lines[i]
                 let y = height - points(top + line.y + line.raise + line.up)
-                replaced += draw_text(mut current, shown, laid.inks, line, w, page.left, y, library, mut used_fonts)
+                replaced += draw_text(mut current, shown, laid.inks, line, w, page.left + dx, y, library, mut used_fonts)
                 if line.start == 0 {
                     for m in 0..laid.marks.len() {
-                        if laid.marks[m].para == line.para { draw_mark(mut current, laid.marks[m], page.left + line.cell_x + line.shift, y, library, mut used_fonts) }
+                        if laid.marks[m].para == line.para { draw_mark(mut current, laid.marks[m], page.left + dx + line.cell_x + line.shift, y, library, mut used_fonts) }
                     }
                 }
             }
@@ -815,5 +829,5 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let images: Vec<PdfImage> = []
     let used = used_pictures(text)
     for i in 0..used.len() { images.push(pdf_image(text.sheet.pictures[used[i] - 1].data.view_of(), used[i])) }
-    Exported { data: write_file(pages, images, used_fonts, library, points(page.width), height), pages: count, replaced }
+    Exported { data: write_file(pages, images, used_fonts, library, sizes), pages: count, replaced }
 }

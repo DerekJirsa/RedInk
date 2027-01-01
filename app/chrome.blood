@@ -586,7 +586,7 @@ priv fn tabs_bar(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
 
 /// What the three Page Setup buttons offer. The choice in use is marked.
 priv fn setup_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, address: ui.Id) {
-    let now = s.page()
+    let now = s.caret_page()
     let which = s.menu
     let count: u64 = if which == MENU_MARGINS { 5 } else if which == MENU_ORIENT { 2 } else { 10 }
     let w: f32 = if which == MENU_ORIENT { 130.0 } else { 300.0 }

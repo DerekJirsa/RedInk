@@ -20,6 +20,10 @@ pub struct Line {
     pub h: f32 = 16.866,
     /// For a line of a table, where its row ends, if that is on the line's page.
     pub foot: f32 = 0.0,
+    /// How far the line was moved across to its page, which `shift` includes, and the
+    /// width of its section's text; 0 where pages are all alike.
+    pub inset: f32 = 0.0,
+    pub room: f32 = 0.0,
     /// Where the pen starts, from the left margin.
     pub indent: f32 = 0.0,
     /// How far alignment moves the whole line.
@@ -331,11 +335,12 @@ pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max
     for p in 0..paragraphs.len() {
         let length = paragraphs[p].len()
         let look = look_at(looks, p)
-        let limit = (if look.cell_w > 0.0 { look.cell_w } else { max }) - look.right
+        let across = if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { max }
+        let limit = across - look.right
         let start: u64 = 0
         loop {
-            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, if look.cell_w > 0.0 { look.cell_w } else { max }, w)
-            lines.push(finished(paragraphs, inks, look, limit, if look.cell_w > 0.0 { look.cell_w } else { max }, w, p, start, end, hard == 2u8))
+            let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w)
+            lines.push(finished(paragraphs, inks, look, limit, across, w, p, start, end, hard == 2u8))
             // A page break at the very end of a paragraph leaves nothing for another line.
             if hard == 0u8 && next >= length { break }
             start = next
@@ -599,7 +604,6 @@ priv fn hold(around: Around, line: Line, mut held: f32, mut held_page: u64) {
 }
 
 pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geometry, around: Around) -> Vec<Placed> {
-    let text_h = sheet.text_h
     let placed: Vec<Placed> = []
     let zones: Vec<Zone> = []
     // The room footnotes already take on page `held_page`.
@@ -615,6 +619,7 @@ pub fn paginate_around(mut lines: Vec<Line>, looks: Vec<ParaLook>, sheet: Geomet
     while i < lines.len() {
         let p = lines[i].para
         let look = look_at(looks, p)
+        let text_h = if look.deep > 0.0 { look.deep } else { sheet.text_h }
         let starts = i == 0 || lines[i - 1].para != p
         if look.row != 0 {
             let end = i + 1

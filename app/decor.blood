@@ -290,7 +290,7 @@ pub fn patches(looks: Vec<ParaLook>, lines: Vec<Line>, text_w: f32) -> Vec<Patch
         let f = look.frame
         let first = if look.first < 0.0 { look.first } else { 0.0 }
         let left = look.cell_x + look.left + first - BESIDE - f.left.space
-        let right = look.cell_x + (if look.cell_w > 0.0 { look.cell_w } else { text_w }) - look.right + BESIDE + f.right.space
+        let right = look.cell_x + (if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { text_w }) - look.right + BESIDE + f.right.space
         // Where the frame begins and ends on this page.
         let starts = lines[i].start == 0 && (p == 0 || !one_frame(looks[p - 1], look))
         let end = lines[j - 1].para

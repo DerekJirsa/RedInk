@@ -59,7 +59,7 @@ test "page setup is saved, read back, undone and left alone" {
     }
 }
 
-test "every section gets the new page, around what else it says" {
+test "only the body's own section gets the new page; the others keep theirs" {
     let start = new_docx(Rich.plain(["a"]))?
     let body = sheet_xml(start.view_of()).replace("<w:body>", "<w:body><w:p><w:pPr><w:sectPr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"100\" w:h=\"100\"/><w:cols w:space=\"720\"/></w:sectPr></w:pPr></w:p>")
     let archive = zip.Archive.from_bytes(start.view_of())?
@@ -67,8 +67,8 @@ test "every section gets the new page, around what else it says" {
     let two = zip.Archive.to_bytes(archive)
     let out = write_page(two.view_of(), PageSetup {}.turned(true))?
     let written = sheet_xml(out.view_of())
-    assert written.split("<w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar").len() == 3
-    assert written.contains("<w:type w:val=\"nextPage\"/><w:pgSz") && written.contains("/><w:cols w:space=\"720\"/></w:sectPr>")
+    assert written.split("<w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar").len() == 2
+    assert written.contains("<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"100\" w:h=\"100\"/><w:cols w:space=\"720\"/></w:sectPr>")
     // Nothing to change, nothing written.
     let same = write_page(out.view_of(), PageSetup {}.turned(true))?
     assert std.bytes.eq(same.view_of(), out.view_of())

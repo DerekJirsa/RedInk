@@ -46,7 +46,7 @@ priv fn laid_asides(text: Rich, room: f32) -> (Vec<Line>, Vec<Drawn>, Geometry) 
     let floats: Vec<Float> = []
     let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: helvetica_widths(), floats: floats, notes: rooms }
     let _ = paginate_around(mut lines, looks, sheet, around)
-    let drawn = drawn_notes(text, lines, looks, sheet, library, w)
+    let drawn = drawn_notes(text, lines, looks, sheet, [], library, w)
     let cards = comment_cards(text, lines, sheet, library, w)
     for i in 0..cards.len() {
         let card = Drawn { look: cards[i].look, page: cards[i].page, x: cards[i].x, y: cards[i].y, cx: cards[i].cx, paragraphs: cards[i].paragraphs.clone() }

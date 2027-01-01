@@ -49,7 +49,15 @@ priv fn column_at_caret(s: State) -> (f32, f32) {
     let page = s.view.page
     if s.view.lines.is_empty() { return (page.left, page.text_w) }
     let line = s.view.lines[line_of(s.view.lines, s.ed.caret)]
-    if line.cell_w > 0.0 { (page.left + line.cell_x, line.cell_w) } else { (page.left, page.text_w) }
+    // From the left edge of the paper the caret is on.
+    let left = page.left + line.inset - leaf_at(s.view.leaves, page, line.page).x
+    if line.cell_w > 0.0 { (left + line.cell_x, line.cell_w) } else { (left, if line.room > 0.0 { line.room } else { page.text_w }) }
+}
+
+/// The paper the caret is on.
+priv fn caret_leaf(s: State) -> Leaf {
+    if s.view.lines.is_empty() { return leaf_at(s.view.leaves, s.view.page, 0) }
+    leaf_at(s.view.leaves, s.view.page, s.view.lines[line_of(s.view.lines, s.ed.caret)].page)
 }
 
 /// Where a marker stands, in pixels at 100% from the left edge of the page.
@@ -77,7 +85,7 @@ priv fn nearest(x: f32) -> i64 {
 pub fn mark_from(s: State, mark: u8, x: f32) -> i64 {
     let (origin, span) = column_at_caret(s)
     let from = if mark == MARK_RIGHT { origin + span - x } else { x - origin }
-    let low = 0.0 - (if mark == MARK_RIGHT { s.view.page.width - origin - span } else { origin }) * 15.0
+    let low = 0.0 - (if mark == MARK_RIGHT { caret_leaf(s).geo.width - origin - span } else { origin }) * 15.0
     // A tab stop may stand at the margin itself.
     let high = if mark == MARK_TAB { span * 15.0 } else { (span - INCH * 0.25) * 15.0 }
     let at = from * 15.0
@@ -108,8 +116,9 @@ priv fn marker(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, mark: u8) {
 /// The ruler over the pages. `side` is the width of the side ruler left of them, `width`
 /// the page view's, and `lead` where the page's left edge is in that view.
 pub fn draw_top_ruler(s: State, mut v: ui.View<Msg>, side: f32, width: f32, lead: f32, zoom: f32) {
-    let page = s.view.page
-    let edge = side + lead
+    let leaf = caret_leaf(s)
+    let page = leaf.geo
+    let edge = side + lead + leaf.x * zoom
     let (origin, span) = column_at_caret(s)
     let whole_w = side + width
     let back = v.style(ui.Style { bg: .Some(ruled_grey(38u8)), clip_children: true })
@@ -274,9 +283,10 @@ priv fn on_ruler(s: State, held: u8, edge: f32, zoom: f32, first_x: f32, left_x:
 
 /// The ruler left of the pages, for the page in the middle of the view. It only shows.
 pub fn draw_side_ruler(s: State, mut v: ui.View<Msg>, room: f32, scroll: f32, zoom: f32) {
-    let page = s.view.page
+    let leaf = leaf_at(s.view.leaves, s.view.page, s.seen_page)
+    let page = leaf.geo
     // Where that page's top edge is in the view.
-    let edge = (VIEW_GAP + as_f32(s.seen_page) * (page.height + VIEW_GAP)) * zoom - scroll
+    let edge = leaf.top * zoom - scroll
     let back = v.style(ui.Style { bg: .Some(ruled_grey(38u8)), clip_children: true })
     let margin = v.style(ui.Style { bg: .Some(ruled_grey(110u8)) })
     let body = v.style(ui.Style { bg: .Some(ruled_grey(205u8)) })

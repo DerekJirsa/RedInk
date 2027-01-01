@@ -1,0 +1,191 @@
+namespace redink
+
+// Each section's own paper and margins (docs/word-analysis.md section 45). The text is laid
+// out as if on one stack of like pages, with each paragraph as wide as its section and each
+// page as deep; then everything is moved to where its own page is.
+
+/// The paper and margins a `w:sectPr` states; what it does not say comes from `base`.
+pub fn setup_of(section: str, base: PageSetup) -> PageSetup {
+    let page = base
+    let kids = children(section)
+    for i in 0..kids.len() {
+        let element = section[kids[i].start..kids[i].end].clone()
+        if kids[i].name == "pgSz" {
+            page.width = length_of(element, "w", page.width)
+            page.height = length_of(element, "h", page.height)
+        } else if kids[i].name == "pgMar" {
+            page.left = length_of(element, "left", page.left)
+            page.right = length_of(element, "right", page.right)
+            page.header_at = length_of(element, "header", page.header_at)
+            page.footer_at = length_of(element, "footer", page.footer_at)
+            page.gutter = length_of(element, "gutter", page.gutter)
+            if attr_of(element, "top") is .Some(value) {
+                page.top_fixed = value.starts_with("-")
+                page.top = length_of(element, "top", page.top)
+            }
+            if attr_of(element, "bottom") is .Some(value) {
+                page.bottom_fixed = value.starts_with("-")
+                page.bottom = length_of(element, "bottom", page.bottom)
+            }
+        }
+    }
+    page
+}
+
+/// A length in twentieths of a point; a minus sign, which fixes a margin, is left off.
+priv fn length_of(element: str, name: str, other: u64) -> u64 {
+    let value = attr_of(element, name) ?? ""
+    if value.is_empty() { return other }
+    let digits = if value.starts_with("-") { value[1..value.len()].clone() } else { value.clone() }
+    let found: Option<u64> = try std.num.parse_u64(digits)
+    found ?? other
+}
+
+/// The page of every section, and which section each paragraph is in.
+pub struct Plan {
+    pub pages: Vec<Geometry> = [],
+    pub of_para: Vec<u64> = [],
+}
+
+/// `last` is the body's own section, as it is set now.
+pub fn section_plan(text: Rich, last: PageSetup, heads: Heads, library: Vec<Family>) -> Plan {
+    let plan = Plan {}
+    let section: u64 = 0
+    for p in 0..text.paragraphs.len() {
+        plan.of_para.push(section)
+        let element = text.formats[text.styles[p][text.paragraphs[p].len()].to_u64()].section.clone()
+        if element.is_empty() { continue }
+        plan.pages.push(geometry(body_setup(setup_of(element, last), heads, library)))
+        section += 1
+    }
+    plan.pages.push(geometry(body_setup(last, heads, library)))
+    move plan
+}
+
+/// Gives each paragraph its section's width and depth. A change of paper starts a new page.
+pub fn fit_looks(plan: Plan, mut looks: Vec<ParaLook>, canon: Geometry) {
+    for p in 0..looks.len() {
+        let s = plan.of_para[p]
+        let page = plan.pages[s]
+        looks[p].area = if page.text_w == canon.text_w { 0.0 } else { page.text_w }
+        looks[p].deep = if page.text_h == canon.text_h { 0.0 } else { page.text_h }
+        if p + 1 < looks.len() && plan.of_para[p + 1] != s && looks[p].turn == 0u8 {
+            let next = plan.pages[plan.of_para[p + 1]]
+            if next.width != page.width || next.height != page.height {
+                looks[p].turn = 1u8
+                looks[p].hollow = false
+            }
+        }
+    }
+}
+
+/// One page as the window shows it.
+@derive(Copy)
+pub struct Leaf {
+    /// From the top of the view's contents, and from the left edge of the widest page.
+    pub top: f32,
+    pub x: f32,
+    /// Its section.
+    pub section: u64,
+    pub geo: Geometry,
+}
+
+/// The `count` pages: each is of the section its first line is in.
+pub fn leaves_of(plan: Plan, lines: Vec<Line>, count: u64) -> Vec<Leaf> {
+    let section_of: Vec<u64> = []
+    for _ in 0..count { section_of.push(plan.pages.len()) }
+    for i in 0..lines.len() {
+        let on = lines[i].page
+        if on < count && section_of[on] == plan.pages.len() { section_of[on] = plan.of_para[lines[i].para] }
+    }
+    let widest: f32 = 0.0
+    for i in 0..plan.pages.len() {
+        if plan.pages[i].width > widest { widest = plan.pages[i].width }
+    }
+    let out: Vec<Leaf> = []
+    let top = VIEW_GAP
+    let section: u64 = 0
+    for n in 0..count {
+        // A page with no line on it is like the one before.
+        if section_of[n] < plan.pages.len() { section = section_of[n] }
+        let geo = plan.pages[section]
+        out.push(Leaf { top: top, x: (widest - geo.width) * 0.5, section: section, geo: geo })
+        top += geo.height + VIEW_GAP
+    }
+    move out
+}
+
+/// Page `n`: one of `leaves`, or where there is none, one like `canon` in the stack.
+pub fn leaf_at(leaves: Vec<Leaf>, canon: Geometry, n: u64) -> Leaf {
+    if n < leaves.len() { return leaves[n] }
+    Leaf { top: VIEW_GAP + n.to_f64().to_f32() * (canon.height + VIEW_GAP), x: 0.0, section: 0, geo: canon }
+}
+
+/// The page at `down` from the top of the view's contents; the gap above a page is part of
+/// the one before.
+pub fn page_at(leaves: Vec<Leaf>, canon: Geometry, down: f32) -> u64 {
+    if leaves.is_empty() {
+        let past = down - VIEW_GAP
+        return if past > 0.0 { (past / (canon.height + VIEW_GAP)).to_f64().to_u64() } else { 0 }
+    }
+    let n: u64 = 0
+    while n + 1 < leaves.len() && leaves[n + 1].top <= down { n += 1 }
+    n
+}
+
+/// How far what was laid out for page `n` moves across and down. The window (`screen`)
+/// stacks the pages; a printed page stands alone.
+pub fn moved_by(leaves: Vec<Leaf>, canon: Geometry, n: u64, screen: bool) -> (f32, f32) {
+    let leaf = leaf_at(leaves, canon, n)
+    let dx = leaf.geo.left - canon.left
+    let dy = leaf.geo.top - canon.top
+    if !screen { return (dx, dy) }
+    let stacked = VIEW_GAP + n.to_f64().to_f32() * (canon.height + VIEW_GAP)
+    (dx + leaf.x, dy + leaf.top - stacked)
+}
+
+/// Moves the lines to their pages. The left margin is the line's section's own, also when
+/// it starts part of the way down a page.
+pub fn seat_lines(plan: Plan, leaves: Vec<Leaf>, canon: Geometry, mut lines: Vec<Line>, screen: bool) {
+    for i in 0..lines.len() {
+        let page = plan.pages[plan.of_para[lines[i].para]]
+        let leaf = leaf_at(leaves, canon, lines[i].page)
+        let (_, dy) = moved_by(leaves, canon, lines[i].page, screen)
+        let dx = page.left - canon.left + (if screen { leaf.x } else { 0.0 })
+        lines[i].shift += dx
+        lines[i].inset = dx
+        lines[i].room = page.text_w
+        lines[i].y += dy
+    }
+}
+
+/// Moves floating objects, notes, cards and change bars to their pages.
+pub fn seat_drawn(leaves: Vec<Leaf>, canon: Geometry, mut drawn: Vec<Drawn>, screen: bool) {
+    for i in 0..drawn.len() {
+        let (dx, dy) = moved_by(leaves, canon, drawn[i].page, screen)
+        // A comment's card stands right of the paper.
+        if drawn[i].look == DRAWN_CARD {
+            let leaf = leaf_at(leaves, canon, drawn[i].page)
+            drawn[i].x += leaf.x + leaf.geo.width - canon.width
+        } else {
+            drawn[i].x += dx
+        }
+        drawn[i].y += dy
+    }
+}
+
+pub fn seat_boxes(leaves: Vec<Leaf>, canon: Geometry, mut boxes: Vec<CellBox>, screen: bool) {
+    for i in 0..boxes.len() {
+        let (dx, dy) = moved_by(leaves, canon, boxes[i].page, screen)
+        boxes[i].x += dx
+        boxes[i].y += dy
+    }
+}
+
+pub fn seat_patches(leaves: Vec<Leaf>, canon: Geometry, mut patches: Vec<Patch>, screen: bool) {
+    for i in 0..patches.len() {
+        let (dx, dy) = moved_by(leaves, canon, patches[i].page, screen)
+        patches[i].x += dx
+        patches[i].y += dy
+    }
+}

@@ -228,3 +228,65 @@ test "no section break goes into a table" {
     e.insert_table(2, 2, 9000)
     assert !e.insert_section("")
 }
+
+// ---------- each section's own page (docs/evidence/experiment_section_pages.ps1)
+
+/// Three paragraphs, the first two each ending a section, and the layout of them.
+priv fn parted() -> Editor {
+    let e = three_parts()
+    e.place(Pos { para: 1, off: 0 }, false)
+    assert e.insert_section("")
+    e
+}
+
+test "a page change is for the caret's section, saved and read back" {
+    let e = parted()
+    // "first" and an empty paragraph with the break; the rest is the body's section.
+    e.place(Pos { para: 0, off: 0 }, false)
+    let end = e.section_end(0) ?? 99
+    e.set_section_page(end, PageSetup {}.turned(true))
+    assert setup_of(e.break_of(end), PageSetup {}).landscape()
+    assert !e.page.landscape()
+    let plan = section_plan(e.rich(), e.page, no_heads(), [])
+    assert plan.pages.len() == 2 && plan.pages[0].width == 1056.0 && plan.pages[1].width == 816.0
+    assert plan.of_para[end] == 0 && plan.of_para[end + 1] == 1
+    let data = new_docx(e.rich())?
+    let back = read_docx(data.view_of())?
+    assert setup_of(Editor.open_rich(back.rich()).break_of(end), PageSetup {}).landscape()
+    assert !back.page.landscape()
+    e.undo()
+    assert !setup_of(e.break_of(end), PageSetup {}).landscape()
+}
+
+test "lines move to where their own page and margins are" {
+    let e = parted()
+    let end = e.section_end(0) ?? 99
+    let wide = PageSetup {}.turned(true)
+    wide.left = 2880
+    e.set_section_page(end, wide)
+    let text = e.rich()
+    let canon = geometry(e.page)
+    let plan = section_plan(text, e.page, no_heads(), [])
+    let (looks, inks) = rich_looks(text)
+    fit_looks(plan, mut looks, canon)
+    let lines = wrap(text.paragraphs, inks, looks, canon.text_w, helvetica_widths())
+    paginate(mut lines, looks, canon.text_h)
+    let leaves = leaves_of(plan, lines, pages_used(lines, []))
+    assert leaves.len() == 2 && leaves[0].geo.width == 1056.0 && leaves[1].x == 120.0
+    assert leaves[1].top == leaves[0].top + 816.0 + VIEW_GAP
+    seat_lines(plan, leaves, canon, mut lines, true)
+    // 2 inches of margin on the wide page; the next page is centred under it.
+    let last = lines[lines.len() - 1]
+    assert lines[0].inset == 96.0 && lines[0].room == 1056.0 - 288.0
+    assert last.inset == 120.0 && last.page == 1
+}
+
+test "the PDF gives each page its own section's size" {
+    let e = parted()
+    let end = e.section_end(0) ?? 99
+    e.set_section_page(end, PageSetup {}.turned(true))
+    let made = export_pdf_on(e.rich(), e.page)
+    assert made.pages == 2
+    assert raw_has(made.data.view_of(), "/MediaBox [0 0 792.000 612.000]")
+    assert raw_has(made.data.view_of(), "/MediaBox [0 0 612.000 792.000]")
+}

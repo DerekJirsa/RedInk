@@ -1202,7 +1202,7 @@ pub fn Editor.arrow(mut e: Editor, forward: bool, word: bool, extend: bool) {
         e.place(if forward { to } else { from }, false)
         return
     }
-    let to = e.step(e.caret, forward, word)
+    let to = e.uncovered(e.step(e.caret, forward, word), forward)
     let beyond = e.beside_equation(to, forward)
     e.place(beyond, extend)
 }

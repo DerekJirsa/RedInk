@@ -39,7 +39,11 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [ ] Insert and update fields; shade them as Word does
 - [x] Next-page section breaks: show them and edit the paragraph that holds one (31)
 - [x] Insert section breaks (44)
-- [ ] Each section's own paper, margins and headers (44)
+- [x] Each section's own paper, orientation and margins (45)
+- [ ] Each section's own headers and footers (45)
+- [ ] Per-section pages (45): refit full-width tables when the page changes; footnotes, page-relative
+  floating objects and paragraph shading in sections unlike the last; top and bottom margins of a
+  continuous section
 - [x] Edit the paragraph a floating picture or text box hangs from; show them (32)
 - [x] Resize, move and delete pictures, inline and floating (42)
 - [ ] Insert floating objects and change wrapping; edit a text box's text
@@ -120,7 +124,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Page layout (26)
 
-- [ ] Page settings per section, section breaks and columns
+- [ ] Columns (page settings per section and section breaks are done, 44, 45)
 - [ ] Mirrored margins and setting the gutter; margins in centimetres
 - [ ] Dragging margins on the rulers
 
@@ -140,7 +144,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 ### Text and paragraphs (15 to 17)
 
 - [ ] Character-based indents, right-to-left text, distributed alignment
-- [ ] Columns, page settings of earlier sections
+- [ ] Columns
 - [ ] Lists: more bullet and number schemes, restart and continue, picture bullets, list styles
 
 ### Fonts and PDF (20)
@@ -153,7 +157,7 @@ These have automated tests or were built, but were not confirmed in a real windo
 - [ ] Resize columns to their contents; row height, shading, cell margins and alignment
 - [x] Merge and split cells; add and remove columns in merged tables (43)
 - [ ] Tables (43): split into rows, drag the left edge, resize pointer over borders, clip exact-height rows,
-  keep the caret out of merged-over cells, tables inside tables
+  tables inside tables
 - [ ] Crop, rotate and change the wrapping of pictures; nudge with the arrow keys; GIF, BMP and EMF (42)
 
 ### Clipboard and safety (11, 19)

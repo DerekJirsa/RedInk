@@ -289,6 +289,9 @@ pub struct ParaLook {
     pub row_exact: bool = false,
     /// How the cell stands in a vertical merge, as `merge_marks` says.
     pub merged: u8 = 0u8,
+    /// The width and depth of its section's text area, where not the usual; 0 for the usual.
+    pub area: f32 = 0.0,
+    pub deep: f32 = 0.0,
     pub cell_x: f32 = 0.0,
     pub cell_w: f32 = 0.0,
     /// How thick the cell's lines above and below are; a row takes that much more room.

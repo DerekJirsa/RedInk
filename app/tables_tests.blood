@@ -289,7 +289,8 @@ test "a row added inside a merged cell is part of it, and deleting its top row h
     e.merge_cells()
     e.place(Pos { para: 0, off: 0 }, false)
     e.add_row(false)
-    assert pr_of(e, e.caret.para).contains("<w:vMerge/>")
+    // The new cell under the merge is part of it; the caret passes on to the next.
+    assert pr_of(e, e.caret.para - 1).contains("<w:vMerge/>") && !e.covered(e.caret.para)
     e.undo()
     e.place(Pos { para: 2, off: 0 }, false)
     e.delete_row()
@@ -353,4 +354,21 @@ test "dragging a border trades width between two columns, and a row takes a heig
     let data = new_docx(e.rich())?
     let back = read_docx(data.view_of())?
     assert same_rich(back.rich(), e.rich())
+}
+
+test "the caret passes over the cells merged from above, as in Word" {
+    let e = nine()
+    spanning(mut e, 0, 3)
+    e.merge_cells()
+    // "a,d" stands over the rows; b, c, the covered cell, e, f follow.
+    assert e.covered(4) && e.merged_head(4) == 1
+    e.place(Pos { para: 3, off: 1 }, false)
+    e.arrow(true, false, false)
+    assert e.caret.para == 5 && e.caret.off == 0
+    e.arrow(false, false, false)
+    assert e.caret.para == 3 && e.caret.off == 1
+    e.tab(false)
+    assert e.paragraphs[e.caret.para] == "e"
+    e.tab(true)
+    assert e.paragraphs[e.caret.para] == "c"
 }

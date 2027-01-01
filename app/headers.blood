@@ -553,7 +553,7 @@ priv fn edit_section(body: str, refs: str, title_page: bool) -> str fails { Docx
 }
 
 /// `section` with the paper and margins of `page` in place of its own.
-priv fn with_page(section: str, page: PageSetup) -> str fails { DocxError } {
+pub fn with_page(section: str, page: PageSetup) -> str fails { DocxError } {
     let .Some(open_end) = find_from(section, ">", 0) else { fail DocxError.BadXml }
     // What a section lists after its paper and margins.
     let later: Vec<str> = ["paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
@@ -573,16 +573,10 @@ priv fn with_page(section: str, page: PageSetup) -> str fails { DocxError } {
     out
 }
 
-/// A copy of the .docx `data` on the paper and with the margins of `page`, in every
-/// section. A file that already has them is left byte for byte.
+/// A copy of the .docx `data` whose body's own section is on the paper and has the margins
+/// of `page`. The other sections keep theirs, as in Word.
 pub fn write_page(data: [u8], page: PageSetup) -> Vec<u8> fails { DocxError } {
     if read_docx(data)?.page == page { return data.to_vec() }
-    apply_page(data, page)?
-}
-
-/// `write_page` for a page the user changed: every section gets it, also when the last
-/// one already has it.
-pub fn apply_page(data: [u8], page: PageSetup) -> Vec<u8> fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
     let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
@@ -592,26 +586,18 @@ pub fn apply_page(data: [u8], page: PageSetup) -> Vec<u8> fails { DocxError } {
         let marks: Vec<str> = ["</w:body>"]
         text = put_before(text, marks, "<w:sectPr></w:sectPr>")
     }
-    let out = ""
-    let from: u64 = 0
-    loop {
-        let .Some(at) = find_from(text, "<w:sectPr", from) else { break }
-        let .Some(gt) = find_from(text, ">", at) else { fail DocxError.BadXml }
-        let section = ""
-        let after = gt + 1
-        if text[at..gt].ends_with("/") {
-            section = "${text[at..gt - 1]}></w:sectPr>"
-        } else {
-            let .Some(close) = find_from(text, "</w:sectPr>", gt) else { fail DocxError.BadXml }
-            section = text[at..close + 11].clone()
-            after = close + 11
-        }
-        out.push(text[from..at])
-        out.push(with_page(section, page)?)
-        from = after
+    let .Some(at) = find_last(text, "<w:sectPr", text.len()) else { fail DocxError.Unsupported }
+    let .Some(gt) = find_from(text, ">", at) else { fail DocxError.BadXml }
+    let section = ""
+    let after = gt + 1
+    if text[at..gt].ends_with("/") {
+        section = "${text[at..gt - 1]}></w:sectPr>"
+    } else {
+        let .Some(close) = find_from(text, "</w:sectPr>", gt) else { fail DocxError.BadXml }
+        section = text[at..close + 11].clone()
+        after = close + 11
     }
-    out.push(text[from..text.len()])
-    add_part(mut archive, path, out)?
+    add_part(mut archive, path, "${text[0..at]}${with_page(section, page)?}${text[after..text.len()]}")?
     zip.Archive.to_bytes(archive)
 }
 

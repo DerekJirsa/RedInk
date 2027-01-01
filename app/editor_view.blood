@@ -225,6 +225,8 @@ pub struct PageView {
     pub fills: Vec<Patch>,
     pub widths: Widths,
     pub page: Geometry,
+    /// Each page; empty where they are all like `page`.
+    pub leaves: Vec<Leaf> = [],
     pub words: u64,
     pub modified: bool,
     /// The headers and footers, laid out.
@@ -259,8 +261,9 @@ pub fn word_count(paragraphs: Vec<str>) -> u64 {
     count
 }
 
-priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geometry) -> PageView {
+priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geometry, plan: Plan) -> PageView {
     let (looks, inks) = rich_looks_in(text, fonts)
+    fit_looks(plan, mut looks, page)
     let widths = measure_widths(mut v, text.paragraphs, inks)
     let marks = list_marks(text, mut looks, inks, widths)
     let lines = wrap(text.paragraphs, inks, looks, page.text_w, widths)
@@ -283,7 +286,8 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let around = Around { paragraphs: text.paragraphs.clone(), inks: inks.clone(), widths: same_widths(widths), floats: floats, notes: rooms }
     let placed = paginate_around(mut lines, looks, page, around)
     let drawn = drawn_floats(text, around.floats, placed, page, fonts, widths)
-    let notes = drawn_notes(text, lines, looks, page, fonts, widths)
+    let leaves = leaves_of(plan, lines, pages_used(lines, drawn))
+    let notes = drawn_notes(text, lines, looks, page, leaves, fonts, widths)
     for i in 0..notes.len() { drawn.push(copy_drawn(notes[i])) }
     let cards = comment_cards(text, lines, page, fonts, widths)
     for i in 0..cards.len() { drawn.push(copy_drawn(cards[i])) }
@@ -294,9 +298,15 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let fills = cell_fills(boxes)
     let shaded = patches(looks, lines, page.text_w)
     for i in 0..shaded.len() { fills.push(shaded[i]) }
+    // Everything is laid out: now to where each page is.
+    leaves = leaves_of(plan, lines, pages_used(lines, drawn))
+    seat_boxes(leaves, page, mut boxes, true)
+    seat_patches(leaves, page, mut fills, true)
+    seat_drawn(leaves, page, mut drawn, true)
+    seat_lines(plan, leaves, page, mut lines, true)
     let tabbed = tab_marks(looks, text.paragraphs, inks, lines, widths)
     for i in 0..tabbed.len() { fills.push(tabbed[i]) }
-    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: word_count(without_deletions(text)), modified: false, stories: move stories }
+    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: move leaves, words: word_count(without_deletions(text)), modified: false, stories: move stories }
 }
 
 /// How far down its page a header or footer starts.
@@ -309,7 +319,8 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
     let heads = s.heads_now()
     let page = geometry(body_setup(s.page(), heads, s.fonts))
     let text = s.body_rich()
-    let body = page_view(mut v, text, s.fonts, page)
+    let plan = section_plan(text, s.page(), heads, s.fonts)
+    let body = page_view(mut v, text, s.fonts, page, plan)
     if s.hide_comments {
         let shown: Vec<Drawn> = []
         for i in 0..body.floats.len() {
@@ -334,25 +345,34 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
         // The header or footer is what is edited: its lines are placed on one page.
         let at = s.part - 1
         if s.part_page >= pages { s.part_page = pages - 1 }
-        let edited = page_view(mut v, s.ed.rich(), s.fonts, page)
+        let story = s.ed.rich()
+        let alone = section_plan(story, s.page(), heads, s.fonts)
+        let edited = page_view(mut v, story, s.fonts, page, alone)
         let shown = lay_story(s.ed.rich(), page, s.fonts, digits, edited.widths)
-        let down = story_top(heads, at, shown.height, page) - page.top
+        let leaf = leaf_at(body.leaves, page, s.part_page)
+        let (dx, dy) = moved_by(body.leaves, page, s.part_page, true)
+        // Down the page by that page's own height.
+        let down = story_top(heads, at, shown.height, leaf.geo) - leaf.geo.top + dy
         for i in 0..shown.lines.len() {
             shown.lines[i].page = s.part_page
             shown.lines[i].y += down
+            shown.lines[i].shift += dx
+            shown.lines[i].inset = dx
         }
         for i in 0..shown.boxes.len() {
             shown.boxes[i].page = s.part_page
+            shown.boxes[i].x += dx
             shown.boxes[i].y += down
         }
         for i in 0..shown.fills.len() {
             shown.fills[i].page = s.part_page
+            shown.fills[i].x += dx
             shown.fills[i].y += down
         }
         let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
         let widths = measure_widths(mut v, s.ed.paragraphs, inks)
         let floats: Vec<Drawn> = []
-        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, words: words, modified: modified, stories: move stories }
+        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories }
         s.behind = move body
     }
     s.stale = false
@@ -535,7 +555,7 @@ pub fn top_of(view: PageView, at: Pos, zoom: f32) -> u64 {
 }
 
 /// How far down page `p`, from 0, starts.
-pub fn page_top(view: PageView, p: u64, zoom: f32) -> u64 { whole(p.to_f64().to_f32() * (view.page.height + VIEW_GAP) * zoom) }
+pub fn page_top(view: PageView, p: u64, zoom: f32) -> u64 { whole((leaf_at(view.leaves, view.page, p).top - VIEW_GAP) * zoom) }
 
 pub fn scroll_for(at: f32, follow: bool, above: f32, under: f32, room: f32, most: f32) -> f32 {
     let to = at
@@ -548,20 +568,38 @@ pub fn scroll_for(at: f32, follow: bool, above: f32, under: f32, room: f32, most
 
 /// How far `x`, from the left margin, is outside the line's text area.
 priv fn outside(line: Line, text_w: f32, x: f32) -> f32 {
-    let left = line.cell_x
-    let right = if line.cell_w > 0.0 { left + line.cell_w } else { text_w }
+    let left = line.cell_x + line.inset
+    let right = if line.cell_w > 0.0 { left + line.cell_w } else { line.inset + (if line.room > 0.0 { line.room } else { text_w }) }
     if x < left { left - x } else if x > right { x - right } else { 0.0 }
 }
 
 /// The position under a point given relative to the view.
+/// The cell whose text shows at a point that lies in a cell merged from above; else 0.
+priv fn covered_head(s: State, across: f32, at: f32) -> u64 {
+    if s.part != 0 { return 0 }
+    let page = s.view.page
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = VIEW_GAP + cell.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + cell.y
+        if across >= cell.x && across < cell.x + cell.w && at >= top && at < top + cell.h && s.ed.covered(cell.para) {
+            return s.ed.cell(s.ed.merged_head(cell.para))
+        }
+    }
+    0
+}
+
 priv fn hit(s: State, f: Frame, x: f32, y: f32) -> Pos {
     let at = (y + f.scroll) / f.zoom
     let across = (x - f.lead) / f.zoom - s.view.page.left
     // The nearest line on screen: first by height, then by column.
     let best = if f.shown.is_empty() { 0 } else { f.shown[0] }
     let best_d: f32 = 1000000.0
+    // Under a cell merged downwards, the point is in the cell that holds the text.
+    let head = covered_head(s, across, at)
     for k in 0..f.shown.len() {
         let i = f.shown[k]
+        if s.view.lines[i].h == 0.0 { continue }
+        if head != 0 && s.ed.cell(s.view.lines[i].para) != head { continue }
         let top = line_y(s.view.lines[i], s.view.page)
         let under = top + s.view.lines[i].h
         let up = if at < top { top - at } else if at >= under { at - under + 0.01 } else { 0.0 }
@@ -624,7 +662,8 @@ priv fn next_line(s: State, i: u64, down: bool, x: f32) -> u64 {
     for k in 0..s.view.lines.len() {
         let top = line_y(s.view.lines[k], s.view.page)
         let gone = if down { top - here } else { here - top }
-        if gone < 1.0 { continue }
+        // A cell merged from above has no place for the caret.
+        if gone < 1.0 || s.view.lines[k].h == 0.0 { continue }
         let d = gone * 1000.0 + outside(s.view.lines[k], s.view.page.text_w, x)
         // A line in the right column wins over a nearer one beside it.
         let off = if outside(s.view.lines[k], s.view.page.text_w, x) > 0.0 { 100000.0 } else { 0.0 }
@@ -872,9 +911,11 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             if !note.is_empty() { return .Send(Msg.PickNote { key: move note, field: f.bar }) }
             // Which page the pointer is on, and whether in its top or bottom margin.
             let page = s.view.page
-            let down = (e.y + f.scroll) / f.zoom - VIEW_GAP
-            let on = if down > 0.0 { (down / (page.height + VIEW_GAP)).to_f64().to_u64() } else { 0 }
-            let inside = down - on.to_f64().to_f32() * (page.height + VIEW_GAP)
+            let down = (e.y + f.scroll) / f.zoom
+            let on = page_at(s.view.leaves, page, down)
+            let leaf = leaf_at(s.view.leaves, page, on)
+            let inside = down - leaf.top
+            let page = leaf.geo
             let margin = inside < page.top || inside > page.top + page.text_h
             let kind = if inside < page.top { HEADER } else { FOOTER }
             let editing = if s.part > FOOTER { FOOTER } else { HEADER }
@@ -1118,26 +1159,31 @@ priv fn draw_fills(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, pages:
     let z = f.zoom
     let n: u64 = 0
     for p in 0..pages {
-        let sheet = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP)
-        if (sheet + page.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let stacked = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top
+        let (dx, _) = moved_by(s.view.leaves, page, p, true)
         for i in 0..s.view.fills.len() {
             if s.view.fills[i].page != p { continue }
-            draw_fill(mut v, n, s.view.fills[i], page, sheet + page.top, z, s.dark_page)
+            draw_fill(mut v, n, s.view.fills[i], page, stacked, z, s.dark_page)
             n += 1
         }
         if s.part != 0 {
             for i in 0..s.behind.fills.len() {
                 if s.behind.fills[i].page != p { continue }
-                draw_fill(mut v, n, s.behind.fills[i], page, sheet + page.top, z, s.dark_page)
+                draw_fill(mut v, n, s.behind.fills[i], page, stacked, z, s.dark_page)
                 n += 1
             }
         }
         for part in 0..2u64 {
             let at = heads.story_for(part * FOOTER, p)
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
-            let top = story_top(heads, at, s.view.stories[at].height, page)
+            let top = story_top(heads, at, s.view.stories[at].height, leaf.geo)
             for i in 0..s.view.stories[at].fills.len() {
-                draw_fill(mut v, n, s.view.stories[at].fills[i], page, sheet + top, z, s.dark_page)
+                let patch = s.view.stories[at].fills[i]
+                patch.x += dx
+                draw_fill(mut v, n, patch, page, sheet + top, z, s.dark_page)
                 n += 1
             }
         }
@@ -1415,16 +1461,19 @@ priv fn draw_stories(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, page
     let total = "${pages}"
     let none: Vec<ui.ImageId> = []
     for p in 0..pages {
-        let sheet = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP)
-        if (sheet + page.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
         let label = number_text(heads.start + p, heads.number_style)
         for part in 0..2u64 {
             let at = heads.story_for(part * FOOTER, p)
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
-            let top = story_top(heads, at, s.view.stories[at].height, page)
+            let top = story_top(heads, at, s.view.stories[at].height, leaf.geo)
             let story = PageView { floats: [], lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
+            let (dx, _) = moved_by(s.view.leaves, page, p, true)
             for i in 0..story.lines.len() {
                 let line = story.lines[i]
+                line.shift += dx
                 v.col_ix(p * 4096 + at * 256 + i, ui.Box {}) { mut v =>
                     v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: (sheet + top + line.y) * z } })
                     v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
@@ -1467,12 +1516,16 @@ priv fn draw_edges(s: State, mut v: ui.View<Msg>, f: Frame, pages: u64) {
     let name = v.style(ui.Style { color: .Some(ui.Color.srgb(60u8, 120u8, 200u8, 1.0)), font: ui.Font.sized(11.0 * z, VIEW_FACE) })
     let kind = if s.part <= FOOTER { 0u64 } else { 1u64 }
     for p in 0..pages {
-        let sheet = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP)
-        if (sheet + page.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
-        let edge = sheet + (if kind == 0 { page.top } else { page.top + page.text_h })
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let edge = sheet + (if kind == 0 { leaf.geo.top } else { leaf.geo.top + leaf.geo.text_h })
         v.col_ix(p, ui.Box {}) { mut v =>
             v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: edge * z } })
-            v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: page.width * z }, h: ui.Sizing.Fixed { pt: 1.0 }, style: rule })
+            v.row("across", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: leaf.x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: leaf.geo.width * z }, h: ui.Sizing.Fixed { pt: 1.0 }, style: rule })
+            }
             v.text_box("name", if kind == 0 { "  Header" } else { "  Footer" }, ui.Sizing.Fixed { pt: 80.0 * z }, ui.Sizing.Fixed { pt: 15.0 * z }, name)
         }
     }
@@ -1487,9 +1540,13 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
     let side = if s.ruler { RULER } else { 0.0 }
     let width = if across - side - SCROLLBAR_W > 50.0 { across - side - SCROLLBAR_W } else { 50.0 }
     // A page wider than the view scrolls sideways, and has a bar for it.
-    let paper_w = page.width * z
+    let broadest = page.width
+    for i in 0..s.view.leaves.len() {
+        let across_it = s.view.leaves[i].geo.width + s.view.leaves[i].x * 2.0
+        if across_it > broadest { broadest = across_it }
+    }
     let markup: f32 = if s.commented() { MARKUP_W } else { 0.0 }
-    let sheet_w = (page.width + markup) * z
+    let sheet_w = (broadest + markup) * z
     let widest = if sheet_w + 2.0 * VIEW_GAP > width { sheet_w + 2.0 * VIEW_GAP - width } else { 0.0 }
     let under_bar = if widest > 0.0 { SCROLLBAR_W } else { 0.0 }
     let room = if tall_room - side - under_bar > LINE_H { tall_room - side - under_bar } else { LINE_H }
@@ -1498,16 +1555,18 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
     let count = s.view.lines.len()
     let pages = s.page_count()
     let heads = s.heads_now()
-    let tall = (pages.to_f64().to_f32() * (page.height + VIEW_GAP) + VIEW_GAP) * z
+    let bottom_leaf = leaf_at(s.view.leaves, page, pages - 1)
+    let tall = (bottom_leaf.top + bottom_leaf.geo.height + VIEW_GAP) * z
     let most = if tall > room { tall - room } else { 0.0 }
     let caret_line = line_of(s.view.lines, s.ed.caret)
     let at = s.view.lines[caret_line]
     // The first line of a page brings the page's edge with it.
-    let above = if at.y < 30.0 { line_y(at, page) - page.top - at.y - VIEW_GAP } else { line_y(at, page) - 4.0 }
+    let its = leaf_at(s.view.leaves, page, at.page)
+    let above = if line_y(at, page) - its.top - its.geo.top < 30.0 { its.top - VIEW_GAP } else { line_y(at, page) - 4.0 }
     let target = scroll_for(s.top.to_f64().to_f32(), s.follow, above * z, (line_y(at, page) + at.h + 4.0) * z, room, most)
     // What is drawn glides to where the view is going. Another zoom starts afresh.
     let scroll = clamped(v.spring("scroll${s.zoom}", target, motion.SNAP), most)
-    let middle = ((scroll + room * 0.5) / z / (page.height + VIEW_GAP)).to_f64().to_u64()
+    let middle = page_at(s.view.leaves, page, (scroll + room * 0.5) / z)
     s.seen_page = if middle < pages { middle } else { pages - 1 }
     let caret_x = exact_x(mut v, s.ed.paragraphs, s.view.inks, at, s.ed.caret.off, s.view.widths)
 
@@ -1577,15 +1636,18 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
       v.stack("content", ui.Box { w: ui.Sizing.Fixed { pt: if width - lead > 0.0 { width - lead } else { 0.0 } }, h: inside }) { mut v =>
         // The sheets that are at least partly on screen.
         v.stack("sheets", ui.Box { w: wide, h: inside }) { mut v =>
-            let sheet: f32 = VIEW_GAP * z
             for p in 0..pages {
-                if sheet + page.height * z >= scroll && sheet <= scroll + room {
+                let leaf = leaf_at(s.view.leaves, page, p)
+                let sheet = leaf.top * z
+                if sheet + leaf.geo.height * z >= scroll && sheet <= scroll + room {
                     v.col_ix(p, ui.Box {}) { mut v =>
                         v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: sheet } })
-                        v.rect("sheet", ui.Box { w: ui.Sizing.Fixed { pt: paper_w }, h: ui.Sizing.Fixed { pt: page.height * z }, style: paper })
+                        v.row("paper", ui.Box { h: ui.Sizing.Fixed { pt: leaf.geo.height * z } }) { mut v =>
+                            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: leaf.x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                            v.rect("sheet", ui.Box { w: ui.Sizing.Fixed { pt: leaf.geo.width * z }, h: ui.Sizing.Fixed { pt: leaf.geo.height * z }, style: paper })
+                        }
                     }
                 }
-                sheet += (page.height + VIEW_GAP) * z
             }
         }
         v.stack("floats_behind", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, true, wide) }

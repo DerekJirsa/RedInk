@@ -145,7 +145,7 @@ priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Optio
     e.styles = move styles
     e.props = move props
     let off = if kept && e.caret.off <= e.paragraphs[at].len() { e.caret.off } else { 0 }
-    e.go(Pos { para: at, off: off })
+    e.go(e.uncovered(Pos { para: at, off: off }, true))
 }
 
 // ---------- rows of slots
@@ -548,4 +548,39 @@ pub fn Editor.set_row_height(mut e: Editor, p: u64, height: u64) {
     let caret = e.caret
     let keep: Option<u64> = if caret.para >= open.from && caret.para < open.to { .Some(caret.para) } else { .None }
     e.lay_table(open, open.here, keep)
+}
+
+// ---------- the caret and merged cells (docs/evidence/experiment_merged_caret.ps1)
+
+/// True when paragraph `p` is in a cell merged from above, which Word never puts the caret in.
+pub fn Editor.covered(e: Editor, p: u64) -> bool {
+    let number = e.cell(p)
+    number != 0 && merge_of(e.sheet.tables.cells[number - 1].pr) == MERGE_GOES_ON
+}
+
+/// The last paragraph of the cell that the covered paragraph `p` is merged into.
+pub fn Editor.merged_head(e: Editor, p: u64) -> u64 {
+    if !e.covered(p) { return p }
+    let cell = e.cell(p) - 1
+    let table = e.sheet.tables.cells[cell].table
+    let col = e.sheet.tables.cells[cell].col
+    let q = p
+    while q > 0 && e.table_at(q - 1) is .Some(t) && t == table {
+        q -= 1
+        if e.sheet.tables.cells[e.cell(q) - 1].col == col && !e.covered(q) { return q }
+    }
+    p
+}
+
+/// `at`, or when it is in a covered cell the next place on, or back, that is not.
+pub fn Editor.uncovered(e: Editor, at: Pos, forward: bool) -> Pos {
+    if !e.covered(at.para) { return at }
+    let p = at.para
+    if forward {
+        while p + 1 < e.paragraphs.len() && e.covered(p) { p += 1 }
+        if !e.covered(p) { return Pos { para: p, off: 0 } }
+    }
+    while p > 0 && e.covered(p) { p -= 1 }
+    if e.covered(p) { return at }
+    Pos { para: p, off: e.paragraphs[p].len() }
 }

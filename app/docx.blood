@@ -806,10 +806,6 @@ pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
     }
     // A new file would take an equation as plain text.
     if !understood || !equations.is_empty() { other = true }
-    // Every page is laid out on the last section's paper.
-    for i in 0..formats.len() {
-        if !same_paper(formats[i].section, page) { other = true }
-    }
     let sheet = builtin_sheet()
     sheet.comments = comment_ranges(mut marks, paragraphs, mut styles, mut formats)
     sheet.last_start = move last_start

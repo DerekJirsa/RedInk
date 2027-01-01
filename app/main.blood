@@ -159,6 +159,12 @@ pub fn blank() -> State {
 pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || s.body_rich().sheet.tracking != s.saved.sheet.tracking || !s.heads_now().same(s.saved_heads) || s.page() != s.saved_page }
 
 /// The paper and margins of the body, whatever is being edited.
+/// The paper and margins of the section the caret is in.
+pub fn State.caret_page(s: State) -> PageSetup {
+    if s.part == 0 && s.ed.section_end(s.ed.caret.para) is .Some(p) { return setup_of(s.ed.break_of(p), s.page()) }
+    s.page()
+}
+
 pub fn State.page(s: State) -> PageSetup { if s.part == 0 { s.ed.page } else { s.body.page } }
 
 priv fn State.show(mut s: State, text: Rich) {
@@ -265,8 +271,7 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
     }
     let heads = s.heads_now()
     let headed = write_heads(body.view_of(), heads)?
-    // A break paragraph written from memory has the paper it was opened with.
-    let paged = if s.page() == s.opened_page { write_page(headed.view_of(), s.page())? } else { apply_page(headed.view_of(), s.page())? }
+    let paged = write_page(headed.view_of(), s.page())?
     let data = write_sections(paged.view_of(), text.sheet.last_start)?
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
@@ -694,12 +699,13 @@ pub fn change_page(mut s: State, page: PageSetup) {
         return
     }
     leave_story(mut s)
-    s.ed.set_page(page)
+    // As in Word, the change is for the section the caret is in.
+    if s.ed.section_end(s.ed.caret.para) is .Some(p) { s.ed.set_section_page(p, page) } else { s.ed.set_page(page) }
     s.follow = true
 }
 
 pub fn open_margins_bar(mut s: State) {
-    let p = s.page()
+    let p = s.caret_page()
     s.margin_text = [inches_text(p.top), inches_text(p.bottom), inches_text(p.left), inches_text(p.right), inches_text(p.header_at), inches_text(p.footer_at)]
     s.setting = true
     s.tabbing = false
@@ -709,7 +715,7 @@ pub fn open_margins_bar(mut s: State) {
 
 /// Takes what is typed into the margins bar. The bar stays when it cannot be used.
 pub fn apply_margins(mut s: State) {
-    let was = s.page()
+    let was = s.caret_page()
     let next = was
     let shown: Vec<str> = [inches_text(was.top), inches_text(was.bottom), inches_text(was.left), inches_text(was.right), inches_text(was.header_at), inches_text(was.footer_at)]
     for i in 0..s.margin_text.len() {

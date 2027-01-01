@@ -97,6 +97,28 @@ pub fn Editor.break_of(e: Editor, p: u64) -> str {
     e.formats[e.styles[p][e.paragraphs[p].len()].to_u64()].section.clone()
 }
 
+/// The paragraph whose break ends the section of paragraph `p`; none in the last section.
+pub fn Editor.section_end(e: Editor, p: u64) -> Option<u64> {
+    for q in p..e.paragraphs.len() {
+        if !e.break_of(q).is_empty() { return .Some(q) }
+    }
+    .None
+}
+
+/// Gives the section that ends with paragraph `p` the paper and margins of `page`.
+pub fn Editor.set_section_page(mut e: Editor, p: u64, page: PageSetup) {
+    let section = e.break_of(p)
+    // One written as a single tag is opened up first.
+    let opened = if section.ends_with("/>") { with_start(section, start_kind(section)) } else { section.clone() }
+    let .Ok(made) = try with_page(opened, page) else { return }
+    if made == section { return }
+    e.checkpoint(false)
+    let end = e.paragraphs[p].len()
+    let row = e.styles[p].clone()
+    row[end] = with_section(mut e.formats, row[end], made)
+    e.styles[p] = move row
+}
+
 /// The `w:type` of a section: empty means that it starts on the next page.
 pub fn start_kind(section: str) -> str {
     let kids = children(section)
@@ -122,22 +144,6 @@ pub fn without_references(section: str) -> str {
     }
     out.push(section[from..section.len()])
     out
-}
-
-/// True when `section` states the paper and margins of `page`, or does not say.
-pub fn same_paper(section: str, page: PageSetup) -> bool {
-    let kids = children(section)
-    for i in 0..kids.len() {
-        let element = section[kids[i].start..kids[i].end].clone()
-        if kids[i].name == "pgSz" {
-            if (attr_of(element, "w") ?? "${page.width}") != "${page.width}" { return false }
-            if (attr_of(element, "h") ?? "${page.height}") != "${page.height}" { return false }
-        } else if kids[i].name == "pgMar" {
-            if (attr_of(element, "left") ?? "${page.left}") != "${page.left}" { return false }
-            if (attr_of(element, "right") ?? "${page.right}") != "${page.right}" { return false }
-        }
-    }
-    true
 }
 
 /// Gives each paragraph that ends a section what it does to the pages.
@@ -226,7 +232,12 @@ pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
         e.styles[p] = move row
     } else {
         let body = if e.sheet.last_section.is_empty() { "<w:sectPr>${page_elements(e.page)}</w:sectPr>" } else { e.sheet.last_section.clone() }
-        copied = with_start(body, e.sheet.last_start)
+        // With the page as it is now, which may not be as the file said.
+        let started = with_start(body, e.sheet.last_start)
+        copied = match try with_page(started, e.page) {
+            .Ok(made) => made.clone(),
+            .Err(_) => started.clone(),
+        }
         e.sheet.last_start = kind.clone()
     }
     let anchors = e.anchors_of(at.para)
