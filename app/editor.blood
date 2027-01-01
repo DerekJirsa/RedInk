@@ -17,6 +17,7 @@ pub struct Snapshot {
     anchor: Pos,
     page: PageSetup,
     last_start: str,
+    last_section: str,
 }
 
 pub const UNDO_LIMIT: u64 = 200
@@ -414,7 +415,7 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
 }
 
 priv fn Editor.snapshot(e: Editor) -> Snapshot {
-    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone() }
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone(), last_section: e.sheet.last_section.clone() }
 }
 
 priv fn Editor.restore(mut e: Editor, s: Snapshot) {
@@ -426,6 +427,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.anchor = s.anchor
     e.page = s.page
     e.sheet.last_start = s.last_start.clone()
+    e.sheet.last_section = s.last_section.clone()
     e.typing = false
 }
 
@@ -443,7 +445,12 @@ fn Editor.checkpoint(mut e: Editor, typed: bool) {
 pub fn Editor.set_page(mut e: Editor, page: PageSetup) {
     if e.page == page { return }
     e.checkpoint(false)
+    let before = e.page.text_twips()
     e.page = page
+    // The body's own section is what follows the last break.
+    let from = e.paragraphs.len()
+    while from > 0 && e.break_of(from - 1).is_empty() { from -= 1 }
+    e.fit_tables(from, e.paragraphs.len(), before, page.text_twips())
 }
 
 pub fn Editor.undo(mut e: Editor) {
@@ -479,6 +486,8 @@ priv fn Editor.cut(mut e: Editor, from: Pos, to: Pos) {
         e.cut_across(from, to)
         return
     }
+    // Breaks in what goes leave their headers and footers to the section that stays.
+    e.keep_furniture(from.para, to.para)
     let head = e.paragraphs[from.para][0..from.off].clone()
     let tail = e.paragraphs[to.para][to.off..e.paragraphs[to.para].len()].clone()
     let row = part_of(e.styles[from.para], 0, from.off)

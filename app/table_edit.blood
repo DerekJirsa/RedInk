@@ -39,6 +39,8 @@ priv struct OpenTable {
     slots: Vec<TableSlot>,
     /// The slot the paragraph is in.
     here: u64,
+    /// The cells keep their own properties, wanted widths and all.
+    held: bool = false,
 }
 
 priv fn merge_of(pr: str) -> u8 {
@@ -103,7 +105,7 @@ priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Optio
     for k in 0..open.slots.len() {
         let slot = copy_table_slot(open.slots[k])
         let width = span_of(open.grid, slot.col, slot.span)
-        let cell = e.sheet.tables.add_cell(Cell { table: table, row: slot.row, col: slot.col, span: slot.span, pr: shaped_pr(slot.pr, width, slot.span, slot.merge) })
+        let cell = e.sheet.tables.add_cell(Cell { table: table, row: slot.row, col: slot.col, span: slot.span, pr: if open.held { slot.pr.clone() } else { shaped_pr(slot.pr, width, slot.span, slot.merge) } })
         if k == caret && !kept { at = paragraphs.len() }
         let blank = slot.paras.is_empty()
         let count = if blank { 1 } else { slot.paras.len() }
@@ -548,6 +550,99 @@ pub fn Editor.set_row_height(mut e: Editor, p: u64, height: u64) {
     let caret = e.caret
     let keep: Option<u64> = if caret.para >= open.from && caret.para < open.to { .Some(caret.para) } else { .None }
     e.lay_table(open, open.here, keep)
+}
+
+// ---------- fitting the page (docs/evidence/experiment_table_refit.ps1)
+
+/// What Word leaves an empty cell when it shrinks a table, in twentieths of a point.
+priv const LEAST_FITTED: u64 = 222
+
+/// The columns `wanted` in `room`: as they are when they fit, otherwise each gives up a
+/// share of the excess by how much it is above the least.
+pub fn squeezed(wanted: Vec<u64>, room: u64) -> Vec<u64> {
+    let all = span_of(wanted, 0, wanted.len())
+    if all <= room { return wanted.clone() }
+    let slack: u64 = 0
+    for i in 0..wanted.len() {
+        if wanted[i] > LEAST_FITTED { slack += wanted[i] - LEAST_FITTED }
+    }
+    let excess = if all - room < slack { all - room } else { slack }
+    let out: Vec<u64> = []
+    let seen: u64 = 0
+    let taken: u64 = 0
+    for i in 0..wanted.len() {
+        if wanted[i] > LEAST_FITTED { seen += wanted[i] - LEAST_FITTED }
+        let upto = if slack == 0 { 0 } else { excess * seen / slack }
+        out.push(wanted[i] - (upto - taken))
+        taken = upto
+    }
+    move out
+}
+
+priv fn number_in(element: str, name: str) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(attr_of(element, name) ?? "")
+    n ?? 0
+}
+
+/// The widths the cells ask for, and the grid's where no single cell says.
+priv fn wanted_widths(open: OpenTable) -> Vec<u64> {
+    let out = open.grid.clone()
+    for i in 0..open.slots.len() {
+        let col = open.slots[i].col
+        if open.slots[i].span != 1 || col >= out.len() { continue }
+        let width = child(open.slots[i].pr, "tcW")
+        if (attr_of(width, "type") ?? "dxa") == "dxa" && number_in(width, "w") > 0 { out[col] = number_in(width, "w") }
+    }
+    move out
+}
+
+/// Fits the table at paragraph `p` to text that had `before` room and now has `room`. As
+/// in Word, a fixed layout and a width in points stay, a percentage follows the text, and
+/// an automatic width shrinks to the text and grows back to what its cells ask for.
+priv fn Editor.fit_table(mut e: Editor, p: u64, before: u64, room: u64) {
+    let .Some(open) = e.open_table(p) else { return }
+    if (attr_of(child(open.pr, "tblLayout"), "type") ?? "") == "fixed" { return }
+    let width = child(open.pr, "tblW")
+    let kind = if width.is_empty() { "auto" } else { attr_of(width, "type") ?? "dxa" }
+    let have = span_of(open.grid, 0, open.grid.len())
+    let grid: Vec<u64> = []
+    if kind == "pct" && number_in(width, "w") > 0 {
+        // In fiftieths of a percent.
+        grid = fitted(open.grid, room * number_in(width, "w") / 5000)
+    } else if kind == "auto" || kind == "nil" {
+        let indent = number_in(child(open.pr, "tblInd"), "w")
+        if indent >= room || indent >= before { return }
+        let line = room - indent
+        // A table that neither sticks out nor filled the line stays as it is.
+        if have <= line && have + 20 < before - indent { return }
+        grid = squeezed(wanted_widths(open), line)
+        if have <= line && span_of(grid, 0, grid.len()) < have { return }
+    } else {
+        return
+    }
+    if span_of(grid, 0, grid.len()) == have { return }
+    open.grid = move grid
+    open.held = true
+    let caret = e.caret
+    let anchor = e.anchor
+    e.lay_table(open, 0, .None)
+    e.caret = caret
+    e.anchor = anchor
+}
+
+/// Fits the tables among the paragraphs `from..to`. The caller has made the undo step.
+pub fn Editor.fit_tables(mut e: Editor, from: u64, to: u64, before: u64, room: u64) {
+    if before == room { return }
+    let p = from
+    while p < to {
+        if e.table_at(p) is .None {
+            p += 1
+            continue
+        }
+        let (_, end) = e.table_range(p)
+        e.fit_table(p, before, room)
+        p = end
+    }
 }
 
 // ---------- the caret and merged cells (docs/evidence/experiment_merged_caret.ps1)

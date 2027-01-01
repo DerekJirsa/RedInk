@@ -90,6 +90,7 @@ pub enum Act {
     Pan { to: u64 },
     /// Edit the header, or with `FOOTER` the footer, that a page shows.
     Story { kind: u64, page: u64 },
+    LinkHeader,
     /// Go back from a header or footer to the body.
     Body,
     /// Add page numbers at the top or bottom of every page, `total` with their count.
@@ -229,8 +230,10 @@ pub struct PageView {
     pub leaves: Vec<Leaf> = [],
     pub words: u64,
     pub modified: bool,
-    /// The headers and footers, laid out.
+    /// The headers and footers, laid out: six for each section.
     pub stories: Vec<Laid>,
+    /// What each section shows.
+    pub sections: Vec<Shown> = [],
     /// The floating pictures and text boxes, where they are drawn.
     pub floats: Vec<Drawn>,
 }
@@ -311,7 +314,7 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
 
 /// How far down its page a header or footer starts.
 priv fn story_top(heads: Heads, at: u64, height: f32, page: Geometry) -> f32 {
-    if at < FOOTER { return page.header }
+    if heads.slot_of(at) < FOOTER { return page.header }
     page.height - page.footer - height
 }
 
@@ -329,15 +332,21 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
         body.floats = move shown
     }
     let pages = pages_used(body.lines, body.floats)
-    let digits = "${heads.start + pages}".len()
+    let digits = "${leaf_at(body.leaves, page, pages - 1).number}".len()
     let stories: Vec<Laid> = []
-    for i in 0..heads.stories.len() {
-        stories.push(lay_story(heads.stories[i].text, page, s.fonts, digits, body.widths))
+    let sections: Vec<Shown> = []
+    for n in 0..plan.shown.len() {
+        for i in 0..STORIES {
+            let at = plan.shown[n].slots[i]
+            stories.push(lay_story(heads.stories[at].text, plan.pages[n], s.fonts, digits, body.widths))
+        }
+        sections.push(Shown { slots: plan.shown[n].slots.clone(), title_page: plan.shown[n].title_page, number_style: plan.shown[n].number_style.clone() })
     }
     let words = body.words
     let modified = s.modified()
     if s.part == 0 {
         body.stories = move stories
+        body.sections = move sections
         body.modified = modified
         s.view = move body
         s.behind = empty_view()
@@ -345,11 +354,14 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
         // The header or footer is what is edited: its lines are placed on one page.
         let at = s.part - 1
         if s.part_page >= pages { s.part_page = pages - 1 }
-        let story = s.ed.rich()
-        let alone = section_plan(story, s.page(), heads, s.fonts)
-        let edited = page_view(mut v, story, s.fonts, page, alone)
-        let shown = lay_story(s.ed.rich(), page, s.fonts, digits, edited.widths)
         let leaf = leaf_at(body.leaves, page, s.part_page)
+        // As wide as the section whose page it is typed on.
+        let story = s.ed.rich()
+        let alone = Plan {}
+        alone.pages.push(leaf.geo)
+        for _ in 0..story.paragraphs.len() { alone.of_para.push(0) }
+        let edited = page_view(mut v, story, s.fonts, leaf.geo, alone)
+        let shown = lay_story(s.ed.rich(), leaf.geo, s.fonts, digits, edited.widths)
         let (dx, dy) = moved_by(body.leaves, page, s.part_page, true)
         // Down the page by that page's own height.
         let down = story_top(heads, at, shown.height, leaf.geo) - leaf.geo.top + dy
@@ -372,7 +384,7 @@ priv fn relayout(mut s: State, mut v: ui.View<Msg>) {
         let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
         let widths = measure_widths(mut v, s.ed.paragraphs, inks)
         let floats: Vec<Drawn> = []
-        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories }
+        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories, sections: move sections }
         s.behind = move body
     }
     s.stale = false
@@ -918,7 +930,7 @@ priv fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             let page = leaf.geo
             let margin = inside < page.top || inside > page.top + page.text_h
             let kind = if inside < page.top { HEADER } else { FOOTER }
-            let editing = if s.part > FOOTER { FOOTER } else { HEADER }
+            let editing = if s.part != 0 && s.heads.slot_of(s.part - 1) >= FOOTER { FOOTER } else { HEADER }
             let here = s.part != 0 && margin && kind == editing && on == s.part_page
             if clicks == 2u32 && margin && !here && inside >= 0.0 && inside <= page.height {
                 return .Send(Msg.Edit { top: top, act: Act.Story { kind: kind, page: on } })
@@ -1176,12 +1188,15 @@ priv fn draw_fills(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, pages:
                 n += 1
             }
         }
+        if leaf.section >= s.view.sections.len() { continue }
         for part in 0..2u64 {
-            let at = heads.story_for(part * FOOTER, p)
+            let slot = heads.slot_on(s.view.sections[leaf.section], part * FOOTER, leaf.first, leaf.number)
+            let at = s.view.sections[leaf.section].slots[slot]
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
-            let top = story_top(heads, at, s.view.stories[at].height, leaf.geo)
-            for i in 0..s.view.stories[at].fills.len() {
-                let patch = s.view.stories[at].fills[i]
+            let laid = leaf.section * STORIES + slot
+            let top = story_top(heads, at, s.view.stories[laid].height, leaf.geo)
+            for i in 0..s.view.stories[laid].fills.len() {
+                let patch = s.view.stories[laid].fills[i]
                 patch.x += dx
                 draw_fill(mut v, n, patch, page, sheet + top, z, s.dark_page)
                 n += 1
@@ -1464,12 +1479,15 @@ priv fn draw_stories(s: State, mut v: ui.View<Msg>, heads: Heads, f: Frame, page
         let leaf = leaf_at(s.view.leaves, page, p)
         let sheet = leaf.top
         if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
-        let label = number_text(heads.start + p, heads.number_style)
+        if leaf.section >= s.view.sections.len() { continue }
+        let label = number_text(leaf.number, s.view.sections[leaf.section].number_style)
         for part in 0..2u64 {
-            let at = heads.story_for(part * FOOTER, p)
+            let slot = heads.slot_on(s.view.sections[leaf.section], part * FOOTER, leaf.first, leaf.number)
+            let at = s.view.sections[leaf.section].slots[slot]
             if !heads.stories[at].used || (s.part == at + 1 && s.part_page == p) { continue }
-            let top = story_top(heads, at, s.view.stories[at].height, leaf.geo)
-            let story = PageView { floats: [], lines: s.view.stories[at].lines.clone(), inks: s.view.stories[at].inks.clone(), marks: s.view.stories[at].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
+            let laid = leaf.section * STORIES + slot
+            let top = story_top(heads, at, s.view.stories[laid].height, leaf.geo)
+            let story = PageView { floats: [], lines: s.view.stories[laid].lines.clone(), inks: s.view.stories[laid].inks.clone(), marks: s.view.stories[laid].marks.clone(), boxes: [], fills: [], widths: Widths { advance: s.view.widths.advance.clone(), other: s.view.widths.other }, page: page, words: 0, modified: false, stories: [] }
             let (dx, _) = moved_by(s.view.leaves, page, p, true)
             for i in 0..story.lines.len() {
                 let line = story.lines[i]
@@ -1688,7 +1706,9 @@ pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32,
             v.stack("behind", ui.Box { w: wide, h: inside }) { mut v => draw_behind(s, mut v, frame, wide) }
             v.stack("edges", ui.Box { w: wide, h: inside }) { mut v => draw_edges(s, mut v, frame, pages) }
         }
-        let label = number_text(heads.start + s.part_page, heads.number_style)
+        let edited = leaf_at(s.view.leaves, page, s.part_page)
+        let style = if edited.section < s.view.sections.len() { s.view.sections[edited.section].number_style.clone() } else { "" }
+        let label = number_text(edited.number, style)
         let total = "${pages}"
         for row in 0..frame.shown.len() {
             let at = frame.shown[row]

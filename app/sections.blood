@@ -117,6 +117,67 @@ pub fn Editor.set_section_page(mut e: Editor, p: u64, page: PageSetup) {
     let row = e.styles[p].clone()
     row[end] = with_section(mut e.formats, row[end], made)
     e.styles[p] = move row
+    let from = p
+    while from > 0 && e.break_of(from - 1).is_empty() { from -= 1 }
+    e.fit_tables(from, p + 1, setup_of(section, e.page).text_twips(), page.text_twips())
+}
+
+/// Which section, from 0, paragraph `p` is in.
+pub fn Editor.section_number(e: Editor, p: u64) -> u64 {
+    let n: u64 = 0
+    for q in 0..p {
+        if !e.break_of(q).is_empty() { n += 1 }
+    }
+    n
+}
+
+/// Gives section `n` the `w:sectPr` `made`, as part of the step being made.
+priv fn Editor.put_section(mut e: Editor, n: u64, made: str) {
+    let seen: u64 = 0
+    for p in 0..e.paragraphs.len() {
+        if e.break_of(p).is_empty() { continue }
+        if seen == n {
+            let end = e.paragraphs[p].len()
+            let row = e.styles[p].clone()
+            row[end] = with_section(mut e.formats, row[end], made)
+            e.styles[p] = move row
+            return
+        }
+        seen += 1
+    }
+    e.sheet.last_section = made.clone()
+}
+
+/// Changes the `w:sectPr` of section `n`, as one step to undo.
+pub fn Editor.set_section(mut e: Editor, n: u64, made: str) {
+    e.checkpoint(false)
+    e.put_section(n, made)
+}
+
+/// Before the paragraphs `from..to` lose their end marks: what the sections that end in
+/// them name, and the one that stays does not, is handed to that one, as Word keeps it
+/// showing.
+pub fn Editor.keep_furniture(mut e: Editor, from: u64, to: u64) {
+    let slots: Vec<str> = []
+    for _ in 0..STORIES { slots.push("") }
+    let any = false
+    for p in from..to {
+        let refs = own_refs(e.break_of(p))
+        for r in 0..refs.len() {
+            slots[refs[r].slot] = refs[r].id.clone()
+            any = true
+        }
+    }
+    if !any { return }
+    let stays = e.section_number(to)
+    let kept = if e.section_end(to) is .Some(p) { e.break_of(p) } else { e.sheet.last_section.clone() }
+    let own = own_refs(kept)
+    for r in 0..own.len() { slots[own[r].slot] = own[r].id.clone() }
+    let elements = ""
+    for slot in 0..STORIES {
+        if !slots[slot].is_empty() { elements.push(reference_element(slot, slots[slot])) }
+    }
+    e.put_section(stays, with_refs(kept, elements))
 }
 
 /// The `w:type` of a section: empty means that it starts on the next page.
@@ -227,7 +288,7 @@ pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
         copied = e.break_of(p)
         let end = e.paragraphs[p].len()
         let row = e.styles[p].clone()
-        let turned = with_start(copied, kind)
+        let turned = with_start(carried_on(copied), kind)
         row[end] = with_section(mut e.formats, row[end], turned)
         e.styles[p] = move row
     } else {
@@ -239,6 +300,7 @@ pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
             .Err(_) => started.clone(),
         }
         e.sheet.last_start = kind.clone()
+        e.sheet.last_section = carried_on(e.sheet.last_section)
     }
     let anchors = e.anchors_of(at.para)
     let paragraphs: Vec<str> = []

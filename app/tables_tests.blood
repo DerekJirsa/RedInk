@@ -372,3 +372,68 @@ test "the caret passes over the cells merged from above, as in Word" {
     e.tab(true)
     assert e.paragraphs[e.caret.para] == "c"
 }
+
+// ---------- fitting the page (docs/evidence/experiment_table_refit.ps1)
+
+priv fn fit_widths(e: Editor) -> str {
+    let out = ""
+    let grid = e.sheet.tables.list[e.table_at(1) ?? 99].grid.clone()
+    for i in 0..grid.len() { out.push("${grid[i]},") }
+    out
+}
+
+test "columns that stick out give up a share of the excess, as Word measured" {
+    let wanted: Vec<u64> = [1200, 2000, 6160]
+    let narrow = squeezed(wanted, 5750)
+    assert narrow[0] == 794 && narrow[1] == 1262 && narrow[2] == 3694
+    let roomy = squeezed(wanted, 12000)
+    assert roomy[0] == 1200 && roomy[2] == 6160
+}
+
+test "an automatic table shrinks with its page and grows back, in one step to undo" {
+    let e = nine()
+    let wide = e.page
+    let full = fit_widths(e)
+    assert full == "3000,3000,3000,"
+    let tight = wide
+    tight.left = 3240
+    tight.right = 3240
+    e.caret = Pos { para: 2, off: 0 }
+    e.anchor = e.caret
+    e.set_page(tight)
+    assert span_of(e.sheet.tables.list[e.table_at(2) ?? 0].grid, 0, 3) == 5760
+    assert e.caret.para == 2
+    // What the cells ask for is kept, so the table can grow back.
+    assert pr_of(e, 1).contains("w:w=\"3000\"")
+    e.set_page(wide)
+    assert fit_widths(e) == full
+    e.undo()
+    e.undo()
+    assert fit_widths(e) == full && e.page == wide
+}
+
+test "a table narrower than the line, in points or of fixed layout, keeps its widths" {
+    let e = typed_with("")
+    e.insert_table(2, 2, 2400)
+    let small = fit_widths(e)
+    let tight = e.page
+    tight.left = 3240
+    tight.right = 3240
+    e.set_page(tight)
+    assert fit_widths(e) == small
+    for pr in ["<w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/></w:tblPr>", "<w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr>"] {
+        let other = nine()
+        other.sheet.tables.list[other.table_at(1) ?? 0].pr = pr.clone()
+        let before = fit_widths(other)
+        other.set_page(tight)
+        assert fit_widths(other) == before
+    }
+}
+
+test "a percentage width follows the text" {
+    let e = nine()
+    e.sheet.tables.list[e.table_at(1) ?? 0].pr = "<w:tblPr><w:tblW w:w=\"2500\" w:type=\"pct\"/></w:tblPr>"
+    let turned = e.page.turned(true)
+    e.set_page(turned)
+    assert span_of(e.sheet.tables.list[e.table_at(1) ?? 0].grid, 0, 3) == 6480
+}

@@ -1626,10 +1626,80 @@ section shown together; each one turned in turn and saved, and Word read the oth
 
 Limits:
 
-- Headers and footers are still shared by all sections, laid out at the last section's width.
-- Tables keep their column widths when the page changes, so a full-width table can stick out. Word
-  narrows an auto-fit one.
+- Headers and footers for each section: section 47.
+- Tables are fitted to the new page (section 46).
 - In a section unlike the last one: footnotes use the last section's width, floating objects placed from
   the page are approximate, and paragraph shading may be offset in a continuous section.
 - A continuous section with other top and bottom margins uses its own page depth from the break on.
 - Columns of earlier sections are not shown.
+
+## 46. Fitting tables to the page (2027-01-01)
+
+### What Word does
+
+Behaviour (`evidence/experiment_table_refit.ps1`), after a change of orientation or margins:
+
+- A fixed layout (`w:tblLayout w:type="fixed"`) and a table width in points keep their columns.
+- A percentage width follows the text width.
+- An automatic width: the cells' `w:tcW` is what is wanted and stays; `w:gridCol` is what is laid out.
+  Columns that fit are as wanted, also when there is room to spare. Columns that do not fit each give up a
+  share of the excess in proportion to their width above about 222 twips: 60, 100 and 308 pt in 288 pt of
+  text became 794, 1262 and 3694 twips. They grow back when the room returns.
+- `Cell.Width` in the object model can still report the old width; the saved grid is what to compare.
+
+### What RedInk does
+
+Margins, Orientation and Size refit the tables of the section they change, as one step to undo with the page
+(`app/table_edit.blood`, `fit_tables`). The same three cases, with the same arithmetic. A table narrower
+than the line that did not fill it before is left alone. Opening a file changes nothing.
+
+Tested: automated tests, including Word's numbers. In the real window: a landscape section with a table
+turned to portrait, and back; Word read 233.75 pt a column, as it makes them itself, then 323.75 pt again.
+
+Limits:
+
+- A column can be shrunk below its longest word. Word's auto-fit looks at the content; that was not
+  measured.
+- An indented table is fitted to the text width less the indent. This is assumed, not measured.
+- Tables in headers and footers are not fitted.
+
+## 47. Headers and footers for each section (2027-01-01)
+
+### What Word does
+
+Behaviour (`evidence/experiment_section_headers.ps1`):
+
+- Each of the six (header and footer; most pages, first, even) is linked or not by itself. A linked one is
+  simply not referenced by the section, which then shows the one before. The first section holds the
+  references everything else carries on with.
+- Typing in a linked header changes the section it comes from.
+- Unlinking writes a reference to a copy; linking again removes the reference and the copy is gone.
+- "Different first page" (`w:titlePg`) and a numbering restart (`w:pgNumType w:start`) belong to one
+  section. Numbering carries on from a restart into the sections after it.
+- A page shows the header of the section at its top, also when a continuous break is further down it.
+- A break inserted into a section leaves that section's references with the first part; the second is
+  linked.
+
+### What RedInk does
+
+- The six stories in `Heads` are the document's; a section overrides one by its own reference, which
+  travels with its `w:sectPr` on the break (`app/headers.blood`, `shown_by`).
+- Double-clicking a page's header edits the one that page shows. Link to Previous, in the Insert tab's
+  Close group, unlinks and links again, as one step to undo. The status bar names the section.
+- "Different first page" applies to the caret's section. Page numbers added from the ribbon also go into
+  the sections' own headers and footers.
+- Removing a break hands its references to the section that stays.
+- Saving writes each section's references, `w:titlePg` and `w:pgNumType`; unchanged files stay as they
+  were.
+
+Tested: automated tests. In the real window: section 2 of a two-section file unlinked, typed in and saved,
+and Word read section 1 unchanged. A three-section file made by Word, with its own header in section 2 and
+its own first page in section 3, was edited and saved, and Word read the same headers back.
+
+Limits:
+
+- No Previous or Next buttons, and no tags on the page naming the section.
+- Page number format and start are shown but cannot be set.
+- A restart on a continuous section that starts part of the way down a page counts from the next page it
+  heads. Neither this nor a different first page there was measured.
+- As before, Undo does not reach back into typing in a header once it is closed.

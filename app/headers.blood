@@ -22,16 +22,28 @@ pub struct Story {
     pub path: str = "",
     /// True when it holds content RedInk shows but cannot rewrite.
     pub locked: bool = false,
+    /// The relationship id a section's reference names it by.
+    pub id: str = "",
+    /// Which of the six a section shows it as.
+    pub slot: u64 = 0,
 }
 
+/// The headers and footers of the document. The first `STORIES` are the ones every section
+/// shows unless it has its own (docs/word-analysis.md section 47); the others are those.
 pub struct Heads {
     pub stories: Vec<Story>,
-    /// The first page has a header and footer of its own.
-    pub title_page: bool = false,
     /// Even pages have their own.
     pub even_odd: bool = false,
-    /// The number of the first page.
-    pub start: u64 = 1,
+}
+
+/// What one section says about its pages.
+pub struct Shown {
+    /// The story for each of the six, one of its own or the one before's.
+    pub slots: Vec<u64>,
+    /// Its first page has a header and footer of its own.
+    pub title_page: bool = false,
+    /// The number its first page starts again at.
+    pub start: Option<u64> = .None,
     /// How page numbers are written: the `w:fmt` of `w:pgNumType`.
     pub number_style: str = "",
 }
@@ -43,26 +55,70 @@ priv fn empty_text() -> Rich {
 
 pub fn no_heads() -> Heads {
     let slots: Vec<Story> = []
-    for _ in 0..STORIES { slots.push(Story { text: empty_text() }) }
+    for i in 0..STORIES { slots.push(Story { text: empty_text(), slot: i }) }
     Heads { stories: move slots }
+}
+
+priv fn copy_story(s: Story) -> Story {
+    Story { used: s.used, text: s.text.clone(), path: s.path.clone(), locked: s.locked, id: s.id.clone(), slot: s.slot }
 }
 
 pub fn Heads.duplicate(h: Heads) -> Heads {
     let slots: Vec<Story> = []
-    for i in 0..h.stories.len() {
-        slots.push(Story { used: h.stories[i].used, text: h.stories[i].text.clone(), path: h.stories[i].path.clone(), locked: h.stories[i].locked })
-    }
-    Heads { stories: move slots, title_page: h.title_page, even_odd: h.even_odd, start: h.start, number_style: h.number_style.clone() }
+    for i in 0..h.stories.len() { slots.push(copy_story(h.stories[i])) }
+    Heads { stories: move slots, even_odd: h.even_odd }
 }
 
-/// True when both would be written the same.
+/// The story with the reference id `id`.
+pub fn Heads.find(h: Heads, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..h.stories.len() {
+        if h.stories[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// True when both would be written the same, whatever the sections say.
 pub fn Heads.same(a: Heads, b: Heads) -> bool {
-    if a.title_page != b.title_page || a.even_odd != b.even_odd { return false }
+    if a.even_odd != b.even_odd || a.stories.len() != b.stories.len() { return false }
     for i in 0..a.stories.len() {
         if a.stories[i].used != b.stories[i].used { return false }
         if a.stories[i].used && !same_rich(a.stories[i].text, b.stories[i].text) { return false }
     }
     true
+}
+
+/// True when both would be written the same for a document with these sections: a
+/// section's own story that no section names any more does not count.
+pub fn Heads.same_for(a: Heads, b: Heads, sections: Vec<str>) -> bool {
+    if a.even_odd != b.even_odd { return false }
+    for i in 0..STORIES {
+        if a.stories[i].used != b.stories[i].used { return false }
+        if a.stories[i].used && !same_rich(a.stories[i].text, b.stories[i].text) { return false }
+    }
+    for s in 0..sections.len() {
+        let refs = own_refs(sections[s])
+        for r in 0..refs.len() {
+            if a.find(refs[r].id) is .Some(x) && x >= STORIES {
+                let .Some(y) = b.find(refs[r].id) else { return false }
+                if !same_rich(a.stories[x].text, b.stories[y].text) { return false }
+            }
+        }
+    }
+    true
+}
+
+/// `h` with the stories of `old` that it lacks, so that undo can name them again.
+pub fn Heads.keeping(h: Heads, old: Heads) -> Heads {
+    let out = h.duplicate()
+    for i in STORIES..old.stories.len() {
+        if out.find(old.stories[i].id) is .None {
+            let story = copy_story(old.stories[i])
+            story.path = ""
+            out.stories.push(move story)
+        }
+    }
+    out
 }
 
 /// True when any page shows a header or footer.
@@ -73,10 +129,151 @@ pub fn Heads.any(h: Heads) -> bool {
     false
 }
 
-/// The story that page `page`, from 0, shows: a header, or with `FOOTER` a footer.
-pub fn Heads.story_for(h: Heads, kind: u64, page: u64) -> u64 {
-    if h.title_page && page == 0 { return kind + FIRST_PAGE }
-    if h.even_odd && (h.start + page) % 2 == 0 { return kind + EVEN_PAGES }
+/// A header or footer reference of a section.
+pub struct Reference {
+    pub slot: u64,
+    pub id: str,
+}
+
+/// The header and footer references `section` has of its own.
+pub fn own_refs(section: str) -> Vec<Reference> {
+    let out: Vec<Reference> = []
+    let kids = children(section)
+    for i in 0..kids.len() {
+        if kids[i].name != "headerReference" && kids[i].name != "footerReference" { continue }
+        let element = section[kids[i].start..kids[i].end].clone()
+        let kind = if kids[i].name == "headerReference" { HEADER } else { FOOTER }
+        out.push(Reference { slot: story_number(kind, attr_of(element, "type") ?? "default"), id: attr_of(element, "id") ?? "" })
+    }
+    move out
+}
+
+/// The reference to `id` as story `slot`.
+pub fn reference_element(slot: u64, id: str) -> str {
+    let name = if slot >= FOOTER { "footer" } else { "header" }
+    let kind = slot % 3
+    let type_ = if kind == FIRST_PAGE { "first" } else if kind == EVEN_PAGES { "even" } else { "default" }
+    "<w:${name}Reference w:type=\"${type_}\" r:id=\"${id}\"/>"
+}
+
+/// A section written as one tag, opened up.
+priv fn as_pair(section: str) -> str {
+    if section.is_empty() { return "<w:sectPr></w:sectPr>" }
+    if !section.ends_with("/>") { return section.clone() }
+    let from: Option<u64> = try section.find(">")
+    if from is .Some(gt) && gt + 1 == section.len() { return "${section[0..section.len() - 2]}></w:sectPr>" }
+    section.clone()
+}
+
+/// `section` with `refs` as its header and footer references.
+pub fn with_refs(section: str, refs: str) -> str {
+    let whole = as_pair(section)
+    let kids = children(whole)
+    let rest = ""
+    for i in 0..kids.len() {
+        if kids[i].name == "headerReference" || kids[i].name == "footerReference" { continue }
+        rest.push(whole[kids[i].start..kids[i].end])
+    }
+    let gt = find_from(whole, ">", 0) ?? 0
+    "${whole[0..gt + 1]}${refs}${rest}</w:sectPr>"
+}
+
+/// The child of `section` called `name`, empty when it has none.
+pub fn section_child(section: str, name: str) -> str {
+    let kids = children(section)
+    for i in 0..kids.len() {
+        if kids[i].name == name { return section[kids[i].start..kids[i].end].clone() }
+    }
+    ""
+}
+
+/// `section` with `element` as its child called `name`, placed before the first of the
+/// children `later` that it has; with none when `element` is empty.
+pub fn with_section_child(section: str, name: str, element: str, later: Vec<str>) -> str {
+    let whole = as_pair(section)
+    let gt = find_from(whole, ">", 0) ?? 0
+    let out = whole[0..gt + 1].clone()
+    let placed = element.is_empty()
+    let kids = children(whole)
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !placed && later.contains(kids[i].name.clone()) {
+            out.push(element)
+            placed = true
+        }
+        out.push(whole[kids[i].start..kids[i].end])
+    }
+    if !placed { out.push(element) }
+    out.push("</w:sectPr>")
+    out
+}
+
+priv fn title_page_of(section: str) -> bool {
+    let element = section_child(section, "titlePg")
+    if element.is_empty() { return false }
+    let value = attr_of(element, "val") ?? "1"
+    !(value == "0" || value == "false" || value == "off")
+}
+
+/// `section` with "Different first page" set.
+pub fn with_title_page(section: str, on: bool) -> str {
+    let later: Vec<str> = ["textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    with_section_child(section, "titlePg", if on { "<w:titlePg/>" } else { "" }, later)
+}
+
+priv fn with_numbering(section: str, element: str) -> str {
+    let later: Vec<str> = ["cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    with_section_child(section, "pgNumType", element, later)
+}
+
+/// What a break inserted into `section` leaves for the part after it: nothing of its own,
+/// so that it carries on from the first part, as in Word.
+pub fn carried_on(section: str) -> str {
+    if section.is_empty() { return "" }
+    let out = with_refs(section, "")
+    let numbering = section_child(out, "pgNumType")
+    if numbering.is_empty() || attr_of(numbering, "start") is .None { return out }
+    let style = attr_of(numbering, "fmt") ?? ""
+    with_numbering(out, if style.is_empty() { "" } else { "<w:pgNumType w:fmt=\"${style}\"/>" })
+}
+
+/// The `w:sectPr` of each section of `text`, the body's own last.
+pub fn sections_of(text: Rich) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in 0..text.paragraphs.len() {
+        let element = text.formats[text.styles[p][text.paragraphs[p].len()].to_u64()].section.clone()
+        if !element.is_empty() { out.push(move element) }
+    }
+    out.push(text.sheet.last_section.clone())
+    move out
+}
+
+/// What each section shows.
+pub fn shown_by(heads: Heads, sections: Vec<str>) -> Vec<Shown> {
+    let slots: Vec<u64> = []
+    for i in 0..STORIES { slots.push(i) }
+    let out: Vec<Shown> = []
+    for s in 0..sections.len() {
+        let refs = own_refs(sections[s])
+        for r in 0..refs.len() {
+            if heads.find(refs[r].id) is .Some(at) { slots[refs[r].slot] = at }
+        }
+        let shown = Shown { slots: slots.clone(), title_page: title_page_of(sections[s]) }
+        let numbering = section_child(sections[s], "pgNumType")
+        if !numbering.is_empty() {
+            shown.number_style = attr_of(numbering, "fmt") ?? ""
+            if attr_of(numbering, "start") is .Some(value) { shown.start = .Some(number(value, 1)) }
+        }
+        out.push(move shown)
+    }
+    move out
+}
+
+/// Which of the six a page shows: a header, or with `FOOTER` a footer. `first` says that it
+/// is the first page of its section.
+pub fn Heads.slot_on(h: Heads, shown: Shown, kind: u64, first: bool, page_number: u64) -> u64 {
+    if shown.title_page && first { return kind + FIRST_PAGE }
+    if h.even_odd && page_number % 2 == 0 { return kind + EVEN_PAGES }
     kind
 }
 
@@ -341,7 +538,13 @@ pub fn sections(body: str) -> Vec<str> {
     loop {
         let .Some(at) = find_from(body, "<w:sectPr", from) else { break }
         let .Some(gt) = find_from(body, ">", at) else { break }
+        // Not another element whose name starts the same.
+        if body[at + 9..at + 10] != ">" && body[at + 9..at + 10] != " " && body[at + 9..at + 10] != "/" {
+            from = gt
+            continue
+        }
         if body[at..gt].ends_with("/") {
+            out.push(body[at..gt + 1].clone())
             from = gt
             continue
         }
@@ -468,32 +671,19 @@ pub fn read_heads(data: [u8]) -> Heads {
     let .Some(body) = part_text(archive, path) else { return heads }
     let sheet = sheet_of(archive, path)
 
-    // A section without a reference of its own carries on with the one before.
+    // The first section's are the ones the others carry on with.
     let found = sections(body)
-    let files: Vec<str> = []
-    for _ in 0..STORIES { files.push("") }
     for s in 0..found.len() {
-        let section = found[s]
-        let kids = children(section)
-        heads.title_page = false
-        for i in 0..kids.len() {
-            let element = section[kids[i].start..kids[i].end].clone()
-            if kids[i].name == "headerReference" || kids[i].name == "footerReference" {
-                let kind = if kids[i].name == "headerReference" { HEADER } else { FOOTER }
-                let slot = story_number(kind, attr_of(element, "type") ?? "default")
-                if target_of(archive, path, attr_of(element, "id") ?? "") is .Some(file) { files[slot] = file.clone() }
-            } else if kids[i].name == "titlePg" {
-                let value = attr_of(element, "val") ?? "1"
-                heads.title_page = !(value == "0" || value == "false" || value == "off")
-            } else if kids[i].name == "pgNumType" {
-                heads.number_style = attr_of(element, "fmt") ?? ""
-                heads.start = number(attr_of(element, "start") ?? "", 1)
-            }
+        let refs = own_refs(found[s])
+        for r in 0..refs.len() {
+            let slot = refs[r].slot
+            if s > 0 && heads.find(refs[r].id) is .Some(_) { continue }
+            let .Some(file) = target_of(archive, path, refs[r].id) else { continue }
+            let .Some(story) = read_story(archive, file, sheet) else { continue }
+            story.id = refs[r].id.clone()
+            story.slot = slot
+            if s == 0 { heads.stories[slot] = move story } else { heads.stories.push(move story) }
         }
-    }
-    for i in 0..STORIES {
-        if files[i].is_empty() { continue }
-        if read_story(archive, files[i], sheet) is .Some(slot) { heads.stories[i] = slot }
     }
     if related(archive, path, "/settings") is .Some(file) {
         if part_text(archive, file) is .Some(settings) {
@@ -513,43 +703,6 @@ priv fn put_before(text: str, marks: Vec<str>, more: str) -> str {
         if find_from(text, marks[i], 0) is .Some(at) { return "${text[0..at]}${more}${text[at..text.len()]}" }
     }
     "${text}${more}"
-}
-
-/// The body with `refs` added to its last section and the first-page switch set.
-priv fn edit_section(body: str, refs: str, title_page: bool) -> str fails { DocxError } {
-    if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
-    let text = body.clone()
-    if find_from(text, "<w:sectPr", 0) is .None {
-        let marks: Vec<str> = ["</w:body>"]
-        text = put_before(text, marks, "<w:sectPr></w:sectPr>")
-    }
-    let .Some(at) = find_last(text, "<w:sectPr", text.len()) else { fail DocxError.Unsupported }
-    let .Some(gt) = find_from(text, ">", at) else { fail DocxError.BadXml }
-    let section = ""
-    let after = gt + 1
-    if text[at..gt].ends_with("/") {
-        section = "${text[at..gt - 1]}></w:sectPr>"
-    } else {
-        let .Some(close) = find_from(text, "</w:sectPr>", gt) else { fail DocxError.BadXml }
-        section = text[at..close + 11].clone()
-        after = close + 11
-    }
-    // References come first in a section.
-    let .Some(open_end) = find_from(section, ">", 0) else { fail DocxError.BadXml }
-    section = "${section[0..open_end + 1]}${refs}${section[open_end + 1..section.len()]}"
-    let has = find_from(section, "<w:titlePg", 0)
-    if title_page && has is .None {
-        let marks: Vec<str> = ["<w:textDirection", "<w:bidi", "<w:rtlGutter", "<w:docGrid", "<w:printerSettings", "</w:sectPr>"]
-        section = put_before(section, marks, "<w:titlePg/>")
-    } else if !title_page && has is .Some(from) {
-        if find_from(section, "/>", from) is .Some(to) { section = "${section[0..from]}${section[to + 2..section.len()]}" }
-    }
-    let out = "${text[0..at]}${section}${text[after..text.len()]}"
-    if !refs.is_empty() && !out.contains("xmlns:r=") {
-        let .Some(root) = find_from(out, "<w:document", 0) else { fail DocxError.Unsupported }
-        out = "${out[0..root + 11]} xmlns:r=\"${RELATIONS}\"${out[root + 11..out.len()]}"
-    }
-    out
 }
 
 /// `section` with the paper and margins of `page` in place of its own.
@@ -625,9 +778,7 @@ priv fn set_even_odd(mut archive: zip.Archive, body_path: str, on: bool) fails {
     add_linked_part(mut archive, body_path, "settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml", "${RELATIONS}/settings", "rIdRedInkSettings", root)?
 }
 
-/// A copy of the .docx `data` whose body's own section starts as `last_start` says. When
-/// breaks were put in front of it, the first section is given its headers and footers,
-/// which the ones between then show too.
+/// A copy of the .docx `data` whose body's own section starts as `last_start` says.
 pub fn write_sections(data: [u8], last_start: str) -> Vec<u8> fails { DocxError } {
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
@@ -635,94 +786,171 @@ pub fn write_sections(data: [u8], last_start: str) -> Vec<u8> fails { DocxError 
     let all = sections(body)
     if all.is_empty() { return data.to_vec() }
     let last = all[all.len() - 1].clone()
-    let first = all[0].clone()
-    let changed = last.clone()
-    if start_kind(last) != last_start && !(last_start.is_empty() && start_kind(last) == "nextPage") {
-        changed = with_start(last, last_start)
-    }
-    let lent = ""
-    if all.len() > 1 {
-        let none = true
-        for i in 0..all.len() - 1 {
-            if all[i].contains("headerReference") || all[i].contains("footerReference") { none = false }
-        }
-        let kids = children(last)
-        if none {
-            for i in 0..kids.len() {
-                if kids[i].name == "headerReference" || kids[i].name == "footerReference" { lent.push(last[kids[i].start..kids[i].end]) }
-            }
-        }
-    }
-    if changed == last && lent.is_empty() { return data.to_vec() }
+    if start_kind(last) == last_start || (last_start.is_empty() && start_kind(last) == "nextPage") { return data.to_vec() }
     if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
-    let text = body.clone()
-    let .Some(at) = find_last(text, last, text.len()) else { fail DocxError.Unsupported }
-    text = "${text[0..at]}${changed}${text[at + last.len()..text.len()]}"
-    if !lent.is_empty() {
-        let .Some(from) = find_from(text, first, 0) else { fail DocxError.Unsupported }
-        let .Some(gt) = find_from(first, ">", 0) else { fail DocxError.BadXml }
-        let whole = if first[0..gt].ends_with("/") { "${first[0..gt - 1]}></w:sectPr>" } else { first.clone() }
-        let .Some(open) = find_from(whole, ">", 0) else { fail DocxError.BadXml }
-        let made = "${whole[0..open + 1]}${lent}${whole[open + 1..whole.len()]}"
-        if last.contains("<w:titlePg") && !made.contains("<w:titlePg") {
-            let marks: Vec<str> = ["<w:textDirection", "<w:bidi", "<w:rtlGutter", "<w:docGrid", "<w:printerSettings", "</w:sectPr>"]
-            made = put_before(made, marks, "<w:titlePg/>")
-        }
-        text = "${text[0..from]}${made}${text[from + first.len()..text.len()]}"
-    }
-    add_part(mut archive, path, text)?
+    let .Some(at) = find_last(body, last, body.len()) else { fail DocxError.Unsupported }
+    add_part(mut archive, path, "${body[0..at]}${with_start(last, last_start)}${body[at + last.len()..body.len()]}")?
     zip.Archive.to_bytes(archive)
 }
 
-/// A copy of the .docx `data` with the headers and footers in `heads`. Parts whose
-/// text did not change are left byte for byte.
-pub fn write_heads(data: [u8], heads: Heads) -> Vec<u8> fails { DocxError } {
+/// True when both sections name the same stories and say the same about their pages.
+priv fn same_furniture(a: str, b: str) -> bool {
+    let x = own_refs(a)
+    let y = own_refs(b)
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() {
+        let found = false
+        for k in 0..y.len() {
+            if x[i].slot == y[k].slot && x[i].id == y[k].id { found = true }
+        }
+        if !found { return false }
+    }
+    let m = section_child(a, "pgNumType")
+    let n = section_child(b, "pgNumType")
+    title_page_of(a) == title_page_of(b) && (attr_of(m, "start") ?? "") == (attr_of(n, "start") ?? "") && (attr_of(m, "fmt") ?? "") == (attr_of(n, "fmt") ?? "")
+}
+
+/// A copy of the .docx `data` with the headers and footers in `heads`, each section naming
+/// what `model` says it does: one `w:sectPr` a section, the first also given the stories
+/// the others carry on with. Parts whose text did not change are left byte for byte.
+pub fn write_heads(data: [u8], heads: Heads, model: Vec<str>) -> Vec<u8> fails { DocxError } {
     let was = read_heads(data)
-    if heads.same(was) { return data.to_vec() }
     let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
     let path = main_part(archive)?
-    let parts = path.split("/")
+    let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
     let folder = ""
+    let parts = path.split("/")
     for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
-    let refs = ""
 
-    for i in 0..STORIES {
-        if !heads.stories[i].used { continue }
-        let had = was.stories[i].used
-        if had && same_rich(heads.stories[i].text, was.stories[i].text) { continue }
-        if heads.stories[i].locked { fail DocxError.Unsupported }
-        let footer = i >= FOOTER
-        let tag = if footer { "ftr" } else { "hdr" }
-        let old = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:${tag} xmlns:w=\"${WORD_NS}\"><w:p/></w:${tag}>"
-        if had {
-            let .Some(found) = part_text(archive, was.stories[i].path) else { fail DocxError.Unsupported }
-            old = found.clone()
+    // The stories some section shows.
+    let needed: Vec<bool> = []
+    for i in 0..heads.stories.len() { needed.push(i < STORIES) }
+    for s in 0..model.len() {
+        let refs = own_refs(model[s])
+        for r in 0..refs.len() {
+            if heads.find(refs[r].id) is .Some(at) { needed[at] = true }
         }
-        let next = rewrite_story(old, heads.stories[i].text)?
-        let written = if had { was.stories[i].path.clone() } else { "" }
-        if had {
+    }
+    let ids: Vec<str> = []
+    let touched = false
+    let wanted = false
+    for i in 0..heads.stories.len() {
+        ids.push("")
+        if !needed[i] || !heads.stories[i].used { continue }
+        wanted = true
+        // The part the file has for it.
+        let old: Option<u64> = if i < STORIES {
+            if was.stories[i].used { .Some(i) } else { .None }
+        } else {
+            was.find(heads.stories[i].id)
+        }
+        if old is .Some(o) && same_rich(heads.stories[i].text, was.stories[o].text) {
+            ids[i] = was.stories[o].id.clone()
+            continue
+        }
+        if heads.stories[i].locked { fail DocxError.Unsupported }
+        let slot = heads.slot_of(i)
+        let footer = slot >= FOOTER
+        let tag = if footer { "ftr" } else { "hdr" }
+        let name = if footer { "footer" } else { "header" }
+        let written = ""
+        let id = heads.stories[i].id.clone()
+        if old is .Some(o) {
+            written = was.stories[o].path.clone()
+            id = was.stories[o].id.clone()
+        } else if !id.is_empty() && target_of(archive, path, id) is .Some(file) {
+            written = file.clone()
+        }
+        let part = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:${tag} xmlns:w=\"${WORD_NS}\"><w:p/></w:${tag}>"
+        if !written.is_empty() {
+            let .Some(found) = part_text(archive, written) else { fail DocxError.Unsupported }
+            part = found.clone()
+        }
+        let next = rewrite_story(part, heads.stories[i].text)?
+        if !written.is_empty() {
             add_part(mut archive, written, next)?
         } else {
-            let name = if footer { "footer" } else { "header" }
             let n: u64 = 1
             while part_text(archive, "${folder}${name}${n}.xml") is .Some(_) { n += 1 }
             let file = "${name}${n}.xml"
-            let id = "rIdRedInk${name}${n}"
+            if id.is_empty() { id = "rIdRedInk${name}${n}" }
             written = "${folder}${file}"
             add_linked_part(mut archive, path, file, if footer { FOOTER_TYPE } else { HEADER_TYPE }, "${RELATIONS}/${name}", id, next)?
-            let kind = i % 3
-            let type_ = if kind == FIRST_PAGE { "first" } else if kind == EVEN_PAGES { "even" } else { "default" }
-            refs.push("<w:${name}Reference w:type=\"${type_}\" r:id=\"${id}\"/>")
         }
         add_missing_styles(mut archive, path, heads.stories[i].text)?
         add_missing_lists(mut archive, path, heads.stories[i].text)?
         add_missing_links(mut archive, written, heads.stories[i].text)?
+        ids[i] = move id
+        touched = true
     }
 
-    if !refs.is_empty() || heads.title_page != was.title_page {
-        let .Some(body) = part_text(archive, path) else { fail DocxError.Unsupported }
-        add_part(mut archive, path, edit_section(body, refs, heads.title_page)?)?
+    // What each section names.
+    let text = part_text(archive, path) ?? body.clone()
+    let file = sections(text)
+    if file.len() + 1 == model.len() {
+        let marks: Vec<str> = ["</w:body>"]
+        text = put_before(text, marks, "<w:sectPr></w:sectPr>")
+        file = sections(text)
     }
-    if heads.even_odd != was.even_odd { set_even_odd(mut archive, path, heads.even_odd)? }
+    if file.len() != model.len() {
+        if wanted { fail DocxError.Unsupported }
+        return data.to_vec()
+    }
+    let out = ""
+    let from: u64 = 0
+    let changed = false
+    let named = false
+    for s in 0..model.len() {
+        let .Some(at) = find_from(text, file[s], from) else { fail DocxError.Unsupported }
+        let refs = own_refs(model[s])
+        let elements = ""
+        let covered: Vec<bool> = []
+        for _ in 0..STORIES { covered.push(false) }
+        for r in 0..refs.len() {
+            let id = refs[r].id.clone()
+            if heads.find(id) is .Some(story) && !ids[story].is_empty() { id = ids[story].clone() }
+            elements.push(reference_element(refs[r].slot, id))
+            covered[refs[r].slot] = true
+        }
+        if s == 0 {
+            for slot in 0..STORIES {
+                if !covered[slot] && !ids[slot].is_empty() { elements.push(reference_element(slot, ids[slot])) }
+            }
+        }
+        let made = with_refs(file[s], elements)
+        // A section never touched keeps what the file says.
+        if !model[s].is_empty() {
+            made = with_title_page(made, title_page_of(model[s]))
+            made = with_numbering(made, section_child(model[s], "pgNumType"))
+        }
+        if !same_furniture(made, file[s]) {
+            out.push(text[from..at])
+            out.push(made)
+            from = at + file[s].len()
+            changed = true
+            if !elements.is_empty() { named = true }
+        } else {
+            out.push(text[from..at + file[s].len()])
+            from = at + file[s].len()
+        }
+    }
+    out.push(text[from..text.len()])
+    if changed {
+        if body.contains("<w:sectPrChange") { fail DocxError.Unsupported }
+        if named && !out.contains("xmlns:r=") {
+            let .Some(root) = find_from(out, "<w:document", 0) else { fail DocxError.Unsupported }
+            out = "${out[0..root + 11]} xmlns:r=\"${RELATIONS}\"${out[root + 11..out.len()]}"
+        }
+        add_part(mut archive, path, out)?
+        touched = true
+    }
+    if heads.even_odd != was.even_odd {
+        set_even_odd(mut archive, path, heads.even_odd)?
+        touched = true
+    }
+    if !touched { return data.to_vec() }
     zip.Archive.to_bytes(archive)
 }
+
+/// Which of the six story `at` is shown as: a base story's own place says it.
+pub fn Heads.slot_of(h: Heads, at: u64) -> u64 { if at < STORIES { at } else { h.stories[at].slot } }

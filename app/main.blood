@@ -156,7 +156,7 @@ pub fn blank() -> State {
     State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
 }
 
-pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || s.body_rich().sheet.tracking != s.saved.sheet.tracking || !s.heads_now().same(s.saved_heads) || s.page() != s.saved_page }
+pub fn State.modified(s: State) -> bool { !same_rich(s.body_rich(), s.saved) || s.body_rich().sheet.tracking != s.saved.sheet.tracking || !s.heads_now().same_for(s.saved_heads, sections_of(s.body_rich())) || s.body_rich().sheet.last_section != s.saved.sheet.last_section || s.page() != s.saved_page }
 
 /// The paper and margins of the body, whatever is being edited.
 /// The paper and margins of the section the caret is in.
@@ -270,15 +270,18 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
         save_docx(s.original.view_of(), text)?
     }
     let heads = s.heads_now()
-    let headed = write_heads(body.view_of(), heads)?
+    let headed = write_heads(body.view_of(), heads, sections_of(text))?
     let paged = write_page(headed.view_of(), s.page())?
     let data = write_sections(paged.view_of(), text.sheet.last_start)?
     let again = read_docx(data.view_of())?
     if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
     let written = read_heads(data.view_of())
-    for i in 0..heads.stories.len() {
-        if !heads.stories[i].used { continue }
-        if !written.stories[i].used || !same_shown(written.stories[i].text, heads.stories[i].text) { fail DocxError.Unsupported }
+    if !written.keeping(heads).same_for(heads, sections_of(text)) {
+        // Formatting may be written differently: compare what is shown.
+        for i in 0..STORIES {
+            if !heads.stories[i].used { continue }
+            if !written.stories[i].used || !same_shown(written.stories[i].text, heads.stories[i].text) { fail DocxError.Unsupported }
+        }
     }
     data
 }
@@ -320,7 +323,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
                 s.status = "Not saved: the document could not be written"
                 return
             }
-            let .Ok(with_heads) = try write_heads(plain.view_of(), s.heads_now()) else {
+            let .Ok(with_heads) = try write_heads(plain.view_of(), s.heads_now(), sections_of(s.body_rich())) else {
                 s.status = "Not saved: the headers and footers could not be written"
                 return
             }
@@ -354,7 +357,7 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
     s.saved = s.body_rich()
     // What is on disk now names the parts its headers are in.
     let written = read_heads(s.original.view_of())
-    if s.part == 0 { s.heads = written.duplicate() } else { s.heads = s.heads_now() }
+    if s.part == 0 { s.heads = written.keeping(s.heads) } else { s.heads = s.heads_now() }
     s.saved_heads = move written
     s.saved_page = s.page()
     s.status = "Saved ${s.path}${note}"
@@ -458,6 +461,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             if s.part != 0 { s.ed.insert(if total { PAGES_FIELD } else { PAGE_FIELD }) }
         }
         .DifferentPages { even } => switch_pages(mut s, even),
+        .LinkHeader => switch_link(mut s),
         .Color { color } => {
             if color != "auto" { s.font_color = color.clone() }
             s.ed.set_color(color)

@@ -14,6 +14,12 @@ priv const MARGIN_SIDES: [u64; 4] = [1440, 720, 1080, 2880]
 
 pub fn PageSetup.landscape(p: PageSetup) -> bool { p.width > p.height }
 
+/// The room for text between the margins.
+pub fn PageSetup.text_twips(p: PageSetup) -> u64 {
+    let taken = p.left + p.right + p.gutter
+    if p.width > taken { p.width - taken } else { 0 }
+}
+
 /// The page on paper number `n` of `PAPER_NAMES`, the same way up.
 pub fn PageSetup.on_paper(p: PageSetup, n: u64) -> PageSetup {
     let out = p

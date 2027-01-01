@@ -57,15 +57,23 @@ pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, 
 
 /// The paper and margins the body gets: a tall header or footer pushes it away.
 pub fn body_setup(setup: PageSetup, heads: Heads, library: Vec<Family>) -> PageSetup {
+    let none: Vec<str> = [""]
+    let shown = shown_by(heads, none)
+    body_setup_of(setup, heads, shown[0], library)
+}
+
+/// `body_setup` for a section that shows `shown`.
+pub fn body_setup_of(setup: PageSetup, heads: Heads, shown: Shown, library: Vec<Family>) -> PageSetup {
     let page = geometry(setup)
     let widths = helvetica_widths()
     let above: f32 = 0.0
     let below: f32 = 0.0
-    for i in 0..heads.stories.len() {
-        if !heads.stories[i].used { continue }
+    for i in 0..STORIES {
+        let at = shown.slots[i]
+        if !heads.stories[at].used { continue }
         let kind = i % 3
-        if (kind == FIRST_PAGE && !heads.title_page) || (kind == EVEN_PAGES && !heads.even_odd) { continue }
-        let tall = lay_story(heads.stories[i].text, page, library, 2, widths).height
+        if (kind == FIRST_PAGE && !shown.title_page) || (kind == EVEN_PAGES && !heads.even_odd) { continue }
+        let tall = lay_story(heads.stories[at].text, page, library, 2, widths).height
         if i < FOOTER {
             if tall > above { above = tall }
         } else if tall > below {
@@ -128,7 +136,7 @@ priv fn fresh_story(s: State, kind: u64) -> Rich {
 
 /// The text of story `at`, or a fresh one.
 priv fn story_text(s: State, at: u64) -> Rich {
-    if s.heads.stories[at].used { s.heads.stories[at].text.clone() } else { fresh_story(s, if at < FOOTER { HEADER } else { FOOTER }) }
+    if s.heads.stories[at].used { s.heads.stories[at].text.clone() } else { fresh_story(s, if s.heads.slot_of(at) < FOOTER { HEADER } else { FOOTER }) }
 }
 
 /// Stops editing a header or footer and goes back to the body.
@@ -148,7 +156,10 @@ pub fn leave_story(mut s: State) {
 /// Starts editing the header, or with `FOOTER` the footer, that page `page` shows.
 pub fn enter_story(mut s: State, kind: u64, page: u64) {
     leave_story(mut s)
-    let at = s.heads.story_for(kind, page)
+    let leaf = leaf_at(s.view.leaves, s.view.page, page)
+    let shown = shown_by(s.heads, sections_of(s.ed.rich()))
+    let section = if leaf.section < shown.len() { leaf.section } else { shown.len() - 1 }
+    let at = shown[section].slots[s.heads.slot_on(shown[section], kind, leaf.first, leaf.number)]
     if s.heads.stories[at].locked {
         s.status = "This header or footer has content RedInk cannot edit yet"
         return
@@ -168,7 +179,68 @@ pub fn enter_story(mut s: State, kind: u64, page: u64) {
     s.goal = .None
     s.dragging = false
     let name = if kind == HEADER { "header" } else { "footer" }
-    s.status = "Editing the ${name}. Double-click the body or press Esc to go back."
+    let whose = if shown.len() == 1 { "" } else if section > 0 && !has_own(sections_of(s.body.rich())[section], s.heads.slot_of(at)) { " of section ${section + 1}, same as previous" } else { " of section ${section + 1}" }
+    s.status = "Editing the ${name}${whose}. Double-click the body or press Esc to go back."
+}
+
+/// True when `section` names a story of its own for `slot`.
+priv fn has_own(section: str, slot: u64) -> bool {
+    let refs = own_refs(section)
+    for i in 0..refs.len() {
+        if refs[i].slot == slot { return true }
+    }
+    false
+}
+
+/// The section whose pages are being worked on.
+pub fn State.section_here(s: State) -> u64 {
+    if s.part != 0 { return leaf_at(s.view.leaves, s.view.page, s.part_page).section }
+    s.ed.section_number(s.ed.caret.para)
+}
+
+/// What that section says about its pages.
+pub fn State.shown_here(s: State) -> Shown {
+    let shown = shown_by(s.heads, sections_of(s.body_rich()))
+    let n = s.section_here()
+    let at = if n < shown.len() { n } else { shown.len() - 1 }
+    Shown { slots: shown[at].slots.clone(), title_page: shown[at].title_page }
+}
+
+/// Whether the header or footer being edited is the one of the section before, and that can
+/// be changed. None when there is nothing before it.
+pub fn State.linked(s: State) -> Option<bool> {
+    if s.part == 0 { return .None }
+    let n = s.section_here()
+    let sections = sections_of(s.body.rich())
+    if n == 0 || n >= sections.len() { return .None }
+    .Some(!has_own(sections[n], s.heads.slot_of(s.part - 1)))
+}
+
+/// Word's "Link to Previous": off, the section gets a copy of what it was showing; on, its
+/// own is dropped and it shows the one before.
+pub fn switch_link(mut s: State) {
+    let .Some(linked) = s.linked() else { return }
+    let n = s.section_here()
+    let page = s.part_page
+    let at = s.part - 1
+    let slot = s.heads.slot_of(at)
+    leave_story(mut s)
+    let sections = sections_of(s.ed.rich())
+    let refs = own_refs(sections[n])
+    let elements = ""
+    for i in 0..refs.len() {
+        if refs[i].slot != slot { elements.push(reference_element(refs[i].slot, refs[i].id)) }
+    }
+    if linked {
+        let k: u64 = 1
+        while s.heads.find("rIdRedInkOwn${k}") is .Some(_) { k += 1 }
+        let id = "rIdRedInkOwn${k}"
+        let text = story_text(s, at)
+        elements.push(reference_element(slot, id))
+        s.heads.stories.push(Story { used: true, text: move text, id: move id, slot: slot })
+    }
+    s.ed.set_section(n, with_refs(sections[n], elements))
+    enter_story(mut s, if slot < FOOTER { HEADER } else { FOOTER }, page)
 }
 
 /// Adds a centred paragraph holding `line` to the footer, or with `HEADER` the header,
@@ -196,8 +268,12 @@ pub fn add_page_numbers(mut s: State, kind: u64, total: bool) {
         s.status = "This header or footer has content RedInk cannot edit yet"
         return
     }
-    add_line(mut s, kind, line)
-    if s.heads.even_odd && !s.heads.stories[kind + EVEN_PAGES].locked { add_line(mut s, kind + EVEN_PAGES, line) }
+    // Sections with their own get the number too.
+    for i in 0..s.heads.stories.len() {
+        let slot = s.heads.slot_of(i)
+        if slot != kind && !(s.heads.even_odd && slot == kind + EVEN_PAGES) { continue }
+        if !s.heads.stories[i].locked { add_line(mut s, i, line) }
+    }
     s.stale = true
     s.status = "Added page numbers"
 }
@@ -246,7 +322,15 @@ pub fn remove_page_numbers(mut s: State) {
 
 /// Switches "Different first page", or with `even` "Different odd and even pages".
 pub fn switch_pages(mut s: State, even: bool) {
+    let n = s.section_here()
     leave_story(mut s)
-    if even { s.heads.even_odd = !s.heads.even_odd } else { s.heads.title_page = !s.heads.title_page }
+    if even {
+        s.heads.even_odd = !s.heads.even_odd
+    } else {
+        let sections = sections_of(s.ed.rich())
+        let at = if n < sections.len() { n } else { sections.len() - 1 }
+        let on = shown_by(s.heads, sections)[at].title_page
+        s.ed.set_section(at, with_title_page(sections[at], !on))
+    }
     s.stale = true
 }

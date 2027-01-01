@@ -44,7 +44,7 @@ priv fn write_copy(s: State) -> bool needs { std.sys.Fs } {
         let .Ok(made) = try new_docx_for(s.body_rich(), s.page()) else { return false }
         text = made.clone()
     }
-    let .Ok(whole_file) = try write_heads(text.view_of(), s.heads_now()) else { return false }
+    let .Ok(whole_file) = try write_heads(text.view_of(), s.heads_now(), sections_of(s.body_rich())) else { return false }
     let .Ok(laid_out) = try write_page(whole_file.view_of(), s.page()) else { return false }
     let .Ok(sectioned) = try write_sections(laid_out.view_of(), s.body_rich().sheet.last_start) else { return false }
     text = sectioned.clone()

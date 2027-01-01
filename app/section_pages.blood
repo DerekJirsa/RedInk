@@ -45,20 +45,22 @@ priv fn length_of(element: str, name: str, other: u64) -> u64 {
 pub struct Plan {
     pub pages: Vec<Geometry> = [],
     pub of_para: Vec<u64> = [],
+    /// What each section's pages show at their top and foot.
+    pub shown: Vec<Shown> = [],
 }
 
 /// `last` is the body's own section, as it is set now.
 pub fn section_plan(text: Rich, last: PageSetup, heads: Heads, library: Vec<Family>) -> Plan {
-    let plan = Plan {}
+    let plan = Plan { shown: shown_by(heads, sections_of(text)) }
     let section: u64 = 0
     for p in 0..text.paragraphs.len() {
         plan.of_para.push(section)
         let element = text.formats[text.styles[p][text.paragraphs[p].len()].to_u64()].section.clone()
         if element.is_empty() { continue }
-        plan.pages.push(geometry(body_setup(setup_of(element, last), heads, library)))
+        plan.pages.push(geometry(body_setup_of(setup_of(element, last), heads, plan.shown[section], library)))
         section += 1
     }
-    plan.pages.push(geometry(body_setup(last, heads, library)))
+    plan.pages.push(geometry(body_setup_of(last, heads, plan.shown[section], library)))
     move plan
 }
 
@@ -88,6 +90,9 @@ pub struct Leaf {
     /// Its section.
     pub section: u64,
     pub geo: Geometry,
+    /// The number the page has, and whether it is the first of its section.
+    pub number: u64,
+    pub first: bool,
 }
 
 /// The `count` pages: each is of the section its first line is in.
@@ -105,11 +110,16 @@ pub fn leaves_of(plan: Plan, lines: Vec<Line>, count: u64) -> Vec<Leaf> {
     let out: Vec<Leaf> = []
     let top = VIEW_GAP
     let section: u64 = 0
+    let number: u64 = 0
     for n in 0..count {
         // A page with no line on it is like the one before.
+        let before = section
         if section_of[n] < plan.pages.len() { section = section_of[n] }
+        let first = n == 0 || section != before
+        let start: Option<u64> = if first && section < plan.shown.len() { plan.shown[section].start } else { .None }
+        number = start ?? number + 1
         let geo = plan.pages[section]
-        out.push(Leaf { top: top, x: (widest - geo.width) * 0.5, section: section, geo: geo })
+        out.push(Leaf { top: top, x: (widest - geo.width) * 0.5, section: section, geo: geo, number: number, first: first })
         top += geo.height + VIEW_GAP
     }
     move out
@@ -118,7 +128,7 @@ pub fn leaves_of(plan: Plan, lines: Vec<Line>, count: u64) -> Vec<Leaf> {
 /// Page `n`: one of `leaves`, or where there is none, one like `canon` in the stack.
 pub fn leaf_at(leaves: Vec<Leaf>, canon: Geometry, n: u64) -> Leaf {
     if n < leaves.len() { return leaves[n] }
-    Leaf { top: VIEW_GAP + n.to_f64().to_f32() * (canon.height + VIEW_GAP), x: 0.0, section: 0, geo: canon }
+    Leaf { top: VIEW_GAP + n.to_f64().to_f32() * (canon.height + VIEW_GAP), x: 0.0, section: 0, geo: canon, number: n + 1, first: n == 0 }
 }
 
 /// The page at `down` from the top of the view's contents; the gap above a page is part of

@@ -802,10 +802,11 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
         replaced += draw_floats_pdf(mut current, text, notes, on, false, page, height, w, library, mut used_fonts)
         // The header and footer this page shows, with its number written in.
         for part in 0..2u64 {
-            let at = heads.story_for(part * FOOTER, on)
+            let section = plan.shown[leaf.section].slots
+            let at = section[heads.slot_on(plan.shown[leaf.section], part * FOOTER, leaf.first, leaf.number)]
             if !heads.stories[at].used { continue }
-            let shown = filled(heads.stories[at].text, number_text(heads.start + on, heads.number_style), "${last + 1}")
-            let laid = lay_story(shown, page, library, 1, w)
+            let shown = filled(heads.stories[at].text, number_text(leaf.number, plan.shown[leaf.section].number_style), "${last + 1}")
+            let laid = lay_story(shown, leaf.geo, library, 1, w)
             let top = if part == 0 {
                 leaf.geo.header
             } else {

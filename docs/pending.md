@@ -3,6 +3,14 @@
 Last updated 2027-01-01. Tick or delete an item when it is done, and add new ones as they come up.
 Background and measurements are in [word-analysis.md](word-analysis.md) (section numbers in brackets).
 
+## Next module: fields and table of contents
+
+Proposed, not started. Measure Word first, then build in this order:
+
+1. Table of Contents (References tab): built from the headings, with page numbers, leaders and links.
+2. Update Table, and F9 to update a field.
+3. Shade fields as Word does; insert Date and Time.
+
 ## To revisit
 
 - [ ] **Replace controls** (23): they stay in the navigation pane for now. Decide later whether to move to a
@@ -40,8 +48,12 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 - [x] Next-page section breaks: show them and edit the paragraph that holds one (31)
 - [x] Insert section breaks (44)
 - [x] Each section's own paper, orientation and margins (45)
-- [ ] Each section's own headers and footers (45)
-- [ ] Per-section pages (45): refit full-width tables when the page changes; footnotes, page-relative
+- [x] Each section's own headers and footers, first page and numbering (47)
+- [ ] Section headers (47): Previous and Next buttons, the "Section 2" and "Same as Previous" tags on the
+  page, setting the page number format and start
+- [x] Fit tables to the page when it changes (46)
+- [ ] Fitting tables (46): keep the longest word of a column unbroken; check indented tables against Word
+- [ ] Per-section pages (45): footnotes, page-relative
   floating objects and paragraph shading in sections unlike the last; top and bottom margins of a
   continuous section
 - [x] Edit the paragraph a floating picture or text box hangs from; show them (32)
@@ -110,10 +122,10 @@ These have automated tests or were built, but were not confirmed in a real windo
 
 ### Headers, footers and page numbers (24)
 
-- [ ] Page number format and starting number
+- [ ] Setting the page number format and starting number (they are read and shown, 47)
 - [ ] A different body start for first, even and other pages
 - [ ] Pictures and tables in headers; content controls, frames and other fields (date, file name)
-- [ ] Headers of earlier sections; Undo that reaches back into a header
+- [ ] Undo that reaches back into a header
 
 ### Colour, highlight and hyperlinks (25)
 

@@ -20,6 +20,13 @@ fn plain_body() -> Vec<u8> {
     data.clone()
 }
 
+fn lone(section: str) -> Vec<str> {
+    let out: Vec<str> = [section.clone()]
+    move out
+}
+
+fn sections_in(data: [u8]) -> Vec<str> fails { DocxError } { sections_of(read_docx(data)?.rich()) }
+
 test "page numbers are written in the section's style" {
     assert number_text(4, "") == "4" && number_text(4, "lowerRoman") == "iv"
     assert number_text(1994, "upperRoman") == "MCMXCIV"
@@ -31,7 +38,7 @@ test "a header and a footer with page fields are added and read back" {
     heads.stories[HEADER] = Story { used: true, text: header_line("Left\tMiddle\tRight", "Header") }
     heads.stories[FOOTER] = Story { used: true, text: header_line("Page ${PAGE_FIELD} of ${PAGES_FIELD}", "Footer") }
     let body = plain_body()
-    let data = write_heads(body.view_of(), heads)?
+    let data = write_heads(body.view_of(), heads, lone(""))?
     let document = xml_part(data.view_of(), "word/document.xml")
     assert document.contains("<w:headerReference w:type=\"default\"") && document.contains("<w:footerReference")
     assert document.contains("xmlns:r=")
@@ -48,35 +55,36 @@ test "a header and a footer with page fields are added and read back" {
     assert read_docx(data.view_of())?.paragraphs[0] == "Body text"
 
     // Nothing changed: the file is left byte for byte.
-    let again = write_heads(data.view_of(), back)?
+    let again = write_heads(data.view_of(), back, sections_in(data.view_of())?)?
     assert std.bytes.eq(again.view_of(), data.view_of())
 
     // A change rewrites the part that has it.
     back.stories[HEADER].text = header_line("Other", "Header")
-    let changed = write_heads(data.view_of(), back)?
+    let changed = write_heads(data.view_of(), back, sections_in(data.view_of())?)?
     assert read_heads(changed.view_of()).stories[HEADER].text.paragraphs[0] == "Other"
     assert xml_part(changed.view_of(), "word/footer1.xml") == footer
 }
 
 test "different first and even pages are switched on and off" {
     let heads = no_heads()
-    heads.title_page = true
     heads.even_odd = true
     heads.stories[HEADER + EVEN_PAGES] = Story { used: true, text: header_line("Even", "Header") }
     let body = plain_body()
-    let data = write_heads(body.view_of(), heads)?
+    let data = write_heads(body.view_of(), heads, lone("<w:sectPr><w:titlePg/></w:sectPr>"))?
     assert xml_part(data.view_of(), "word/document.xml").contains("<w:titlePg/>")
     assert xml_part(data.view_of(), "word/settings.xml").contains("<w:evenAndOddHeaders/>")
     let back = read_heads(data.view_of())
-    assert back.title_page && back.even_odd && back.stories[EVEN_PAGES].used
-    assert back.story_for(HEADER, 0) == FIRST_PAGE
-    assert back.story_for(HEADER, 1) == EVEN_PAGES && back.story_for(FOOTER, 2) == FOOTER
+    assert back.even_odd && back.stories[EVEN_PAGES].used
+    let shown = shown_by(back, sections_in(data.view_of())?)
+    assert shown[0].title_page
+    assert back.slot_on(shown[0], HEADER, true, 1) == FIRST_PAGE
+    assert back.slot_on(shown[0], HEADER, false, 2) == EVEN_PAGES && back.slot_on(shown[0], FOOTER, false, 3) == FOOTER
 
-    back.title_page = false
     back.even_odd = false
-    let off = write_heads(data.view_of(), back)?
+    let plainer: Vec<str> = [with_title_page(sections_in(data.view_of())?[0], false)]
+    let off = write_heads(data.view_of(), back, plainer)?
     let again = read_heads(off.view_of())
-    assert !again.title_page && !again.even_odd
+    assert !shown_by(again, sections_in(off.view_of())?)[0].title_page && !again.even_odd
 }
 
 test "a tall header pushes the body down, and a short one does not" {
@@ -160,7 +168,7 @@ test "headers, footers and page numbers come back with recovered work" {
     }
 }
 
-test "a header added after a break was inserted is lent to the first section" {
+test "a header added after a break was inserted goes to the first section" {
     let none: Vec<str> = []
     let e = Editor.open(none)
     e.insert("one")
@@ -171,13 +179,139 @@ test "a header added after a break was inserted is lent to the first section" {
     let plain = new_docx(e.rich())?
     let heads = no_heads()
     heads.stories[HEADER] = Story { used: true, text: header_line("Top", "Header") }
-    let headed = write_heads(plain.view_of(), heads)?
-    let data = write_sections(headed.view_of(), "")?
+    let data = write_heads(plain.view_of(), heads, sections_of(e.rich()))?
     let document = xml_part(data.view_of(), "word/document.xml")
     let parts = sections(document)
     assert parts.len() == 2
-    assert parts[0].contains("<w:headerReference") && parts[1].contains("<w:headerReference")
+    assert parts[0].contains("<w:headerReference") && !parts[1].contains("<w:headerReference")
     // Nothing more to do the second time.
-    let again = write_sections(data.view_of(), "")?
+    let again = write_heads(data.view_of(), read_heads(data.view_of()), sections_of(e.rich()))?
     assert std.bytes.eq(again.view_of(), data.view_of())
+}
+
+// ---------- each section's own (docs/evidence/experiment_section_headers.ps1)
+
+/// Three sections, one paragraph and an empty one to each, with "Top" as the header.
+priv fn three_headed() -> State {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "one" })
+    apply(mut s, 0, Act.Enter)
+    apply(mut s, 0, Act.Type { text: "two" })
+    assert s.ed.insert_section("")
+    s.ed.place(Pos { para: 0, off: 3 }, false)
+    assert s.ed.insert_section("")
+    s.heads.stories[HEADER] = Story { used: true, text: header_line("Top", "Header"), slot: HEADER }
+    s
+}
+
+/// The header each section shows.
+priv fn tops(s: State) -> str {
+    let heads = s.heads_now()
+    let shown = shown_by(heads, sections_of(s.body_rich()))
+    let out = ""
+    for i in 0..shown.len() {
+        let text = heads.stories[shown[i].slots[HEADER]].text.paragraphs[0].clone()
+        out.push("${text}|")
+    }
+    out
+}
+
+/// A section of its own for the last one, saying "Own".
+priv fn own_last(mut s: State) {
+    let last = sections_of(s.ed.rich()).len() - 1
+    s.heads.stories.push(Story { used: true, text: header_line("Own", "Header"), id: "rIdRedInkOwn1", slot: HEADER })
+    let made = with_refs(sections_of(s.ed.rich())[last], reference_element(HEADER, "rIdRedInkOwn1"))
+    s.ed.set_section(last, made)
+}
+
+test "a section shows the header before it until it has its own, saved and read back" {
+    let s = three_headed()
+    assert tops(s) == "Top|Top|Top|"
+    own_last(mut s)
+    assert tops(s) == "Top|Top|Own|"
+    provide { std.sys.MemFs } {
+        save_to(mut s, "h")
+        assert s.status.starts_with("Saved") && !s.modified()
+        let document = xml_part(s.original.view_of(), "word/document.xml")
+        let parts = sections(document)
+        assert parts.len() == 3
+        assert parts[0].contains("headerReference") && !parts[1].contains("headerReference") && parts[2].contains("headerReference")
+        load(mut s, "h.docx")
+        assert tops(s) == "Top|Top|Own|" && !s.modified()
+        // Saved again with nothing changed, the file stays as it is.
+        let kept = s.original.clone()
+        save_to(mut s, "h.docx")
+        assert std.bytes.eq(kept.view_of(), s.original.view_of())
+        // Linked again: its reference goes.
+        s.ed.set_section(2, with_refs(sections_of(s.ed.rich())[2], ""))
+        assert tops(s) == "Top|Top|Top|" && s.modified()
+        save_to(mut s, "h.docx")
+        load(mut s, "h.docx")
+        assert tops(s) == "Top|Top|Top|"
+    }
+}
+
+test "removing a break hands its own header to the section that stays" {
+    let s = three_headed()
+    let sections = sections_of(s.ed.rich())
+    s.heads.stories.push(Story { used: true, text: header_line("Mid", "Header"), id: "rIdRedInkOwn1", slot: HEADER })
+    s.ed.set_section(1, with_refs(sections[1], reference_element(HEADER, "rIdRedInkOwn1")))
+    assert tops(s) == "Top|Mid|Mid|"
+    // The second section's break and its text are selected and deleted.
+    let first_end = s.ed.section_end(0) ?? 99
+    let second_end = s.ed.section_end(first_end + 1) ?? 99
+    s.ed.place(Pos { para: first_end + 1, off: 0 }, false)
+    s.ed.place(Pos { para: second_end + 1, off: 0 }, true)
+    s.ed.delete_selection()
+    assert tops(s) == "Top|Mid|"
+}
+
+test "a break inserted into a section leaves its header with the first half" {
+    let s = three_headed()
+    own_last(mut s)
+    s.ed.place(Pos { para: s.ed.paragraphs.len() - 1, off: 0 }, false)
+    assert s.ed.insert_section("")
+    assert tops(s) == "Top|Top|Own|Own|"
+    let after = sections_of(s.ed.rich())
+    assert own_refs(after[2]).len() == 1 && own_refs(after[3]).is_empty()
+}
+
+test "a different first page and a numbering restart are one section's" {
+    let s = three_headed()
+    s.ed.place(Pos { para: 2, off: 0 }, false)
+    apply(mut s, 0, Act.DifferentPages { even: false })
+    let shown = shown_by(s.heads, sections_of(s.ed.rich()))
+    let which = s.ed.section_number(2)
+    for i in 0..shown.len() { assert shown[i].title_page == (i == which) }
+    s.ed.set_section(1, "<w:sectPr><w:pgNumType w:fmt=\"lowerRoman\" w:start=\"5\"/></w:sectPr>")
+    let plan = section_plan(s.ed.rich(), s.ed.page, s.heads, [])
+    let (looks, inks) = rich_looks(s.ed.rich())
+    let canon = geometry(s.ed.page)
+    fit_looks(plan, mut looks, canon)
+    let lines = wrap(s.ed.paragraphs, inks, looks, canon.text_w, helvetica_widths())
+    paginate(mut lines, looks, canon.text_h)
+    let leaves = leaves_of(plan, lines, pages_used(lines, []))
+    assert leaves.len() == 3
+    assert leaves[0].number == 1 && leaves[1].number == 5 && leaves[2].number == 6
+}
+
+test "Link to Previous gives the section a copy of the header, and takes it back" {
+    let s = three_headed()
+    // Without a layout every page counts as the first section's, so the second is made here.
+    assert s.linked() is .None
+    let leaves: Vec<Leaf> = []
+    leaves.push(Leaf { top: 0.0, x: 0.0, section: 0, geo: geometry(s.ed.page), number: 1, first: true })
+    leaves.push(Leaf { top: 900.0, x: 0.0, section: 1, geo: geometry(s.ed.page), number: 2, first: true })
+    s.view.leaves = move leaves
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 1 })
+    assert s.linked() == .Some(true) && s.status.contains("section 2, same as previous")
+    apply(mut s, 0, Act.LinkHeader)
+    assert s.linked() == .Some(false) && s.ed.paragraphs[0] == "Top"
+    apply(mut s, 0, Act.Type { text: "!" })
+    apply(mut s, 0, Act.Body)
+    assert tops(s) == "Top|Top!|Top!|"
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 1 })
+    apply(mut s, 0, Act.LinkHeader)
+    apply(mut s, 0, Act.Body)
+    assert tops(s) == "Top|Top|Top|"
 }

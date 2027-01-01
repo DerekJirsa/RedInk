@@ -964,14 +964,19 @@ priv fn insert_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, ad
     divider(mut v, "d4")
     group(mut v, "options", "Options", 190.0) { mut v =>
         v.col("rows", ui.Box { gap: 4.0, align: ui.Align.Center }) { mut v =>
-            worded(mut v, mut hint, "first", "The first page has its own header and footer", "Different first page", 180.0, s.heads.title_page, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.DifferentPages { even: false }, page: page })
+            worded(mut v, mut hint, "first", "The first page has its own header and footer", "Different first page", 180.0, s.shown_here().title_page, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.DifferentPages { even: false }, page: page })
             worded(mut v, mut hint, "even", "Even pages have their own header and footer", "Different odd & even", 180.0, s.heads.even_odd, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.DifferentPages { even: true }, page: page })
         }
     }
     divider(mut v, "d5")
     if s.part != 0 {
         group(mut v, "close", "Close", 180.0) { mut v =>
-            worded(mut v, mut hint, "close", "Go back to the body (Esc)", "Close Header and Footer", 170.0, false, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.Body, page: page })
+            v.col("rows", ui.Box { gap: 4.0, align: ui.Align.Center }) { mut v =>
+                worded(mut v, mut hint, "close", "Go back to the body (Esc)", "Close Header and Footer", 170.0, false, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.Body, page: page })
+                if s.linked() is .Some(linked) {
+                    worded(mut v, mut hint, "link", "Show the header or footer of the section before", "Link to Previous", 180.0, linked, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.LinkHeader, page: page })
+                }
+            }
         }
         divider(mut v, "d6")
     }
