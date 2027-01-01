@@ -1,0 +1,49 @@
+namespace redink
+
+// Find and replace, as the navigation pane does it.
+
+pub fn State.options(s: State) -> FindOptions { FindOptions { match_case: s.search.match_case, whole: s.search.whole_words } }
+
+/// Looks again for what the pane lists and the page highlights.
+pub fn refresh_found(mut s: State) {
+    s.search.found = if s.nav == NAV_RESULTS { s.ed.find_all(s.search.query, s.options()) } else { [] }
+    s.search.found_for = s.search_key()
+}
+
+/// All that a search's answer depends on, apart from the text.
+pub fn State.search_key(s: State) -> str { "${s.nav} ${s.search.match_case} ${s.search.whole_words} ${s.part} ${s.search.query}" }
+
+/// Selects the next match after the selection, or the one before it.
+pub fn find_step(mut s: State, forward: bool) {
+    if s.search.query.is_empty() { return }
+    let hits = s.ed.find_all(s.search.query, s.options())
+    let (from, to) = s.ed.ordered()
+    let at = if forward { to } else { from }
+    if hit_from(hits, at, forward) is .Some(i) {
+        go_to(mut s, hits[i].from, hits[i].to, false)
+    } else {
+        s.status = "No match for ${s.search.query}"
+    }
+}
+
+/// The Replace button: replaces the selected match and moves to the next.
+pub fn replace_step(mut s: State) {
+    if s.search.query.is_empty() { return }
+    if s.ed.replace_selected(s.search.query, s.search.with, s.options()) {
+        s.stale = true
+        s.follow = true
+        s.goal = .None
+    }
+    find_step(mut s, true)
+}
+
+pub fn replace_everywhere(mut s: State) {
+    if s.search.query.is_empty() { return }
+    let count = s.ed.replace_all(s.search.query, s.search.with, s.options())
+    if count > 0 {
+        s.stale = true
+        s.follow = true
+        s.goal = .None
+    }
+    s.status = if count == 0 { "No match for ${s.search.query}" } else if count == 1 { "Made 1 replacement" } else { "Made ${count} replacements" }
+}

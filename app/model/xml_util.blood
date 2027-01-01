@@ -1,0 +1,98 @@
+namespace redink
+
+// Reading pieces of XML held as text: an element's attributes and children.
+
+/// A child element of a properties element.
+pub struct Child {
+    pub name: str,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// The value of the attribute with this local name on the first element of `element`.
+pub fn attr_of(element: str, key: str) -> Option<str> {
+    if element.is_empty() { return .None }
+    let data = std.bytes.of_str(element)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(local) = try a.local(buf).to_str() else { break }
+                    if local == key { return .Some(a.value(buf).clone()) }
+                }
+                break
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    .None
+}
+
+/// The direct children of the element `element`.
+pub fn children(element: str) -> Vec<Child> {
+    let out: Vec<Child> = []
+    if element.is_empty() { return out }
+    let data = std.bytes.of_str(element)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let depth: u64 = 0
+    let name = ""
+    let start: u64 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                let opens = token.kind is .StartTag
+                let closes = token.kind is .EndTag
+                let empty = token.kind is .EmptyTag
+                if !(opens || closes || empty) { continue }
+                if (opens || empty) && depth == 1 {
+                    start = token.start
+                    let .Ok(local) = try token.local(buf).to_str() else { break }
+                    name = local.clone()
+                }
+                if (empty && depth == 1) || (closes && depth == 2) {
+                    out.push(Child { name: name.clone(), start: start, end: token.end })
+                }
+                if opens { depth += 1 }
+                if closes && depth > 0 { depth -= 1 }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// The text of the first child called `name`, empty when there is none.
+pub fn child(element: str, name: str) -> str {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name == name { return element[kids[i].start..kids[i].end].clone() }
+    }
+    ""
+}
+
+/// The value of the attribute `key`, empty when there is none.
+pub fn attr_text(element: str, key: str) -> str {
+    let value = attr_of(element, key) ?? ""
+    value.clone()
+}
+
+/// The attribute `key` when it is a whole number.
+pub fn attr_u64(element: str, key: str) -> Option<u64> {
+    let found: Option<u64> = try std.num.parse_u64(attr_of(element, key) ?? "")
+    found
+}
+
+/// `text` as it stands in an XML attribute or element.
+pub fn xml_escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }

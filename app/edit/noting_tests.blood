@@ -1,0 +1,147 @@
+namespace redink
+
+// Inserting and editing notes, and what is written for them.
+
+priv fn noting(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e
+}
+
+/// The notes the text has, as "kind number:words".
+priv fn noted_list(e: Editor) -> str {
+    let out = ""
+    let refs = note_refs(e.rich())
+    for i in 0..refs.len() {
+        let kind = if refs[i].end { "e" } else { "f" }
+        out.push("${kind}${refs[i].number}:${note_words(e.sheet, refs[i].end, refs[i].id)};")
+    }
+    out
+}
+
+priv fn saved_over(data: [u8], e: Editor) -> Vec<u8> fails { DocxError } { save_docx(data, e.rich())? }
+
+priv fn loaded(data: [u8]) -> Editor fails { DocxError } {
+    let doc = read_docx(data)?
+    Editor.open_rich(doc.rich())
+}
+
+/// A part of a saved file, empty when it is not there.
+priv fn part_of_file(data: [u8], path: str) -> str {
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    part_text(archive, path) ?? ""
+}
+
+test "notes are numbered by place, edited and undone" {
+    let e = noting("one two three")
+    e.place(Pos { para: 0, off: 7 }, false)
+    e.add_note(false, "Second.")
+    e.place(Pos { para: 0, off: 3 }, false)
+    e.add_note(false, "First <& >.")
+    e.add_note(true, "At the end.")
+    assert noted_list(e) == "f1:First <& >.;e1:At the end.;f2:Second.;"
+    e.place(Pos { para: 0, off: 6 }, false)
+    let .Some(found) = e.note_here() else { assert false
+        return }
+    assert !found.end && found.number == 1
+    e.edit_note(false, found.id, "Changed.")
+    assert noted_list(e) == "f1:Changed.;e1:At the end.;f2:Second.;"
+    e.undo()
+    assert noted_list(e) == "f1:First <& >.;e1:At the end.;f2:Second.;"
+    // After a selection.
+    let n = noting("word")
+    n.place(Pos { para: 0, off: 0 }, false)
+    n.place(Pos { para: 0, off: 4 }, true)
+    n.add_note(false, "x")
+    assert n.paragraphs[0] == "word${NOTE_MARK}"
+}
+
+test "notes go into a new file and stay through later saves" {
+    let e = noting("one two three")
+    e.place(Pos { para: 0, off: 3 }, false)
+    e.add_note(false, "Foot.")
+    e.place(Pos { para: 0, off: e.paragraphs[0].len() }, false)
+    e.add_note(true, "End.")
+    let first = new_docx(e.rich())?
+    let back = loaded(first.view_of())?
+    assert noted_list(back) == "f1:Foot.;e1:End.;"
+    assert part_of_file(first.view_of(), "word/footnotes.xml").contains("continuationSeparator")
+
+    // Added to the file that has some.
+    back.place(Pos { para: 0, off: 0 }, false)
+    back.add_note(false, "Before.")
+    let second = saved_over(first.view_of(), back)?
+    assert noted_list(loaded(second.view_of())?) == "f1:Before.;f2:Foot.;e1:End.;"
+
+    // Its number deleted, saved, undone and saved again.
+    back.place(Pos { para: 0, off: 0 }, false)
+    back.place(Pos { para: 0, off: NOTE_MARK.len() }, true)
+    back.insert("A")
+    let third = saved_over(second.view_of(), back)?
+    assert !part_of_file(third.view_of(), "word/footnotes.xml").contains("Before.")
+    back.undo()
+    let fourth = saved_over(third.view_of(), back)?
+    assert noted_list(loaded(fourth.view_of())?) == "f1:Before.;f2:Foot.;e1:End.;"
+}
+
+test "a note goes into a file that has none, in bold text too" {
+    let plain = new_docx(noting("some words here").rich())?
+    let e = loaded(plain.view_of())?
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 10 }, true)
+    e.toggle(BOLD)
+    e.add_note(false, "On bold text.")
+    let data = saved_over(plain.view_of(), e)?
+    assert noted_list(loaded(data.view_of())?) == "f1:On bold text.;"
+    assert part_of_file(data.view_of(), "word/styles.xml").contains("FootnoteText")
+}
+
+test "the note bar inserts and changes notes" {
+    let s = blank()
+    assert !open_note_bar(mut s, NOTE_EDIT)
+    s.ed.insert("one")
+    assert open_note_bar(mut s, FOOTNOTE_NEW)
+    apply_comment(mut s)
+    assert s.status == "Type the note"
+    s.comment.draft = "Source."
+    apply_comment(mut s)
+    assert s.comment.mode == 0u8 && s.modified()
+    assert open_note_bar(mut s, NOTE_EDIT)
+    assert s.comment.draft == "Source."
+    s.comment.draft = "Better source."
+    apply_comment(mut s)
+    assert noted_list(s.ed) == "f1:Better source.;"
+    // A bar left open while its note is undone.
+    assert open_note_bar(mut s, NOTE_EDIT)
+    s.ed.undo()
+    s.comment.draft = "Gone."
+    apply_comment(mut s)
+    assert s.status == "That note is no longer there"
+    s.part = 1
+    assert !open_note_bar(mut s, FOOTNOTE_NEW)
+}
+
+test "a comment deleted, saved, and brought back by Undo is written again" {
+    let e = noting("one two")
+    assert e.add_comment("Keep me.", "Tester")
+    let first = new_docx(e.rich())?
+    let back = loaded(first.view_of())?
+    back.delete_comment(back.comment_here(""))
+    let second = saved_over(first.view_of(), back)?
+    back.undo()
+    let third = saved_over(second.view_of(), back)?
+    assert part_of_file(third.view_of(), "word/comments.xml").contains("Keep me.")
+}
+
+test "the number of a new or edited note is raised, style or no style" {
+    let e = noting("word")
+    e.sheet.list = []
+    e.add_note(false, "x")
+    let (_, before) = rich_looks(e.rich())
+    let .Some(found) = e.note_here() else { assert false
+        return }
+    e.edit_note(false, found.id, "y")
+    let (_, after) = rich_looks(e.rich())
+    assert before[0][4].lift != 0.0 && after[0][4].lift == before[0][4].lift
+}

@@ -1,0 +1,387 @@
+namespace redink
+
+// Alignment and indents set on paragraphs. The rules are what Word 16.0 did in
+// docs/evidence/experiment_indents.ps1. Indents are in twentieths of a point.
+
+pub const LEFT: u8 = 0
+pub const CENTER: u8 = 1
+pub const RIGHT: u8 = 2
+pub const JUSTIFY: u8 = 3
+
+/// Half an inch: one step of Increase and Decrease Indent, and one tab stop.
+pub const INDENT_STEP: i64 = 720
+
+/// The children of `w:pPr` in the order ECMA-376 requires.
+priv const PPR_ORDER: str = "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle"
+
+priv fn place_of(name: str) -> u64 {
+    let names = PPR_ORDER.split(" ")
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}
+
+/// `rest` (the children of a `w:pPr`) with its child `name` replaced by `element`,
+/// or taken out when `element` is empty.
+pub fn with_child(rest: str, name: str, element: str) -> str {
+    let whole = "<w:pPr>${rest}</w:pPr>"
+    let kids = children(whole)
+    let out = ""
+    let added = element.is_empty()
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !added && place_of(kids[i].name) > place_of(name) {
+            out.push(element)
+            added = true
+        }
+        out.push(whole[kids[i].start..kids[i].end])
+    }
+    if !added { out.push(element) }
+    out
+}
+
+/// The value of one child of `rest`, empty when there is none.
+pub fn setting(rest: str, name: str) -> str { child("<w:pPr>${rest}</w:pPr>", name) }
+
+/// The list, borders, shading, indents and alignment of `rest`: what a new document carries over.
+pub fn kept_settings(rest: str) -> str {
+    if rest.is_empty() { return "" }
+    let out = ""
+    let list = setting(rest, "numPr")
+    if !list.is_empty() {
+        let level = attr_of(child(list, "ilvl"), "val") ?? "0"
+        let id = attr_of(child(list, "numId"), "val") ?? "0"
+        out.push("<w:numPr><w:ilvl w:val=\"${level}\"/><w:numId w:val=\"${id}\"/></w:numPr>")
+    }
+    // Borders and shading stand by themselves.
+    out.push(setting(rest, "pBdr"))
+    out.push(setting(rest, "shd"))
+    out.push(setting(rest, "tabs"))
+    let ind = setting(rest, "ind")
+    if !ind.is_empty() {
+        let attrs = ""
+        for pair in [("left", "start"), ("right", "end"), ("firstLine", "firstLine"), ("hanging", "hanging")] {
+            let (key, other) = pair
+            let value = attr_text(ind, key)
+            if value.is_empty() { value = attr_text(ind, other) }
+            if !value.is_empty() { attrs.push(" w:${key}=\"${value}\"") }
+        }
+        if !attrs.is_empty() { out.push("<w:ind${attrs}/>") }
+    }
+    let jc = attr_text(setting(rest, "jc"), "val")
+    if !jc.is_empty() { out.push("<w:jc w:val=\"${jc}\"/>") }
+    out
+}
+
+priv fn twips_of(px: f32) -> i64 {
+    let t = px * 15.0
+    (if t < 0.0 { t - 0.5 } else { t + 0.5 }).to_f64().to_i64()
+}
+
+/// Where a paragraph's text goes.
+@derive(Copy)
+struct Place {
+    align: u8,
+    left: i64,
+    first: i64,
+}
+
+priv fn place_from(look: ParaLook) -> Place {
+    Place { align: look.align, left: twips_of(look.left), first: twips_of(look.first) }
+}
+
+priv fn Editor.place_of_para(e: Editor, p: u64) -> Place {
+    place_from(para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest))
+}
+
+/// The alignment at the caret.
+pub fn Editor.current_align(e: Editor) -> u8 { e.place_of_para(e.caret.para).align }
+
+pub fn Editor.keep(mut e: Editor, p: u64, move rest: str) {
+    let next = ParaFormat { style: e.style_of(p), rest: move rest, cell: e.cell(p), control: e.control(p) }
+    e.props[p] = intern_para(mut e.paras, move next)
+}
+
+/// Ctrl+L, E, R, J. Asking again for what every selected paragraph has gives left.
+pub fn Editor.align(mut e: Editor, to: u8) {
+    let (from, last) = e.ordered()
+    let all = true
+    for p in from.para..last.para + 1 {
+        if e.place_of_para(p).align != to { all = false }
+    }
+    let wanted = if all { LEFT } else { to }
+    e.checkpoint(false)
+    for p in from.para..last.para + 1 {
+        let style = place_from(style_look(e.sheet, e.style_of(p)))
+        let value = if wanted == CENTER { "center" } else if wanted == RIGHT { "right" } else if wanted == JUSTIFY { "both" } else { "left" }
+        let element = if wanted == style.align { "" } else { "<w:jc w:val=\"${value}\"/>" }
+        let rest = with_child(e.paras[e.props[p].to_u64()].rest, "jc", element)
+        e.keep(p, move rest)
+    }
+}
+
+priv fn Editor.indent_to(mut e: Editor, p: u64, left: i64, first: i64) {
+    let rest = e.paras[e.props[p].to_u64()].rest.clone()
+    // What the paragraph would have with nothing said here: its style and list level.
+    let style = place_from(para_look(e.sheet, e.style_of(p), with_child(rest, "ind", "")))
+    let old = setting(rest, "ind")
+    let right = attr_text(old, "right")
+    if right.is_empty() { right = attr_text(old, "end") }
+    let element = ""
+    if !(left == style.left && first == style.first && right.is_empty()) {
+        element.push("<w:ind w:left=\"${left}\"")
+        if !right.is_empty() { element.push(" w:right=\"${right}\"") }
+        if first < 0 {
+            let out = 0 - first
+            element.push(" w:hanging=\"${out}\"")
+        } else if first > 0 || style.first != 0 {
+            element.push(" w:firstLine=\"${first}\"")
+        }
+        element.push("/>")
+    }
+    let next = with_child(rest, "ind", element)
+    e.keep(p, move next)
+}
+
+/// Increase or Decrease Indent: list items change level; other paragraphs go on to
+/// the next or back to the last half inch.
+pub fn Editor.indent(mut e: Editor, more: bool) {
+    if e.shift_level(more) { return }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let at = e.place_of_para(p)
+        let left = at.left
+        let below = if left >= 0 { left / INDENT_STEP * INDENT_STEP } else { 0 - (0 - left + INDENT_STEP - 1) / INDENT_STEP * INDENT_STEP }
+        if more {
+            left = below + INDENT_STEP
+        } else if left > 0 {
+            left = if below == left { below - INDENT_STEP } else { below }
+        }
+        e.indent_to(p, left, at.first)
+    }
+}
+
+/// Ctrl+T and Ctrl+Shift+T: the lines after the first move by half an inch.
+pub fn Editor.hang(mut e: Editor, more: bool) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let at = e.place_of_para(p)
+        if more {
+            e.indent_to(p, at.left + INDENT_STEP, at.first - INDENT_STEP)
+        } else if at.first < 0 {
+            let back = if 0 - at.first < INDENT_STEP { 0 - at.first } else { INDENT_STEP }
+            e.indent_to(p, at.left - back, at.first + back)
+        }
+    }
+}
+
+/// Ctrl+Q: back to the alignment and indents of the style.
+pub fn Editor.reset_paragraph(mut e: Editor) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let rest = with_child(with_child(e.paras[e.props[p].to_u64()].rest, "jc", ""), "ind", "")
+        e.keep(p, move rest)
+    }
+}
+
+/// The caret paragraph's indents, in twentieths of a point: left, first line, right.
+pub fn Editor.indents(e: Editor) -> (i64, i64, i64) {
+    let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
+    (twips_of(look.left), twips_of(look.first), twips_of(look.right))
+}
+
+/// The ruler's markers.
+pub const MARK_FIRST: u8 = 1
+pub const MARK_HANGING: u8 = 2
+pub const MARK_LEFT: u8 = 3
+pub const MARK_RIGHT: u8 = 4
+
+/// A tab stop being dragged, a click where one is to be set, and the button that picks
+/// the kind of the next one.
+pub const MARK_TAB: u8 = 5
+pub const MARK_NEW_TAB: u8 = 6
+pub const MARK_STOP_KIND: u8 = 7
+/// Where a stop dragged off the ruler is.
+pub const TAB_OFF: i64 = -1000000
+
+/// A ruler marker let go at `at`: twentieths of a point from the left edge of the text,
+/// or for the right indent from the right edge. As in Word, the first-line marker moves
+/// the first line alone, the hanging marker the other lines alone, and the box under
+/// them both.
+pub fn Editor.set_indent_mark(mut e: Editor, mark: u8, at: i64) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let now = e.place_of_para(p)
+        if mark == MARK_FIRST {
+            e.indent_to(p, now.left, at - now.left)
+        } else if mark == MARK_HANGING {
+            e.indent_to(p, at, now.left + now.first - at)
+        } else if mark == MARK_LEFT {
+            e.indent_to(p, at, now.first)
+        } else {
+            e.right_to(p, at)
+        }
+    }
+}
+
+priv fn Editor.right_to(mut e: Editor, p: u64, right: i64) {
+    let rest = e.paras[e.props[p].to_u64()].rest.clone()
+    let old = setting(rest, "ind")
+    let element = "<w:ind w:right=\"${right}\""
+    for pair in [("left", "start"), ("firstLine", "firstLine"), ("hanging", "hanging")] {
+        let (key, other) = pair
+        let value = attr_text(old, key)
+        if value.is_empty() { value = attr_text(old, other) }
+        if !value.is_empty() { element.push(" w:${key}=\"${value}\"") }
+    }
+    element.push("/>")
+    let next = with_child(rest, "ind", element)
+    e.keep(p, move next)
+}
+
+// ---------- tab stops
+
+priv fn stop_name(kind: u8) -> str {
+    if kind == STOP_CENTER { "center" } else if kind == STOP_RIGHT { "right" } else if kind == STOP_DECIMAL { "decimal" } else if kind == STOP_BAR { "bar" } else if kind == STOP_CLEAR { "clear" } else { "left" }
+}
+
+priv fn lead_name(lead: u8) -> str {
+    if lead == LEAD_DOT { "dot" } else if lead == LEAD_HYPHEN { "hyphen" } else if lead == LEAD_UNDERSCORE { "underscore" } else if lead == LEAD_HEAVY { "heavy" } else if lead == LEAD_MIDDLE_DOT { "middleDot" } else { "" }
+}
+
+/// A stop as it is written: where, in twentieths of a point, and what.
+@derive(Copy)
+struct StopEntry {
+    at: i64,
+    kind: u8,
+    lead: u8,
+}
+
+/// What the paragraph itself says about stops.
+priv fn own_stops(rest: str) -> Vec<StopEntry> {
+    let out: Vec<StopEntry> = []
+    let element = setting(rest, "tabs")
+    if element.is_empty() { return out }
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name != "tab" { continue }
+        let tab = element[kids[i].start..kids[i].end].clone()
+        let pos = attr_text(tab, "pos")
+        let below = pos.starts_with("-")
+        let digits = if below { pos[1..pos.len()].clone() } else { pos.clone() }
+        let n = std.num.parse_u64(digits) catch { _ => continue }
+        if n > 31680 { continue }
+        let at = n.to_u32().to_i64()
+        out.push(StopEntry { at: if below { 0 - at } else { at }, kind: stop_kind(attr_text(tab, "val")), lead: lead_kind(attr_text(tab, "leader")) })
+    }
+    out
+}
+
+/// Writes `stops` as the paragraph's own, in order of place.
+priv fn Editor.write_stops(mut e: Editor, p: u64, stops: Vec<StopEntry>) {
+    let element = ""
+    let done: Vec<u64> = []
+    for _ in 0..stops.len() {
+        let low: u64 = stops.len()
+        for i in 0..stops.len() {
+            let used = false
+            for k in 0..done.len() {
+                if done[k] == i { used = true }
+            }
+            if !used && (low == stops.len() || stops[i].at < stops[low].at) { low = i }
+        }
+        done.push(low)
+        let s = stops[low]
+        let lead = lead_name(s.lead)
+        let leader = if lead.is_empty() { "" } else { " w:leader=\"${lead}\"" }
+        element.push("<w:tab w:val=\"${stop_name(s.kind)}\"${leader} w:pos=\"${s.at}\"/>")
+    }
+    if !element.is_empty() { element = "<w:tabs>${element}</w:tabs>" }
+    let rest = with_child(e.paras[e.props[p].to_u64()].rest, "tabs", element)
+    e.keep(p, move rest)
+}
+
+/// True when the paragraph's style or list puts a stop at `at`.
+priv fn Editor.inherits_stop(e: Editor, p: u64, at: i64) -> bool {
+    let rest = with_child(e.paras[e.props[p].to_u64()].rest, "tabs", "")
+    let look = para_look(e.sheet, e.style_of(p), rest)
+    for i in 0..look.tabs.count {
+        let there = twips_of(look.tabs.stops[i].at)
+        if there - at < 3 && at - there < 3 { return true }
+    }
+    false
+}
+
+priv fn Editor.set_stops_at(mut e: Editor, p: u64, at: i64, move stop: Option<StopEntry>) {
+    let own = own_stops(e.paras[e.props[p].to_u64()].rest)
+    let kept: Vec<StopEntry> = []
+    for i in 0..own.len() {
+        if own[i].at - at < 3 && at - own[i].at < 3 { continue }
+        kept.push(own[i])
+    }
+    if stop is .Some(s) {
+        kept.push(s)
+    } else if e.inherits_stop(p, at) {
+        kept.push(StopEntry { at: at, kind: STOP_CLEAR, lead: 0u8 })
+    }
+    e.write_stops(p, kept)
+}
+
+/// Puts a stop into the selected paragraphs, in place of one at the same distance.
+pub fn Editor.put_stop(mut e: Editor, at: i64, kind: u8, lead: u8) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, at, .Some(StopEntry { at: at, kind: kind, lead: lead }))
+    }
+}
+
+/// Takes the stop at `at` out of the selected paragraphs.
+pub fn Editor.take_stop(mut e: Editor, at: i64) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, at, .None)
+    }
+}
+
+/// Moves a stop of the selected paragraphs, keeping its kind and leader.
+pub fn Editor.move_stop(mut e: Editor, from_at: i64, to_at: i64) {
+    let look = para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest)
+    let moved = StopEntry { at: to_at, kind: STOP_LEFT, lead: LEAD_NONE }
+    for i in 0..look.tabs.count {
+        let s = look.tabs.stops[i]
+        let there = twips_of(s.at)
+        if there - from_at < 3 && from_at - there < 3 { moved = StopEntry { at: to_at, kind: s.kind, lead: s.leader } }
+    }
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        e.set_stops_at(p, from_at, .None)
+        e.set_stops_at(p, to_at, .Some(moved))
+    }
+}
+
+/// Takes every stop out of the selected paragraphs, those of their style too.
+pub fn Editor.clear_stops(mut e: Editor) {
+    let (from, to) = e.ordered()
+    e.checkpoint(false)
+    for p in from.para..to.para + 1 {
+        let none: Vec<StopEntry> = []
+        e.write_stops(p, none)
+        let look = para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest)
+        let cleared: Vec<StopEntry> = []
+        for i in 0..look.tabs.count { cleared.push(StopEntry { at: twips_of(look.tabs.stops[i].at), kind: STOP_CLEAR, lead: 0u8 }) }
+        if !cleared.is_empty() { e.write_stops(p, cleared) }
+    }
+}
+
+/// The stops of the caret's paragraph.
+pub fn Editor.stops(e: Editor) -> Tabs {
+    para_look(e.sheet, e.style_of(e.caret.para), e.paras[e.props[e.caret.para].to_u64()].rest).tabs
+}

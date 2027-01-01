@@ -1,0 +1,150 @@
+namespace redink
+
+// The kinds of button, box and group the ribbon is made of.
+
+/// The look of something that can be clicked: lit when on, and under the pointer.
+fn pressable(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: if on { .Some(grey(92u8)) } else { .None },
+        hover_bg: .Some(grey(if on { 104u8 } else { 78u8 })),
+        pressed_bg: .Some(grey(112u8)),
+        radius: 3.0,
+    })
+}
+
+/// A square button with an icon. `hint` gets its name while the pointer is over it, which
+/// the status bar shows.
+fn tool(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, on: bool, move msg: Msg) {
+    if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
+    let look = pressable(mut v, on)
+    v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: 26.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+        picture_of(mut v, "icon", icon, 16.0)
+    }
+    v.on_click(move msg)
+}
+
+priv fn chevron(mut v: ui.View<Msg>, key: str) {
+    v.canvas(key, ui.Size { w: 8.0, h: 6.0 }) { mut c, _t =>
+        stroke(mut c, 0.5, 2.0, 3.0, 8.0, 9.0, grey(190u8))
+        stroke(mut c, 0.5, 8.0, 9.0, 14.0, 3.0, grey(190u8))
+    }
+}
+
+/// A button as wide as `w` with its name under the icon; `more` when it opens a list.
+fn large_button(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, w: f32, more: bool, move msg: Msg) {
+    if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
+    let look = pressable(mut v, false)
+    v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 68.0 }, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, gap: 4.0, style: look }) { mut v =>
+        picture_of(mut v, "icon", icon, 32.0)
+        label(mut v, "name", name, w - 4.0, 16.0, grey(225u8), ui.Font.sized(12.0, VIEW_FACE))
+        if more { chevron(mut v, "more") }
+    }
+    v.on_click(move msg)
+}
+
+fn large(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, w: f32, move msg: Msg) {
+    large_button(mut v, mut hint, key, name, icon, w, false, move msg)
+}
+
+/// A button on one line: an icon, then its name.
+fn small(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Icon, text: str, w: f32, on: bool, move msg: Msg) {
+    if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
+    let look = pressable(mut v, on)
+    v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, gap: 6.0, pad: ui.Insets { left: 5.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: look }) { mut v =>
+        picture_of(mut v, "icon", icon, 16.0)
+        let text_look = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(12.0, VIEW_FACE) })
+        v.text_box("text", text, ui.Sizing.Fixed { pt: w - 30.0 }, ui.Sizing.Fixed { pt: 16.0 }, text_look)
+    }
+    v.on_click(move msg)
+}
+
+/// Text in the middle of a box of the given size.
+fn label(mut v: ui.View<Msg>, key: str, text: str, w: f32, h: f32, color: ui.Color, font: ui.Font) {
+    let look = v.style(ui.Style { color: .Some(color), font: font, text_align: .Some(ui.TextAlign.Center) })
+    v.text_box(key, text, ui.Sizing.Fixed { pt: w }, ui.Sizing.Fixed { pt: h }, look)
+}
+
+/// A button showing text.
+fn worded(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, text: str, w: f32, on: bool, font: ui.Font, move msg: Msg) {
+    if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
+    let look = pressable(mut v, on)
+    v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+        label(mut v, "text", text, w - 2.0, 18.0, grey(230u8), font)
+    }
+    v.on_click(move msg)
+}
+
+/// A button that puts a colour on, with the colour under its picture, and the arrow
+/// beside it that opens the others. Text `"A"` draws the letter in place of a picture.
+fn painter(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, icon: Option<Icon>, color: ui.Color, move put: Msg, move open: Msg) {
+    v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: 38.0 } }) { mut v =>
+        if v.is_hovered(v.scope_id().child("put")) { hint = name.clone() }
+        let look = pressable(mut v, false)
+        v.col("put", ui.Box { w: ui.Sizing.Fixed { pt: 26.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+            if icon is .Some(drawn) {
+                picture_of(mut v, "icon", drawn, 16.0)
+            } else {
+                label(mut v, "text", "A", 24.0, 16.0, grey(235u8), ui.Font.sized(14.0, VIEW_FACE + 1u8))
+            }
+            let bar = v.style(ui.Style { bg: .Some(color) })
+            v.rect("bar", ui.Box { w: ui.Sizing.Fixed { pt: 16.0 }, h: ui.Sizing.Fixed { pt: 4.0 }, style: bar })
+        }
+        v.on_click(move put)
+        let arrow = pressable(mut v, false)
+        v.col("more", ui.Box { w: ui.Sizing.Fixed { pt: 12.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: arrow }) { mut v => chevron(mut v, "arrow") }
+        v.on_click(move open)
+    }
+}
+
+/// The button that draws the border last chosen, and the arrow for the others.
+fn border_button(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    let what = s.border.to_u64()
+    v.row("borders", ui.Box { w: ui.Sizing.Fixed { pt: 38.0 } }) { mut v =>
+        if v.is_hovered(v.scope_id().child("put")) { hint = BORDER_NAMES[what].clone() }
+        let look = pressable(mut v, false)
+        v.col("put", ui.Box { w: ui.Sizing.Fixed { pt: 26.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+            picture_of(mut v, "icon", border_icon(what), 16.0)
+        }
+        v.on_click(Msg.Command { act: Act.Border { what: s.border }, page: page })
+        let arrow = pressable(mut v, false)
+        v.col("more", ui.Box { w: ui.Sizing.Fixed { pt: 12.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: arrow }) { mut v => chevron(mut v, "arrow") }
+        v.on_click(Msg.Menu { which: MENU_BORDER, page: page })
+    }
+}
+
+/// Two small buttons above each other.
+fn pair(mut v: ui.View<Msg>, mut hint: str, key: str, w: f32, first: str, first_hint: str, first_on: bool, move one: Msg, second: str, second_hint: str, second_on: bool, move two: Msg) {
+    v.col(key, ui.Box { gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        worded(mut v, mut hint, "a", first_hint, first, w, first_on, ui.Font.sized(12.0, VIEW_FACE), move one)
+        worded(mut v, mut hint, "b", second_hint, second, w, second_on, ui.Font.sized(12.0, VIEW_FACE), move two)
+    }
+}
+
+/// A box that opens a list, showing what is chosen now.
+fn combo(mut v: ui.View<Msg>, mut hint: str, key: str, name: str, text: str, w: f32, move msg: Msg) {
+    if v.is_hovered(v.scope_id().child(key)) { hint = name.clone() }
+    let look = v.style(ui.Style { bg: .Some(grey(38u8)), hover_bg: .Some(grey(60u8)), border: .Some(grey(110u8)), border_w: 1.0, radius: 2.0 })
+    v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+        label(mut v, "text", text, w - 18.0, 18.0, grey(230u8), ui.Font.sized(13.0, VIEW_FACE))
+        chevron(mut v, "arrow")
+    }
+    v.on_click(move msg)
+}
+
+/// The name under a group of the ribbon, and the line that ends it.
+priv fn group_end(mut v: ui.View<Msg>, key: str, name: str, w: f32) {
+    label(mut v, key, name, w, 16.0, grey(170u8), ui.Font.sized(11.0, VIEW_FACE))
+}
+
+fn divider(mut v: ui.View<Msg>, key: str) {
+    let line = v.style(ui.Style { bg: .Some(grey(84u8)) })
+    v.rect(key, ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: RIBBON_H - 12.0 }, style: line })
+}
+
+/// One group: its buttons in `body`, its name below.
+fn group(mut v: ui.View<Msg>, key: str, name: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: RIBBON_H - 8.0 }, align: ui.Align.Center }) { mut v =>
+        v.col("buttons", sized_box(w, RIBBON_H - 24.0)) { mut v => body(mut v) }
+        group_end(mut v, "name", name, w)
+    }
+}

@@ -1,0 +1,130 @@
+namespace redink
+
+// Lays the document out again for the screen after it changes.
+
+/// How many words the text has: runs of characters between white space.
+pub fn word_count(paragraphs: Vec<str>) -> u64 {
+    let count: u64 = 0
+    for p in 0..paragraphs.len() {
+        let inside = false
+        for c in paragraphs[p].chars() {
+            let code: u32 = c
+            let gap = code <= 32u32 || code == 0xFFFCu32 || code == 0xFFFBu32
+            if !gap && !inside { count += 1 }
+            inside = !gap
+        }
+    }
+    count
+}
+
+priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geometry, plan: Plan) -> PageView {
+    let (looks, inks) = rich_looks_in(text, fonts)
+    fit_looks(plan, mut looks, page)
+    let widths = measure_widths(mut v, text.paragraphs, inks)
+    let floats = floats_of(text)
+    // The text of the text boxes needs its widths too.
+    for i in 0..floats.len() {
+        if floats[i].words.is_empty() { continue }
+        let inside = box_text(floats[i], text.sheet)
+        let (_, box_inks) = rich_looks_in(inside, fonts)
+        add_measured(mut v, mut widths, inside.paragraphs, box_inks)
+    }
+    // So does the text of the notes and comments.
+    let asides = aside_texts(text, true)
+    for i in 0..asides.len() {
+        let (_, aside_inks) = rich_looks_in(asides[i], fonts)
+        add_measured(mut v, mut widths, asides[i].paragraphs, aside_inks)
+    }
+    let made = break_pages(text, mut looks, inks, widths, page, fonts)
+    let Broken { marks, lines, drawn } = move made
+    let leaves = leaves_of(plan, lines, pages_used(lines, drawn))
+    let notes = drawn_notes(text, lines, looks, page, leaves, fonts, widths)
+    for i in 0..notes.len() { drawn.push(copy_drawn(notes[i])) }
+    let cards = comment_cards(text, lines, page, fonts, widths)
+    for i in 0..cards.len() { drawn.push(copy_drawn(cards[i])) }
+    let bars = change_bars(text, lines)
+    for i in 0..bars.len() { drawn.push(copy_drawn(bars[i])) }
+    let none: Vec<Drawn> = []
+    let seated = seat_pages(plan, page, text, looks, inks, widths, mut lines, mut drawn, mut none, true)
+    let Seated { leaves, boxes, fills } = move seated
+    let stories: Vec<Laid> = []
+    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: move leaves, words: word_count(without_deletions(text)), modified: false, stories: move stories }
+}
+
+/// How far down its page a header or footer starts.
+fn story_top(heads: Heads, at: u64, height: f32, page: Geometry) -> f32 {
+    if heads.slot_of(at) < FOOTER { return page.header }
+    page.height - page.footer - height
+}
+
+fn relayout(mut s: State, mut v: ui.View<Msg>) {
+    let heads = s.heads_now()
+    let page = geometry(body_setup(s.page(), heads, s.fonts))
+    let text = s.body_rich()
+    let plan = section_plan(text, s.page(), heads, s.fonts)
+    let body = page_view(mut v, text, s.fonts, page, plan)
+    if s.comment.hidden {
+        let shown: Vec<Drawn> = []
+        for i in 0..body.floats.len() {
+            if body.floats[i].look != DRAWN_CARD { shown.push(copy_drawn(body.floats[i])) }
+        }
+        body.floats = move shown
+    }
+    let pages = pages_used(body.lines, body.floats)
+    let digits = "${leaf_at(body.leaves, page, pages - 1).number}".len()
+    let stories: Vec<Laid> = []
+    let sections: Vec<Shown> = []
+    for n in 0..plan.shown.len() {
+        for i in 0..STORIES {
+            let at = plan.shown[n].slots[i]
+            stories.push(lay_story(heads.stories[at].text, plan.pages[n], s.fonts, digits, body.widths))
+        }
+        sections.push(Shown { slots: plan.shown[n].slots.clone(), title_page: plan.shown[n].title_page, number_style: plan.shown[n].number_style.clone() })
+    }
+    let words = body.words
+    let modified = s.modified()
+    if s.part == 0 {
+        body.stories = move stories
+        body.sections = move sections
+        body.modified = modified
+        s.view = move body
+        s.behind = empty_view()
+    } else {
+        // The header or footer is what is edited: its lines are placed on one page.
+        let at = s.part - 1
+        if s.part_page >= pages { s.part_page = pages - 1 }
+        let leaf = leaf_at(body.leaves, page, s.part_page)
+        // As wide as the section whose page it is typed on.
+        let story = s.ed.rich()
+        let alone = Plan {}
+        alone.pages.push(leaf.geo)
+        for _ in 0..story.paragraphs.len() { alone.of_para.push(0) }
+        let edited = page_view(mut v, story, s.fonts, leaf.geo, alone)
+        let shown = lay_story(s.ed.rich(), leaf.geo, s.fonts, digits, edited.widths)
+        let (dx, dy) = moved_by(body.leaves, page, s.part_page, true)
+        // Down the page by that page's own height.
+        let down = story_top(heads, at, shown.height, leaf.geo) - leaf.geo.top + dy
+        for i in 0..shown.lines.len() {
+            shown.lines[i].page = s.part_page
+            shown.lines[i].y += down
+            shown.lines[i].shift += dx
+            shown.lines[i].inset = dx
+        }
+        for i in 0..shown.boxes.len() {
+            shown.boxes[i].page = s.part_page
+            shown.boxes[i].x += dx
+            shown.boxes[i].y += down
+        }
+        for i in 0..shown.fills.len() {
+            shown.fills[i].page = s.part_page
+            shown.fills[i].x += dx
+            shown.fills[i].y += down
+        }
+        let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
+        let widths = measure_widths(mut v, s.ed.paragraphs, inks)
+        let floats: Vec<Drawn> = []
+        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories, sections: move sections }
+        s.behind = move body
+    }
+    s.stale = false
+}

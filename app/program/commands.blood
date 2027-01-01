@@ -1,0 +1,155 @@
+namespace redink
+
+// What the ribbon and the keyboard do to the document.
+
+/// Applies one action from the page.
+pub fn apply(mut s: State, top: u64, move act: Act) {
+    s.top = top
+    s.follow = true
+    s.menu = 0u8
+    // Moving about leaves the layout as it is; anything else may change the text.
+    let moves = match act {
+        .Arrow { .. } | .Vertical { .. } | .Jump { .. } | .Press { .. } | .Drag { .. } | .Release => true,
+        .SelectWord { .. } | .SelectPara { .. } | .SelectAll | .Scroll { .. } | .Grab { .. } | .Zoom { .. } | .Pan { .. } => true,
+        _ => false,
+    }
+    if !moves { s.stale = true }
+    // Letting go of the mouse moves nothing, so the view stays where it was scrolled to.
+    if act is .Release { s.follow = false }
+    let goal: Option<f32> = .None
+    // A header or footer holds text only: no page breaks or tables.
+    let body_only = match act {
+        .PageBreak => true,
+        .ColumnBreak => true,
+        .SectionBreak { .. } => true,
+        .Table { .. } => true,
+        _ => false,
+    }
+    if body_only && s.part != 0 {
+        s.status = "Page breaks and tables go in the body"
+        return
+    }
+    match move act {
+        .Story { kind, page } => enter_story(mut s, kind, page),
+        .Body => leave_story(mut s),
+        .PageNumbers { kind, total } => add_page_numbers(mut s, kind, total),
+        .NoPageNumbers => remove_page_numbers(mut s),
+        .PageField { total } => {
+            if s.part != 0 { s.ed.insert(if total { PAGES_FIELD } else { PAGE_FIELD }) }
+        }
+        .DifferentPages { even } => switch_pages(mut s, even),
+        .LinkHeader => switch_link(mut s),
+        .Contents { update } => if update { update_toc(mut s) } else { insert_toc(mut s) },
+        .UpdateFields => update_fields(mut s),
+        .InsertDate { picture } => insert_date(mut s, picture),
+        .Color { color } => {
+            if color != "auto" { s.font_color = color.clone() }
+            s.ed.set_color(color)
+        }
+        .Highlight { name } => {
+            if !name.is_empty() { s.marker = name.clone() }
+            s.ed.set_highlight(name)
+        }
+        .Unlink => s.ed.remove_link(),
+        .Setup { page } => change_page(mut s, page),
+        .Type { text } => {
+            let ends = text == " "
+            s.ed.insert(text)
+            if ends && s.part == 0 && s.ed.caret.off > 0 { s.ed.autolink(s.ed.caret.off - 1) }
+        }
+        .Enter => {
+            if s.part == 0 && !s.ed.has_selection() { s.ed.autolink(s.ed.caret.off) }
+            s.ed.enter()
+        }
+        .LineBreak => s.ed.insert("\n"),
+        .ColumnBreak => s.ed.column_break(),
+        .PageBreak => s.ed.page_break(),
+        .SectionBreak { kind } => {
+            if s.part != 0 || !s.ed.insert_section(kind) { s.status = "A section break cannot be put in a table, a header or a control" }
+        }
+        .Erase { forward, word } => s.ed.erase(forward, word),
+        .Arrow { forward, word, extend } => s.ed.arrow(forward, word, extend),
+        .Vertical { at, extend, goal: x } => {
+            s.ed.place(at, extend)
+            goal = .Some(x)
+        }
+        .Jump { at, extend } => s.ed.place(at, extend),
+        .Press { at, extend } => {
+            s.ed.place(at, extend)
+            s.dragging = true
+        }
+        .Drag { at } => s.ed.place(at, true),
+        .Release => {
+            s.dragging = false
+            goal = s.goal
+        }
+        .SelectWord { at } => s.ed.select_word(at),
+        .SelectPara { para } => s.ed.select_paragraph(para),
+        .SelectAll => s.ed.select_all(),
+        .Cut => s.ed.delete_selection(),
+        .Paste { text } => s.ed.paste(text),
+        .PasteCopied => s.ed.paste_copied(s.copied),
+        .Toggle { bit } => s.ed.toggle(bit),
+        .Emphasize { what } => s.ed.emphasize(what),
+        .Border { what } => {
+            s.border = what
+            s.ed.border(what)
+        }
+        .Shade { fill } => {
+            if !fill.is_empty() { s.shading = fill.clone() }
+            s.ed.shade(fill)
+        }
+        .Size { grow, one } => s.ed.resize(grow, one),
+        .SizeTo { half } => s.ed.set_size(half),
+        .Style { name } => s.ed.set_style(name),
+        .Font { name } => s.ed.set_font(name),
+        .Align { to } => s.ed.align(to),
+        .Indent { more } => s.ed.indent(more),
+        .Hang { more } => s.ed.hang(more),
+        .ResetParagraph => s.ed.reset_paragraph(),
+        .List { kind } => s.ed.toggle_list(kind),
+        .Tab { back } => {
+            if s.part == 0 && !back && !s.ed.has_selection() { s.ed.autolink(s.ed.caret.off) }
+            s.ed.tab(back)
+        }
+        .Table { what } => {
+            match what {
+                // Word's button offers a grid to pick from; RedInk starts with three by three.
+                .Insert => {
+                    let room = geometry(s.page()).text_w * 15.0
+                    s.ed.insert_table(3, 3, room.to_f64().to_u64())
+                }
+                .AddRow => s.ed.insert_row(),
+                .AddColumn => s.ed.change_columns(true),
+                .RemoveRow => s.ed.delete_row(),
+                .RemoveColumn => s.ed.change_columns(false),
+                .RowAbove => s.ed.add_row(true),
+                .ColumnLeft => s.ed.add_column(true),
+                .Merge => s.ed.merge_cells(),
+                .Split => s.ed.split_cell(),
+            }
+        }
+        .Undo => s.ed.undo(),
+        .Redo => s.ed.redo(),
+        .Scroll { to } => {
+            s.top = to
+            s.follow = false
+            goal = s.goal
+        }
+        .Grab { at } => {
+            s.grabbed = at
+            s.follow = false
+            goal = s.goal
+        }
+        .Zoom { to } => {
+            set_zoom(mut s, to)
+            goal = s.goal
+        }
+        .Pan { to } => {
+            s.left = to
+            s.follow = false
+            goal = s.goal
+        }
+    }
+    s.goal = goal
+}

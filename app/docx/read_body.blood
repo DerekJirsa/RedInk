@@ -1,0 +1,673 @@
+namespace redink
+
+// Reads the body of a document: its paragraphs, their formatting, and what has to be kept
+// for the file to be written back.
+
+/// What is known while the body is being read.
+priv struct BodyReader {
+    paragraphs: Vec<str> = [],
+    paras: Vec<Para> = [],
+    para: Para = Para {},
+    /// What keeps its place in a paragraph.
+    marks: Vec<Marker> = [],
+    in_para: bool = false,
+    /// The run being read, which may be one such thing.
+    run_start: u64 = 0,
+    run_text: u64 = 0,
+    reference: bool = false,
+    /// The fields of the paragraph being read: begun and not ended, and whole. Where each
+    /// marker was read from, to put them in order. What the current run says of fields.
+    begun: Vec<FieldSpan> = [],
+    whole: Vec<FieldSpan> = [],
+    simple_field: Vec<FieldSpan> = [],
+    sources: Vec<u64> = [],
+    field_char: u8 = 0,
+    field_chars: u64 = 0,
+    instruction: bool = false,
+    link_changes: u64 = 0,
+    fields: Vec<DocField> = [],
+    current: std.bytes.Bytes,
+    other: bool = false,
+    prefix: str = "w",
+    seen_root: bool = false,
+    body_closed: bool = false,
+    /// Where a paragraph would go in a body that has none: before its section or its end.
+    empty_at: u64 = 0,
+    in_run: bool = false,
+    in_text: bool = false,
+    /// Element nesting depth: w:document is 1, w:body is 2.
+    depth: u64 = 0,
+    /// Depth of the w:pPr or w:rPr being passed over, or 0.
+    props: u64 = 0,
+    props_is_ppr: bool = false,
+    styles: Vec<Vec<u32>> = [],
+    formats: Vec<Format>,
+    settings: Vec<u32> = [],
+    kinds: Vec<ParaFormat>,
+    /// The formats of the paragraph being read, the current run's, and where its rPr starts.
+    row: Vec<u32> = [],
+    run: u32 = 0,
+    rpr_start: u64 = 0,
+    mark_open: u64 = 0,
+    page: PageSetup = PageSetup {},
+    /// Inside the body's own section, and how that section starts.
+    last_section: bool = false,
+    last_start: str = "",
+    /// Inside a tracked change of the section, whose numbers are the old ones.
+    old_section: bool = false,
+    /// A `w:drawing` being read: the depth it opened at (0 for none) and where.
+    drawing: u64 = 0,
+    drawing_from: u64 = 0,
+    /// The floating objects of the paragraph being read.
+    anchored: str = "",
+    /// The fields begun in earlier paragraphs and not ended: true for a table of contents.
+    open_fields: Vec<bool> = [],
+    own_mark: str = "",
+    pictures: Vec<Picture> = [],
+    links: Vec<Link> = [],
+    bookmarks: Vec<Bookmark> = [],
+    /// The hyperlink being read: its start tag, and where its text starts.
+    link_tag: str = "",
+    link_from: u64 = 0,
+    /// Depth inside subtrees whose text is not part of the body flow.
+    skip: u64 = 0,
+    /// The tracked changes being read in the paragraph: their start tags, where their text
+    /// starts, and whether they are deletions.
+    tracked: Vec<str> = [],
+    tracked_from: Vec<u64> = [],
+    tracked_deleted: Vec<bool> = [],
+    changes: Vec<Change> = [],
+    equations: Vec<str> = [],
+    /// The content controls around what is being read, numbered as in `ParaFormat.control`.
+    controls: Vec<u64> = [],
+    controls_seen: u64 = 0,
+}
+
+/// Parses the main document XML.
+pub fn scan_body(data: [u8]) -> Scan fails { DocxError } {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+
+    let r = BodyReader { current: std.bytes.Bytes.new(), formats: plain_formats(), kinds: plain_paras() }
+
+    loop {
+        let step = scanner.next() catch { _ => fail DocxError.BadXml }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if token.kind is .Text || token.kind is .Cdata {
+                    if r.in_text && r.skip == 0 {
+                        if token.kind is .Text {
+                            r.current.push_str(xml.decode(token.content(buf)))
+                        } else {
+                            r.current.push_bytes(token.content(buf))
+                        }
+                        while r.row.len() < r.current.len() { r.row.push(r.run) }
+                    }
+                    continue
+                }
+                let opens = token.kind is .StartTag
+                let closes = token.kind is .EndTag
+                let empty = token.kind is .EmptyTag
+                if !(opens || closes || empty) { continue }
+
+                // The depth of this element itself.
+                if opens { r.depth += 1 }
+                let level = if empty { r.depth + 1 } else { r.depth }
+                if closes && r.depth > 0 { r.depth -= 1 }
+
+                if !r.seen_root {
+                    r.seen_root = true
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let uri = a.value(buf)
+                        if a.qualified(buf).len() > 6 && uri.ends_with("wordprocessingml/2006/main")
+                            || uri.ends_with("/ooxml/wordprocessingml/main") {
+                            r.prefix = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        }
+                    }
+                }
+
+                let ours = std.bytes.eq(token.prefix(buf), r.prefix)
+                let name = token.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+
+                if r.drawing > 0 {
+                    // Taken whole once it closes; nothing inside is body text.
+                    if closes && level == r.drawing { r.take_object(data, token.end, name, ours)? }
+                    continue
+                }
+
+                if r.props > 0 {
+                    if closes && level == r.props {
+                        if r.props_is_ppr { r.para.ppr_end = token.end } else { r.run = format_at(mut r.formats, data, r.rpr_start, token.end)? }
+                        r.props = 0
+                    } else if ours && r.props_is_ppr && name == "pPrChange" {
+                        r.para.simple = false
+                    } else if ours && r.props_is_ppr && name == "rPr" && level == r.props + 1 {
+                        if opens { r.mark_open = token.start }
+                        if empty { r.para.mark_start = token.start }
+                        if closes { r.para.mark_start = r.mark_open }
+                        if closes || empty { r.para.mark_end = token.end }
+                    }
+                    continue
+                }
+
+                // A text box comes as two drawings to choose from; both are kept.
+                if !ours && name == "AlternateContent" && r.in_run && opens && r.skip == 0 {
+                    r.drawing = level
+                    r.drawing_from = token.start
+                    continue
+                }
+
+                if !ours && (name == "oMath" || name == "oMathPara") && opens && r.in_para && !r.in_run && r.skip == 0 {
+                    r.drawing = level
+                    r.drawing_from = token.start
+                    continue
+                }
+
+                // A check box control holds one character.
+                if !ours && name == "checkbox" && !r.in_para && !r.controls.is_empty() {
+                    let top = r.controls.len() - 1
+                    if r.controls[top] % 2 == 0 { r.controls[top] += 1 }
+                }
+
+                if !ours {
+                    r.para.simple = false
+                    continue
+                }
+
+                if name == "txbxContent" || name == "moveFrom" {
+                    r.other = true
+                    r.para.simple = false
+                    if opens { r.skip += 1 }
+                    if closes && r.skip > 0 { r.skip -= 1 }
+                    continue
+                }
+                match name {
+                    "pict" | "object"
+                    | "ins" | "del" | "sdt" => r.other = true,
+                    _ => {}
+                }
+                if r.skip > 0 { continue }
+
+                if (name == "ins" || name == "del") && r.in_para && !r.in_run {
+                    r.tracked_change(data, token, name, opens, closes)?
+                    continue
+                }
+                // A field inside a change could not be put back inside it.
+                if !r.tracked.is_empty() && (name == "fldChar" || name == "fldSimple") { r.para.simple = false }
+
+                if !r.in_para {
+                    if name == "sdt" {
+                        if opens {
+                            r.controls_seen += 1
+                            r.controls.push(r.controls_seen * 2)
+                        } else if closes && !r.controls.is_empty() {
+                            let _ = r.controls.pop() catch { _ => fail DocxError.BadXml }
+                        }
+                    }
+                    // Plain text holds one paragraph only.
+                    if name == "text" && !closes && !r.controls.is_empty() {
+                        let top = r.controls.len() - 1
+                        if r.controls[top] % 2 == 0 { r.controls[top] += 1 }
+                    }
+                }
+
+                if name == "drawing" && r.in_run && opens {
+                    r.drawing = level
+                    r.drawing_from = token.start
+                    continue
+                }
+
+                r.section_settings(token, buf, name, level, opens, closes)?
+
+                if name == "p" {
+                    r.paragraph(data, token, level, opens, closes, empty)?
+                    continue
+                }
+
+                if name == "pPr" || name == "rPr" {
+                    let is_ppr = name == "pPr"
+                    if closes { continue }
+                    if is_ppr {
+                        r.para.ppr_start = token.start
+                        if empty { r.para.ppr_end = token.end }
+                    } else {
+                        r.rpr_start = token.start
+                    }
+                    if opens {
+                        r.props = level
+                        r.props_is_ppr = is_ppr
+                    }
+                    continue
+                }
+
+                if name == "bookmarkStart" && !closes {
+                    let attrs = token.attrs(buf)
+                    loop {
+                        let .Some(a) = attrs.next(buf) else { break }
+                        let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                        if key == "name" { r.bookmarks.push(Bookmark { name: unescaped(a.value(buf)), para: r.paras.len() }) }
+                    }
+                }
+
+                let marker = name == "bookmarkStart" || name == "bookmarkEnd" || name == "commentRangeStart" || name == "commentRangeEnd"
+                if marker && r.in_para && empty {
+                    r.keep_marker(data, token, name)?
+                    continue
+                }
+                if name == "footnoteReference" || name == "endnoteReference" || name == "commentReference" {
+                    if r.in_run && empty {
+                        r.reference = true
+                        continue
+                    }
+                }
+
+                match name {
+                    "fldChar" => {
+                        if !closes {
+                            r.field_chars += 1
+                            let attrs = token.attrs(buf)
+                            loop {
+                                let .Some(a) = attrs.next(buf) else { break }
+                                let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+                                if key != "fldCharType" { continue }
+                                let value = a.value(buf)
+                                r.field_char = if value == "begin" { FIELD_BEGIN } else if value == "separate" { FIELD_SEPARATE } else { FIELD_END }
+                            }
+                        }
+                    }
+                    "instrText" => {
+                        if !closes { r.instruction = true }
+                    }
+                    "fldSimple" => r.simple_field(data, token, opens, empty)?,
+                    "hyperlink" => r.hyperlink(data, token, opens, closes)?,
+                    "r" => r.run(data, token, opens, closes)?,
+                    "t" => r.in_text = opens,
+                    "delText" => {
+                        r.in_text = opens
+                        if r.tracked.is_empty() { r.para.simple = false }
+                    }
+                    "tab" | "cr" | "noBreakHyphen" => {
+                        // \`w:tab\` also appears outside runs, as a tab-stop setting.
+                        if r.in_run && !closes {
+                            r.current.push_str(if name == "tab" { "\t" } else if name == "cr" { "\n" } else { "-" })
+                            // Written back as a plain hyphen or line break, which is not the same.
+                            if name != "tab" { r.para.simple = false }
+                            r.row.push(r.run)
+                        }
+                    }
+                    "br" => r.line_break(token, buf, closes)?,
+                    "body" => {
+                        if closes && r.empty_at == 0 { r.empty_at = token.start }
+                        if closes || empty { r.body_closed = true }
+                    }
+                    "proofErr" | "lastRenderedPageBreak" => {}
+                    _ => r.para.simple = false,
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    finish_body(move r, data)?
+}
+
+/// A drawing, equation or text box has closed: takes it as one object.
+priv fn BodyReader.take_object(mut r: BodyReader, data: [u8], end: u64, name: str, ours: bool) fails { DocxError } {
+    r.drawing = 0
+    let element = std.text.from_utf8_slice(data[r.drawing_from..end]) catch { _ => fail DocxError.BadXml }
+    if !ours && (name == "oMath" || name == "oMathPara") {
+        // An equation is shown in its linear form and kept whole.
+        r.equations.push(element.clone())
+        let words = linear_of(element)
+        let format = Format { rpr: "<${r.prefix}:rPr><${r.prefix}:rFonts ${r.prefix}:ascii=\"Cambria\" ${r.prefix}:hAnsi=\"Cambria\"/></${r.prefix}:rPr>", math: r.equations.len() }
+        let id = intern(mut r.formats, move format)
+        if words.is_empty() { r.current.push_str("\u{25a1}") } else { r.current.push_str(words) }
+        while r.row.len() < r.current.len() { r.row.push(id) }
+    } else if float_of(element) is .Some(float) {
+        let tag = "<${r.prefix}:r>"
+        let look = r.formats[r.run.to_u64()].rpr.clone()
+        let whole_run = "${tag}${look}${element}</${r.prefix}:r>"
+        r.anchored = joined_anchors(r.anchored, whole_run)
+        if !float.rid.is_empty() {
+            let wide = (float.cx * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
+            let tall = (float.cy * EMU_PER_PX.to_f64().to_f32()).to_f64().to_u64()
+            r.pictures.push(Picture { cx: wide, cy: tall, rid: float.rid.clone(), xml: element.clone() })
+        } else if float.words.is_empty() {
+            // Another shape: kept, and not shown.
+            r.other = true
+        }
+    } else if inline_picture(element) is .Some(found) {
+        let (cx, cy, rid) = found
+        let base = r.run.to_u64()
+        r.pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone() })
+        let format = r.formats[base].clone()
+        format.pic = r.pictures.len()
+        let id = intern(mut r.formats, move format)
+        r.current.push_str(PICTURE)
+        while r.row.len() < r.current.len() { r.row.push(id) }
+    } else {
+        r.other = true
+        r.para.simple = false
+    }
+}
+
+/// A run opens or closes. One that is part of a field, or refers to a note, is kept whole.
+priv fn BodyReader.run(mut r: BodyReader, data: [u8], token: xml.Token, opens: bool, closes: bool) fails { DocxError } {
+    r.in_run = opens
+    let ending = r.run
+    r.run = 0u32
+    if opens {
+        r.run_start = token.start
+        r.run_text = r.current.len()
+        r.reference = false
+    } else if closes && r.reference {
+        // A run that only refers to a note is kept whole. One with text
+        // as well could not be put back.
+        if r.current.len() == r.run_text {
+            let element = std.text.from_utf8_slice(data[r.run_start..token.end]) catch { _ => fail DocxError.BadXml }
+            if note_of(element) is .Some(_) {
+                // A note's number is a character of the text.
+                let base = ending.to_u64()
+                let format = r.formats[base].clone()
+                format.note = element.clone()
+                let id = intern(mut r.formats, move format)
+                r.current.push_str(NOTE_MARK)
+                while r.row.len() < r.current.len() { r.row.push(id) }
+            } else {
+                r.marks.push(Marker { para: r.paras.len(), at: r.current.len(), xml: element.clone() })
+                r.sources.push(r.run_start)
+            }
+        } else {
+            r.para.simple = false
+        }
+        r.reference = false
+    }
+    if opens {
+        r.field_char = 0
+        r.field_chars = 0
+        r.instruction = false
+    } else if closes && (r.field_chars > 0 || r.instruction) {
+        // A run that is part of a field's XML holds nothing else.
+        if r.field_chars > 1 || r.current.len() != r.run_text { r.para.simple = false }
+        if r.field_char == FIELD_BEGIN {
+            r.begun.push(FieldSpan { start: r.run_start, at: r.current.len(), links: r.link_changes })
+        } else if r.field_char == FIELD_SEPARATE && !r.begun.is_empty() {
+            let top = r.begun.len() - 1
+            r.begun[top].head_end = token.end
+            if r.begun[top].at != r.current.len() || r.begun[top].links != r.link_changes { r.para.simple = false }
+        } else if r.field_char == FIELD_END && !r.begun.is_empty() {
+            let done = r.begun.pop() catch { _ => fail DocxError.BadXml }
+            if done.links != r.link_changes && done.at != r.current.len() { r.para.simple = false }
+            done.to = r.current.len()
+            done.tail = r.run_start
+            done.end = token.end
+            if done.head_end == 0 { done.head_end = r.run_start }
+            r.whole.push(done)
+        } else if r.field_char != 0u8 {
+            // The field began in an earlier paragraph.
+            let element = std.text.from_utf8_slice(data[r.run_start..token.end]) catch { _ => fail DocxError.BadXml }
+            let contents = false
+            if r.field_char == FIELD_END && !r.open_fields.is_empty() {
+                contents = r.open_fields.pop() catch { _ => fail DocxError.BadXml }
+            }
+            if contents && r.current.len() == 0 {
+                r.anchored = joined_anchors(r.anchored, element)
+            } else {
+                r.marks.push(Marker { para: r.paras.len(), at: r.current.len(), xml: element.clone() })
+                r.sources.push(r.run_start)
+            }
+        } else if r.begun.is_empty() {
+            r.para.simple = false
+        }
+        r.field_char = 0
+        r.field_chars = 0
+        r.instruction = false
+    }
+}
+
+/// A break of a line, page or column.
+priv fn BodyReader.line_break(mut r: BodyReader, token: xml.Token, buf: [u8], closes: bool) fails { DocxError } {
+    if r.in_run && !closes {
+        let breaks_page = false
+        let others = false
+        let breaks_column = false
+        let attrs = token.attrs(buf)
+        loop {
+            let .Some(a) = attrs.next(buf) else { break }
+            let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+            if key == "type" && a.value(buf) == "page" {
+                breaks_page = true
+            } else if key == "type" && a.value(buf) == "column" {
+                breaks_column = true
+            } else {
+                others = true
+            }
+        }
+        r.current.push_str(if breaks_page { PAGE_BREAK } else if breaks_column { COLUMN_BREAK } else { "\n" })
+        // A break that clears pictures and the like carries attributes we would lose.
+        if others { r.para.simple = false }
+        r.row.push(r.run)
+    }
+}
+
+/// A hyperlink opens or closes; the text between belongs to it.
+priv fn BodyReader.hyperlink(mut r: BodyReader, data: [u8], token: xml.Token, opens: bool, closes: bool) fails { DocxError } {
+    r.link_changes += 1
+    if opens {
+        r.link_tag = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+        r.link_from = r.current.len()
+    } else if closes && !r.link_tag.is_empty() {
+        // The text read since the tag opened belongs to this link.
+        let rid = attr_of("${r.link_tag}</${r.prefix}:hyperlink>", "id") ?? ""
+        let anchor = attr_of("${r.link_tag}</${r.prefix}:hyperlink>", "anchor") ?? ""
+        r.links.push(Link { url: if anchor.is_empty() { "" } else { "#${anchor}" }, open: r.link_tag.clone(), rid: move rid })
+        for k in r.link_from..r.row.len() {
+            let old = r.row[k].to_u64()
+            // Only the link is new: notes, comments and fields stay on the text.
+            let format = r.formats[old].clone()
+            format.link = r.links.len()
+            r.row[k] = intern(mut r.formats, move format)
+        }
+        r.link_tag = ""
+    }
+}
+
+/// A field written as one element around its result.
+priv fn BodyReader.simple_field(mut r: BodyReader, data: [u8], token: xml.Token, opens: bool, empty: bool) fails { DocxError } {
+    if empty {
+        let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+        r.marks.push(Marker { para: r.paras.len(), at: r.current.len(), xml: element.clone() })
+        r.sources.push(token.start)
+    } else if opens {
+        if !r.simple_field.is_empty() { r.para.simple = false }
+        r.simple_field.push(FieldSpan { start: token.start, at: r.current.len(), head_end: token.end, links: r.link_changes })
+    } else if !r.simple_field.is_empty() {
+        let done = r.simple_field.pop() catch { _ => fail DocxError.BadXml }
+        if done.links != r.link_changes { r.para.simple = false }
+        done.to = r.current.len()
+        done.tail = token.start
+        done.end = token.end
+        r.whole.push(done)
+    } else {
+        r.para.simple = false
+    }
+}
+
+/// A paragraph opens, closes, or is empty.
+priv fn BodyReader.paragraph(mut r: BodyReader, data: [u8], token: xml.Token, level: u64, opens: bool, closes: bool, empty: bool) fails { DocxError } {
+    if opens || empty {
+        r.in_para = opens
+        r.para = Para { start: token.start, in_body: level == 3, control: if r.controls.is_empty() { 0u64 } else { r.controls[r.controls.len() - 1] } }
+        r.tracked.clear()
+        r.tracked_from.clear()
+        r.tracked_deleted.clear()
+        r.begun.clear()
+        r.whole.clear()
+        r.simple_field.clear()
+        r.row.clear()
+        r.run = 0u32
+    }
+    if closes || empty {
+        r.in_para = false
+        r.para.end = token.end
+        if !end_fields(data, r.begun, r.whole, r.paras.len(), mut r.marks, mut r.sources, mut r.fields, mut r.formats, mut r.row, mut r.open_fields, mut r.anchored)? { r.para.simple = false }
+        if !r.para.simple { r.other = true }
+        r.paras.push(r.para)
+        let mark = format_at(mut r.formats, data, r.para.mark_start, r.para.mark_end)?
+        let ppr = std.text.from_utf8_slice(data[r.para.ppr_start..r.para.ppr_end]) catch { _ => fail DocxError.BadXml }
+        let closed = with_section(mut r.formats, mark, section_in(ppr))
+        r.row.push(with_anchors(mut r.formats, closed, r.anchored))
+        r.anchored = ""
+        r.styles.push(r.row.clone())
+        r.settings.push(para_at(mut r.kinds, data, r.para.ppr_start, r.para.ppr_end)?)
+        r.paragraphs.push(r.current.to_str() catch { _ => fail DocxError.BadXml })
+        r.current.clear()
+    }
+}
+
+/// A tracked insertion or deletion opens or closes.
+priv fn BodyReader.tracked_change(mut r: BodyReader, data: [u8], token: xml.Token, name: str, opens: bool, closes: bool) fails { DocxError } {
+    if opens {
+        if !r.tracked.is_empty() { r.para.simple = false }
+        let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+        r.tracked.push(element.clone())
+        r.tracked_from.push(r.current.len())
+        r.tracked_deleted.push(name == "del")
+    } else if closes && !r.tracked.is_empty() {
+        let open = r.tracked.pop() catch { _ => fail DocxError.BadXml }
+        let from = r.tracked_from.pop() catch { _ => fail DocxError.BadXml }
+        let deleted = r.tracked_deleted.pop() catch { _ => fail DocxError.BadXml }
+        r.changes.push(Change { deleted: deleted, open: move open })
+        for k in from..r.row.len() {
+            let old = r.row[k].to_u64()
+            // An inner change, read first, keeps its text.
+            if r.formats[old].change != 0 { continue }
+            let format = r.formats[old].clone()
+            format.change = r.changes.len()
+            r.row[k] = intern(mut r.formats, move format)
+        }
+    }
+}
+
+/// What the elements of a section say about the page.
+priv fn BodyReader.section_settings(mut r: BodyReader, token: xml.Token, buf: [u8], name: str, level: u64, opens: bool, closes: bool) fails { DocxError } {
+    if name == "sectPrChange" { r.old_section = opens }
+    if name == "sectPr" && !r.old_section { r.last_section = opens }
+    // A section that says nothing of columns has one.
+    if name == "sectPr" && !r.old_section && !closes {
+        r.page.columns = 1
+        r.page.column_space = 720
+        r.page.column_sep = false
+    }
+    if name == "cols" && r.last_section && !closes && !r.old_section {
+        let attrs = token.attrs(buf)
+        loop {
+            let .Some(a) = attrs.next(buf) else { break }
+            let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+            let value = a.value(buf)
+            if key == "num" { r.page.columns = number(value, r.page.columns) }
+            if key == "space" { r.page.column_space = number(value, r.page.column_space) }
+            if key == "sep" { r.page.column_sep = std.bytes.eq(value, "1") || std.bytes.eq(value, "true") || std.bytes.eq(value, "on") }
+        }
+    }
+    if name == "sectPr" && level == 3 && !closes { r.empty_at = token.start }
+    if name == "type" && r.last_section && !r.old_section && !closes {
+        let attrs = token.attrs(buf)
+        loop {
+            let .Some(a) = attrs.next(buf) else { break }
+            if std.bytes.eq(a.local(buf), "val") {
+                r.last_start = std.text.from_utf8_lossy(a.value(buf))
+            }
+        }
+    }
+    if (name == "pgSz" || name == "pgMar") && !closes && !r.old_section {
+        let attrs = token.attrs(buf)
+        loop {
+            let .Some(a) = attrs.next(buf) else { break }
+            let key = a.local(buf).to_str() catch { _ => fail DocxError.BadXml }
+            let value = a.value(buf)
+            if name == "pgSz" && key == "w" { r.page.width = number(value, r.page.width) }
+            if name == "pgSz" && key == "h" { r.page.height = number(value, r.page.height) }
+            if name == "pgMar" && key == "left" { r.page.left = number(value, r.page.left) }
+            if name == "pgMar" && key == "right" { r.page.right = number(value, r.page.right) }
+            if name == "pgMar" && (key == "top" || key == "bottom") {
+                let minus = value.len() > 1 && value.byte(0) == '-'
+                let digits = std.text.from_utf8_lossy(value)
+                let size = if minus { digits[1..digits.len()].clone() } else { digits.clone() }
+                let found: Option<u64> = try std.num.parse_u64(size)
+                if found is .Some(n) {
+                    if key == "top" {
+                        r.page.top = n
+                        r.page.top_fixed = minus
+                    } else {
+                        r.page.bottom = n
+                        r.page.bottom_fixed = minus
+                    }
+                }
+            }
+            if name == "pgMar" && key == "gutter" { r.page.gutter = number(value, r.page.gutter) }
+            if name == "pgMar" && key == "header" { r.page.header_at = number(value, r.page.header_at) }
+            if name == "pgMar" && key == "footer" { r.page.footer_at = number(value, r.page.footer_at) }
+        }
+    }
+}
+
+/// A bookmark or an end of a comment's range, which keeps its place in the text.
+priv fn BodyReader.keep_marker(mut r: BodyReader, data: [u8], token: xml.Token, name: str) fails { DocxError } {
+    let element = std.text.from_utf8_slice(data[token.start..token.end]) catch { _ => fail DocxError.BadXml }
+    // A table of contents' own bookmark is empty, ahead of its heading: it
+    // goes where the paragraph goes.
+    if name == "bookmarkStart" && r.current.len() == 0 && element.contains("w:name=\"_Toc") && bytes_follow(data, token.end, "<w:bookmarkEnd ") {
+        r.own_mark = element.clone()
+        return
+    }
+    if name == "bookmarkEnd" && !r.own_mark.is_empty() {
+        r.anchored = joined_anchors(r.anchored, "${r.own_mark}${element}")
+        r.own_mark = ""
+        return
+    }
+    r.marks.push(Marker { para: r.paras.len(), at: r.current.len(), xml: element.clone() })
+    r.sources.push(token.start)
+}
+
+/// The end of the body: its tables, comments and sheet.
+priv fn finish_body(move taken: BodyReader, data: [u8]) -> Scan fails { DocxError } {
+    let r = move taken
+    if !r.body_closed { fail DocxError.BadXml }
+    // Word reads a body with no paragraph as one empty paragraph.
+    if r.paragraphs.is_empty() && r.empty_at != 0 {
+        r.paragraphs.push("")
+        r.paras.push(Para { start: r.empty_at, end: r.empty_at, in_body: true })
+        let end_row: Vec<u32> = []
+        end_row.push(0u32)
+        r.styles.push(move end_row)
+        r.settings.push(0u32)
+    }
+    // Give the paragraphs of the tables their cells.
+    let text = std.text.from_utf8_slice(data) catch { _ => fail DocxError.BadXml }
+    let starts: Vec<u64> = []
+    for i in 0..r.paras.len() { starts.push(r.paras[i].start) }
+    let (tables, cells, understood) = read_tables(text, starts)
+    for i in 0..r.settings.len() {
+        if cells[i] == 0 && r.paras[i].control == 0 { continue }
+        let old = r.settings[i].to_u64()
+        let next = ParaFormat { style: r.kinds[old].style.clone(), rest: r.kinds[old].rest.clone(), cell: cells[i], control: r.paras[i].control }
+        r.settings[i] = intern_para(mut r.kinds, move next)
+    }
+    // A new file would take an equation as plain text.
+    if !understood || !r.equations.is_empty() { r.other = true }
+    let sheet = builtin_sheet()
+    sheet.comments = comment_ranges(mut r.marks, r.paragraphs, mut r.styles, mut r.formats)
+    sheet.last_start = move r.last_start
+    sheet.tables = move tables
+    sheet.changes = move r.changes
+    sheet.equations = move r.equations
+    sheet.pictures = move r.pictures
+    sheet.links = move r.links
+    sheet.bookmarks = move r.bookmarks
+    sheet.fields = move r.fields
+    Scan { doc: Document { paragraphs: move r.paragraphs, styles: move r.styles, formats: move r.formats, props: move r.settings, paras: move r.kinds, sheet: move sheet, page: r.page, has_other_content: r.other }, paras: move r.paras, prefix: move r.prefix, marks: move r.marks }
+}

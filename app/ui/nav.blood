@@ -1,0 +1,217 @@
+namespace redink
+
+// The navigation pane, after Word's: the headings, the pages, and what a search finds.
+
+pub const NAV_W: f32 = 280.0
+
+pub const NAV_HEADINGS: u8 = 1
+pub const NAV_PAGES: u8 = 2
+pub const NAV_RESULTS: u8 = 3
+
+/// The most results the pane lists.
+priv const MOST_FOUND: u64 = 200
+
+
+/// The headings in order, as (paragraph, level). A heading without text is left out.
+pub fn headings(s: State) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for p in 0..s.ed.paragraphs.len() {
+        let level = s.ed.outline_level(p)
+        if level > 0 && !s.ed.paragraphs[p].is_empty() { out.push((p, level)) }
+    }
+    out
+}
+
+/// At most `most` characters of `text` from `from`, on one line.
+priv fn snippet(text: str, from: u64, most: u64) -> str {
+    let out = ""
+    let off: u64 = 0
+    let n: u64 = 0
+    for c in text.chars() {
+        let code: u32 = c
+        let one = std.text.from_scalar(code)
+        // A note's number is left out.
+        if off >= from && code != 0xFFFBu32 {
+            if n == most { break }
+            out.push(if code < 32u32 || code == 0xFFFCu32 { " " } else { one.clone() })
+            n += 1
+        }
+        off += one.len()
+    }
+    out
+}
+
+/// A few letters before `at`, to show a result in its sentence.
+priv fn lead_in(text: str, at: u64) -> u64 {
+    let off = at
+    for _ in 0..14u64 {
+        if off == 0 { break }
+        off = prev_off(text, off)
+    }
+    off
+}
+
+/// One clickable line of the pane, `inset` from the left.
+priv fn entry(mut v: ui.View<Msg>, ix: u64, inset: f32, text: str, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { bg: if on { .Some(ui.Color.srgb(43u8, 87u8, 154u8, 1.0)) } else { .None }, hover_bg: .Some(if on { ui.Color.srgb(43u8, 87u8, 154u8, 1.0) } else { grey(64u8) }), clip_children: true, radius: 2.0 })
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    v.row_ix(ix, ui.Box { w: ui.Sizing.Fixed { pt: NAV_W - 16.0 }, h: ui.Sizing.Fixed { pt: 26.0 }, align: ui.Align.Center, style: look }) { mut v =>
+        v.rect("inset", ui.Box { w: ui.Sizing.Fixed { pt: inset }, h: ui.Sizing.Fixed { pt: 1.0 } })
+        v.text_box("t", text, ui.Sizing.Fixed { pt: NAV_W - 20.0 - inset }, ui.Sizing.Fixed { pt: 18.0 }, ink)
+    }
+    v.on_click(move msg)
+}
+
+priv fn note(mut v: ui.View<Msg>, key: str, text: str) {
+    let ink = v.style(ui.Style { color: .Some(grey(170u8)), font: ui.Font.sized(12.0, VIEW_FACE) })
+    v.text_box(key, text, ui.Sizing.Fixed { pt: NAV_W - 24.0 }, ui.Sizing.Fixed { pt: 20.0 }, ink)
+}
+
+priv fn heading_list(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let all = headings(s)
+    if all.is_empty() {
+        note(mut v, "none", "No headings. Give a paragraph a Heading style.")
+        return
+    }
+    // The heading the caret is under.
+    let here = all.len()
+    for i in 0..all.len() {
+        let (p, _) = all[i]
+        if p <= s.ed.caret.para { here = i }
+    }
+    for i in 0..all.len() {
+        let (p, level) = all[i]
+        let at = Pos { para: p, off: 0 }
+        entry(mut v, i, 8.0 + (level - 1).to_f64().to_f32() * 16.0, snippet(s.ed.paragraphs[p], 0, 60), i == here, Msg.Go { at: at, end: at, head: true, page: page })
+    }
+}
+
+/// Each page as a small sheet showing how it starts.
+priv fn page_list(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    // While a header or footer is edited, the body is the one behind it.
+    if s.part == 0 {
+        page_sheets(s, mut v, s.view.lines, s.ed.paragraphs, page)
+    } else {
+        page_sheets(s, mut v, s.behind.lines, s.body.paragraphs, page)
+    }
+}
+
+priv fn page_sheets(s: State, mut v: ui.View<Msg>, lines: Vec<Line>, paragraphs: Vec<str>, page: ui.Id) {
+    let count = lines.len()
+    if count == 0 { return }
+    let pages = s.page_count()
+    let ink = v.style(ui.Style { color: .Some(grey(40u8)), font: ui.Font.sized(6.0, VIEW_FACE) })
+    let next: u64 = 0
+    for p in 0..pages {
+        let on = p == s.seen_page
+        let sheet = v.style(ui.Style { bg: .Some(grey(250u8)), border: .Some(if on { ui.Color.srgb(70u8, 130u8, 220u8, 1.0) } else { grey(120u8) }), border_w: if on { 3.0 } else { 1.0 }, clip_children: true })
+        while next < count && lines[next].page < p { next += 1 }
+        let start = if next < count { next } else { count - 1 }
+        let at = Pos { para: lines[start].para, off: lines[start].start }
+        v.col_ix(p, ui.Box { w: ui.Sizing.Fixed { pt: NAV_W - 16.0 }, align: ui.Align.Center, gap: 3.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            v.col("sheet", ui.Box { w: ui.Sizing.Fixed { pt: 110.0 }, h: ui.Sizing.Fixed { pt: 142.0 }, pad: ui.Insets.all(10.0), style: sheet }) { mut v =>
+                for k in 0..14u64 {
+                    let i = next + k
+                    if i >= count || lines[i].page != p { break }
+                    let line = lines[i]
+                    v.row_ix(k, ui.Box { h: ui.Sizing.Fixed { pt: 8.0 } }) { mut v =>
+                        v.text_box("t", snippet(paragraphs[line.para], line.start, 30), ui.Sizing.Fixed { pt: 90.0 }, ui.Sizing.Fixed { pt: 8.0 }, ink)
+                    }
+                }
+            }
+            note_centred(mut v, "n", "${p + 1}")
+        }
+        v.on_click(Msg.Go { at: at, end: at, head: true, page: page })
+    }
+}
+
+priv fn note_centred(mut v: ui.View<Msg>, key: str, text: str) {
+    let ink = v.style(ui.Style { color: .Some(grey(200u8)), font: ui.Font.aligned(12.0, VIEW_FACE, ui.TextAlign.Center) })
+    v.text_box(key, text, ui.Sizing.Fixed { pt: 110.0 }, ui.Sizing.Fixed { pt: 16.0 }, ink)
+}
+
+priv fn result_list(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    if s.search.query.is_empty() {
+        note(mut v, "none", "Type above to search the document.")
+        return
+    }
+    let count = s.search.found.len()
+    note(mut v, "count", if count == 1 { "1 result" } else if count > MOST_FOUND { "${count} results, the first ${MOST_FOUND} listed" } else { "${count} results" })
+    let (from, _) = s.ed.ordered()
+    for i in 0..(if count > MOST_FOUND { MOST_FOUND } else { count }) {
+        let hit = s.search.found[i]
+        let p = hit.from.para
+        let off = hit.from.off
+        let on = s.ed.has_selection() && from.para == p && from.off == off
+        entry(mut v, i, 8.0, snippet(s.ed.paragraphs[p], lead_in(s.ed.paragraphs[p], off), 44), on, Msg.Go { at: hit.from, end: hit.to, head: false, page: page })
+    }
+}
+
+/// A button of the pane.
+priv fn push(mut v: ui.View<Msg>, key: str, text: str, w: f32, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { bg: .Some(if on { ui.Color.srgb(43u8, 87u8, 154u8, 1.0) } else { grey(62u8) }), hover_bg: .Some(if on { ui.Color.srgb(58u8, 108u8, 180u8, 1.0) } else { grey(80u8) }), radius: 3.0 })
+    let ink = v.style(ui.Style { color: .Some(grey(235u8)), font: ui.Font.aligned(12.0, VIEW_FACE, ui.TextAlign.Center) })
+    v.col(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+        v.text_box("t", text, ui.Sizing.Fixed { pt: w - 4.0 }, ui.Sizing.Fixed { pt: 16.0 }, ink)
+    }
+    v.on_click(move msg)
+}
+
+priv fn replace_controls(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let half = (NAV_W - 20.0) * 0.5
+    v.row("switches", ui.Box { h: ui.Sizing.Fixed { pt: 24.0 }, gap: 4.0 }) { mut v =>
+        push(mut v, "case", "Match case", half, s.search.match_case, Msg.FindSwitch { whole: false, page: page })
+        push(mut v, "whole", "Whole words", half, s.search.whole_words, Msg.FindSwitch { whole: true, page: page })
+    }
+    v.row("steps", ui.Box { h: ui.Sizing.Fixed { pt: 24.0 }, gap: 4.0 }) { mut v =>
+        push(mut v, "previous", "Previous", half, false, Msg.FindStep { forward: false, page: page })
+        push(mut v, "next", "Find Next", half, false, Msg.FindStep { forward: true, page: page })
+    }
+    v.row("replaces", ui.Box { h: ui.Sizing.Fixed { pt: 24.0 }, gap: 4.0 }) { mut v =>
+        push(mut v, "one", "Replace", half, false, Msg.ReplaceOne { page: page })
+        push(mut v, "all", "Replace All", half, false, Msg.ReplaceEvery { page: page })
+    }
+}
+
+/// The pane, `room` high. `page` is where the keyboard goes back to.
+pub fn draw_nav(s: State, mut v: ui.View<Msg>, room: f32, page: ui.Id) {
+    let back = v.style(ui.Style { bg: .Some(grey(43u8)), clip_children: true })
+    let title = v.style(ui.Style { color: .Some(grey(240u8)), font: ui.Font.sized(16.0, VIEW_FACE + 1u8) })
+    v.col("nav", ui.Box { w: ui.Sizing.Fixed { pt: NAV_W }, h: ui.Sizing.Fixed { pt: room }, gap: 6.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.row("head", ui.Box { h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center }) { mut v =>
+            v.text_box("title", "Navigation", ui.Sizing.Fixed { pt: NAV_W - 40.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
+            let look = v.style(ui.Style { hover_bg: .Some(grey(70u8)), radius: 3.0 })
+            let cross = v.style(ui.Style { color: .Some(grey(220u8)), font: ui.Font.aligned(14.0, VIEW_FACE, ui.TextAlign.Center) })
+            v.col("close", ui.Box { w: ui.Sizing.Fixed { pt: 24.0 }, h: ui.Sizing.Fixed { pt: 22.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                v.text_box("x", "×", ui.Sizing.Fixed { pt: 20.0 }, ui.Sizing.Fixed { pt: 18.0 }, cross)
+            }
+            v.on_click(Msg.Nav { tab: 0u8, page: page })
+        }
+        v.field("search", "Search document", s.search.query, ui.FieldSpec { w: ui.Sizing.Fixed { pt: NAV_W - 16.0 }, h: ui.Sizing.Fixed { pt: 30.0 } }) { move text => Msg.Query { text: text } }
+        v.row("tabs", ui.Box { h: ui.Sizing.Fixed { pt: 28.0 }, gap: 4.0 }) { mut v =>
+            let names: [str; 3] = ["Headings", "Pages", "Results"]
+            for i in 0..3u64 {
+                let id = i.to_u32().to_u8() + 1u8
+                let on = s.nav == id
+                let look = v.style(ui.Style { hover_bg: .Some(grey(64u8)) })
+                let ink = v.style(ui.Style { color: .Some(grey(if on { 255u8 } else { 190u8 })), font: ui.Font.aligned(13.0, if on { VIEW_FACE + 1u8 } else { VIEW_FACE }, ui.TextAlign.Center) })
+                v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 82.0 }, h: ui.Sizing.Fixed { pt: 28.0 }, align: ui.Align.Center, justify: ui.Justify.Center, gap: 2.0, style: look }) { mut v =>
+                    v.text_box("name", names[i].clone(), ui.Sizing.Fixed { pt: 80.0 }, ui.Sizing.Fixed { pt: 18.0 }, ink)
+                    let under = v.style(ui.Style { bg: if on { .Some(ui.Color.srgb(232u8, 92u8, 80u8, 1.0)) } else { .None } })
+                    v.rect("under", ui.Box { w: ui.Sizing.Fixed { pt: 40.0 }, h: ui.Sizing.Fixed { pt: 2.0 }, style: under })
+                }
+                v.on_click(Msg.Nav { tab: id, page: page })
+            }
+        }
+        let used: f32 = if s.nav == NAV_RESULTS { 230.0 } else { 110.0 }
+        if s.nav == NAV_RESULTS {
+            v.field("with", "Replace with", s.search.with, ui.FieldSpec { w: ui.Sizing.Fixed { pt: NAV_W - 16.0 }, h: ui.Sizing.Fixed { pt: 30.0 } }) { move text => Msg.With { text: text } }
+            replace_controls(s, mut v, page)
+        }
+        v.scroll("list", ui.Box { w: ui.Sizing.Fixed { pt: NAV_W - 16.0 }, h: ui.Sizing.Fixed { pt: if room > used + 20.0 { room - used } else { 20.0 } } }) { mut v =>
+            if s.nav == NAV_HEADINGS { heading_list(s, mut v, page) }
+            if s.nav == NAV_PAGES { page_list(s, mut v, page) }
+            if s.nav == NAV_RESULTS { result_list(s, mut v, page) }
+        }
+    }
+}

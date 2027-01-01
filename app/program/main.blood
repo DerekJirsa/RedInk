@@ -1,0 +1,10 @@
+namespace redink
+
+// RedInk, a word processor for .docx files. Reading is in docx, writing in write.blood,
+// editing rules in editor.blood, line breaking in layout.blood, the page in page_draw.blood.
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, std.Unsafe, WinCom } {
+        run_app()
+    }
+}

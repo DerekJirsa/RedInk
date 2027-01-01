@@ -1,0 +1,347 @@
+namespace redink
+
+// The rulers, as docs/word-analysis.md section 22 found Word's: inches counted from the
+// margins, the margins shaded, and along the top the markers that set the indents.
+
+/// The height of the top ruler and the width of the side one.
+pub const RULER: f32 = 22.0
+
+/// One inch of page, in pixels at 100%.
+priv const INCH: f32 = 96.0
+/// Markers move in eighths of an inch, as Word's do: 180 twentieths of a point.
+priv const SNAP_TWIPS: i64 = 180
+
+
+priv fn as_f32(n: u64) -> f32 { n.to_f64().to_f32() }
+
+/// A rectangle at (`x`, `y`) in a stack. What would start left of or above it is cut off.
+priv fn spot(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    let left = if x > 0.0 { x } else { 0.0 }
+    let top = if y > 0.0 { y } else { 0.0 }
+    let wide = w - (left - x)
+    let tall = h - (top - y)
+    if wide <= 0.0 || tall <= 0.0 { return }
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: tall } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: tall } })
+            v.rect("it", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: tall }, style: style })
+        }
+    }
+}
+
+/// A number centred on (`x`, `y`).
+priv fn figure(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, n: u64, ink: ui.StyleId) {
+    if x < 8.0 || y < 7.0 { return }
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y - 7.0 } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 14.0 } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x - 8.0 }, h: ui.Sizing.Fixed { pt: 14.0 } })
+            v.text_box("n", "${n}", ui.Sizing.Fixed { pt: 16.0 }, ui.Sizing.Fixed { pt: 14.0 }, ink)
+        }
+    }
+}
+
+/// The text column the caret is in, from the left edge of the page: the page's, or a
+/// table cell's.
+priv fn column_at_caret(s: State) -> (f32, f32) {
+    let page = s.view.page
+    if s.view.lines.is_empty() { return (page.left, page.text_w) }
+    let line = s.view.lines[line_of(s.view.lines, s.ed.caret)]
+    // From the left edge of the paper the caret is on.
+    let left = page.left + line.inset - leaf_at(s.view.leaves, page, line.page).x
+    if line.cell_w > 0.0 { (left + line.cell_x, line.cell_w) } else { (left, if line.room > 0.0 { line.room } else { page.text_w }) }
+}
+
+/// The paper the caret is on.
+priv fn caret_leaf(s: State) -> Leaf {
+    if s.view.lines.is_empty() { return leaf_at(s.view.leaves, s.view.page, 0) }
+    leaf_at(s.view.leaves, s.view.page, s.view.lines[line_of(s.view.lines, s.ed.caret)].page)
+}
+
+/// Where a marker stands, in pixels at 100% from the left edge of the page.
+pub fn mark_x(s: State, mark: u8, at: i64) -> f32 {
+    let (origin, span) = column_at_caret(s)
+    let px = at.to_f64().to_f32() / 15.0
+    if mark == MARK_RIGHT { origin + span - px } else { origin + px }
+}
+
+/// What a marker says now, in twentieths of a point.
+priv fn mark_value(s: State, mark: u8) -> i64 {
+    let (left, first, right) = s.ed.indents()
+    if mark == MARK_FIRST { left + first } else if mark == MARK_RIGHT { right } else { left }
+}
+
+pub fn mark_moved(s: State) -> bool { mark_value(s, s.mark) != s.mark_at }
+
+priv fn nearest(x: f32) -> i64 {
+    let steps = x / SNAP_TWIPS.to_f64().to_f32()
+    (if steps < 0.0 { steps - 0.5 } else { steps + 0.5 }).to_f64().to_i64() * SNAP_TWIPS
+}
+
+/// The value a marker gets from the pointer at `x`, in pixels at 100% from the page's edge.
+/// It stays on the page and leaves some room for text.
+pub fn mark_from(s: State, mark: u8, x: f32) -> i64 {
+    let (origin, span) = column_at_caret(s)
+    let from = if mark == MARK_RIGHT { origin + span - x } else { x - origin }
+    let low = 0.0 - (if mark == MARK_RIGHT { caret_leaf(s).geo.width - origin - span } else { origin }) * 15.0
+    // A tab stop may stand at the margin itself.
+    let high = if mark == MARK_TAB { span * 15.0 } else { (span - INCH * 0.25) * 15.0 }
+    let at = from * 15.0
+    nearest(if at > high { high } else if at < low { low } else { at })
+}
+
+/// A small triangle or box, filled a row at a time.
+priv fn marker(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, mark: u8) {
+    if x < 6.0 { return }
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 8.0 } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x - 5.0 }, h: ui.Sizing.Fixed { pt: 8.0 } })
+            v.canvas("m", ui.Size { w: 10.0, h: 8.0 }) { mut c, _t =>
+                let ink = grey(250u8)
+                let edge = grey(40u8)
+                let rows: u64 = if mark == MARK_LEFT { 6 } else { 7 }
+                for k in 0..rows {
+                    let at = as_f32(k) + 0.5
+                    let half: f32 = if mark == MARK_LEFT { 4.5 } else if mark == MARK_FIRST { 4.5 - as_f32(k) * 0.65 } else { 0.6 + as_f32(k) * 0.65 }
+                    c.line(ui.canvas.Pt.new(5.0 - half, at), ui.canvas.Pt.new(5.0 + half, at), ui.canvas.StrokeStyle { width: 1.2, ink: if k == 0 || k + 1 == rows { edge } else { ink } })
+                }
+            }
+        }
+    }
+}
+
+/// The ruler over the pages. `side` is the width of the side ruler left of them, `width`
+/// the page view's, and `lead` where the page's left edge is in that view.
+pub fn draw_top_ruler(s: State, mut v: ui.View<Msg>, side: f32, width: f32, lead: f32, zoom: f32) {
+    let leaf = caret_leaf(s)
+    let page = leaf.geo
+    let edge = side + lead + leaf.x * zoom
+    let (origin, span) = column_at_caret(s)
+    let whole_w = side + width
+    let back = v.style(ui.Style { bg: .Some(grey(38u8)), clip_children: true })
+    let margin = v.style(ui.Style { bg: .Some(grey(110u8)) })
+    let body = v.style(ui.Style { bg: .Some(grey(205u8)) })
+    let dark = v.style(ui.Style { bg: .Some(grey(70u8)) })
+    let on_dark = v.style(ui.Style { color: .Some(grey(30u8)), font: ui.Font.aligned(10.0, VIEW_FACE, ui.TextAlign.Center) })
+    let on_margin = v.style(ui.Style { color: .Some(grey(235u8)), font: ui.Font.aligned(10.0, VIEW_FACE, ui.TextAlign.Center) })
+    let (left, first, right) = s.ed.indents()
+
+    v.stack("ruler", ui.Box { w: ui.Sizing.Fixed { pt: whole_w }, h: ui.Sizing.Fixed { pt: RULER }, style: back }) { mut v =>
+        spot(mut v, 0, edge, 4.0, page.width * zoom, 14.0, margin)
+        spot(mut v, 1, edge + origin * zoom, 4.0, span * zoom, 14.0, body)
+        // Ticks every eighth of an inch, or fewer when they would run together.
+        let gap = INCH / 8.0 * zoom
+        let step: u64 = if gap >= 5.0 { 1 } else if gap * 2.0 >= 5.0 { 2 } else if gap * 4.0 >= 5.0 { 4 } else { 8 }
+        let apart: u64 = if INCH * zoom >= 20.0 { 1 } else { 2 }
+        let before = (origin / (INCH / 8.0)).to_f64().to_u64()
+        let after = ((page.width - origin) / (INCH / 8.0)).to_f64().to_u64()
+        for k in 0..before + after + 1 {
+            let eighths = if k >= before { k - before } else { before - k }
+            if eighths % step != 0 { continue }
+            let x = edge + (origin + (as_f32(k) - as_f32(before)) * INCH / 8.0) * zoom
+            if x < 0.0 || x > whole_w { continue }
+            let inside = x >= edge + origin * zoom && x <= edge + (origin + span) * zoom
+            if eighths % 8 == 0 {
+                let inches = eighths / 8
+                let on_paper = x - edge > 6.0 && edge + page.width * zoom - x > 6.0
+                if inches > 0 && inches % apart == 0 && on_paper { figure(mut v, 100 + k, x, 11.0, inches, if inside { on_dark } else { on_margin }) }
+            } else {
+                let h: f32 = if eighths % 4 == 0 { 7.0 } else { 3.0 }
+                spot(mut v, 100 + k, x, 11.0 - h * 0.5, 1.0, h, dark)
+            }
+        }
+        // The markers, at their own places or where the one being dragged is.
+        let first_at = if s.mark == MARK_FIRST { s.mark_at } else if s.mark == MARK_LEFT { s.mark_at + first } else { left + first }
+        let left_at = if s.mark == MARK_HANGING || s.mark == MARK_LEFT { s.mark_at } else { left }
+        let right_at = if s.mark == MARK_RIGHT { s.mark_at } else { right }
+        marker(mut v, 1000, edge + mark_x(s, MARK_FIRST, first_at) * zoom, 1.0, MARK_FIRST)
+        marker(mut v, 1001, edge + mark_x(s, MARK_HANGING, left_at) * zoom, 9.0, MARK_HANGING)
+        marker(mut v, 1002, edge + mark_x(s, MARK_LEFT, left_at) * zoom, 15.0, MARK_LEFT)
+        marker(mut v, 1003, edge + mark_x(s, MARK_RIGHT, right_at) * zoom, 9.0, MARK_HANGING)
+        // The tab stops of the paragraph, the one being dragged where it is.
+        let stops = s.ed.stops()
+        for k in 0..stops.count {
+            let stop = stops.stops[k]
+            let x = edge + (origin + stop.at) * zoom
+            if s.mark == MARK_TAB && near_stop(x, edge + mark_x(s, MARK_TAB, s.tab_from) * zoom) { x = if s.mark_at == TAB_OFF { -100.0 } else { edge + mark_x(s, MARK_TAB, s.mark_at) * zoom } }
+            stop_glyph(mut v, 1100 + k, x, 12.0, stop.kind)
+        }
+        // The kind the next stop gets.
+        if side > 0.0 {
+            spot(mut v, 1200, 3.0, 3.0, 16.0, 16.0, body)
+            stop_glyph(mut v, 1201, 11.0, 7.0, s.stops.kind)
+        }
+    }
+    let held = s.mark
+    let first_x = edge + mark_x(s, MARK_FIRST, left + first) * zoom
+    let left_x = edge + mark_x(s, MARK_LEFT, left) * zoom
+    let right_x = edge + mark_x(s, MARK_RIGHT, right) * zoom
+    let page_id = v.scope_id().child("mid").child("page")
+    let stops = s.ed.stops()
+    let places: Vec<i64> = []
+    let at_x: Vec<f32> = []
+    for k in 0..stops.count {
+        places.push(nearest_twip(stops.stops[k].at))
+        at_x.push(edge + (origin + stops.stops[k].at) * zoom)
+    }
+    let text_from = edge + origin * zoom
+    let text_to = edge + (origin + span) * zoom
+    v.on_input({ move e => on_ruler_tabs(s, held, edge, zoom, side, places, at_x, text_from, text_to, page_id, e) ?? on_ruler(s, held, edge, zoom, first_x, left_x, right_x, page_id, e) })
+}
+
+priv fn beside(x: f32, to: f32) -> bool { x >= to - 6.0 && x <= to + 6.0 }
+
+priv fn near_stop(x: f32, to: f32) -> bool { x >= to - 0.6 && x <= to + 0.6 }
+
+priv fn nearest_twip(px: f32) -> i64 {
+    let t = px * 15.0
+    (if t < 0.0 { t - 0.5 } else { t + 0.5 }).to_f64().to_i64()
+}
+
+/// The little sign of a kind of tab stop, its foot at (`x`, `y` + 7).
+priv fn stop_glyph(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, kind: u8) {
+    if x < 5.0 { return }
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 9.0 } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x - 5.0 }, h: ui.Sizing.Fixed { pt: 9.0 } })
+            v.canvas("s", ui.Size { w: 10.0, h: 9.0 }) { mut c, _t =>
+                let ink = ui.canvas.StrokeStyle { width: 1.6, ink: grey(20u8) }
+                let from: f32 = if kind == STOP_LEFT { 5.0 } else if kind == STOP_RIGHT { 0.5 } else if kind == STOP_BAR { 5.0 } else { 1.0 }
+                let to: f32 = if kind == STOP_LEFT { 9.5 } else if kind == STOP_RIGHT { 5.0 } else if kind == STOP_BAR { 5.0 } else { 9.0 }
+                c.line(ui.canvas.Pt.new(5.0, 1.0), ui.canvas.Pt.new(5.0, 7.5), ink)
+                if to > from { c.line(ui.canvas.Pt.new(from, 7.5), ui.canvas.Pt.new(to, 7.5), ink) }
+                if kind == STOP_DECIMAL { c.line(ui.canvas.Pt.new(7.5, 3.5), ui.canvas.Pt.new(8.5, 3.5), ink) }
+            }
+        }
+    }
+}
+
+/// What the pointer does with tab stops: None leaves it to the markers.
+priv fn on_ruler_tabs(s: State, held: u8, edge: f32, zoom: f32, side: f32, places: Vec<i64>, at_x: Vec<f32>, text_from: f32, text_to: f32, page: ui.Id, e: ui.InputEvent) -> Option<ui.Reply<Msg>> {
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .None }
+            if side > 0.0 && e.x < side { return .Some(.Send(Msg.Ruler { mark: MARK_STOP_KIND, at: 0, page: page })) }
+            if e.y < 10.0 { return .None }
+            for k in 0..at_x.len() {
+                if beside(e.x, at_x[k]) { return .Some(.Send(Msg.Ruler { mark: MARK_TAB, at: places[k], page: page })) }
+            }
+            .None
+        }
+        .Move => {
+            if held != MARK_TAB { return .None }
+            // Dragged off the ruler, the stop goes.
+            let at = if e.y > RULER + 10.0 || e.y < -10.0 { TAB_OFF } else { mark_from(s, MARK_TAB, (e.x - edge) / zoom) }
+            if at == s.mark_at { return .Some(.Take) }
+            .Some(.Send(Msg.Ruler { mark: MARK_TAB, at: at, page: page }))
+        }
+        _ => .None,
+    }
+}
+
+/// A click on the ruler's text area away from the markers, which sets a stop.
+priv fn new_stop_at(s: State, edge: f32, zoom: f32, page: ui.Id, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let (origin, span) = column_at_caret(s)
+    if e.y < 10.0 || e.x < edge + origin * zoom + 3.0 || e.x > edge + (origin + span) * zoom + 1.0 { return .Pass }
+    .Send(Msg.Ruler { mark: MARK_NEW_TAB, at: mark_from(s, MARK_TAB, (e.x - edge) / zoom), page: page })
+}
+
+priv fn on_ruler(s: State, held: u8, edge: f32, zoom: f32, first_x: f32, left_x: f32, right_x: f32, page: ui.Id, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            // The first-line marker is at the top; below it the hanging marker, then the box.
+            let mark = if e.y < 9.0 && beside(e.x, first_x) {
+                MARK_FIRST
+            } else if beside(e.x, left_x) {
+                if e.y < 15.0 { MARK_HANGING } else { MARK_LEFT }
+            } else if beside(e.x, right_x) {
+                MARK_RIGHT
+            } else {
+                0u8
+            }
+            if mark == 0u8 { return new_stop_at(s, edge, zoom, page, e) }
+            .Send(Msg.Ruler { mark: mark, at: mark_value(s, mark), page: page })
+        }
+        .Move => {
+            if held == 0u8 { return .Pass }
+            let at = mark_from(s, held, (e.x - edge) / zoom)
+            if at == s.mark_at { return .Take }
+            .Send(Msg.Ruler { mark: held, at: at, page: page })
+        }
+        .Up | .Cancel => {
+            if held == 0u8 { return .Pass }
+            .Send(Msg.Ruler { mark: 0u8, at: 0, page: page })
+        }
+        _ => .Pass,
+    }
+}
+
+/// The ruler left of the pages, for the page in the middle of the view. It only shows.
+pub fn draw_side_ruler(s: State, mut v: ui.View<Msg>, room: f32, scroll: f32, zoom: f32) {
+    let leaf = leaf_at(s.view.leaves, s.view.page, s.seen_page)
+    let page = leaf.geo
+    // Where that page's top edge is in the view.
+    let edge = leaf.top * zoom - scroll
+    let back = v.style(ui.Style { bg: .Some(grey(38u8)), clip_children: true })
+    let margin = v.style(ui.Style { bg: .Some(grey(110u8)) })
+    let body = v.style(ui.Style { bg: .Some(grey(205u8)) })
+    let dark = v.style(ui.Style { bg: .Some(grey(70u8)) })
+    let on_dark = v.style(ui.Style { color: .Some(grey(30u8)), font: ui.Font.aligned(10.0, VIEW_FACE, ui.TextAlign.Center) })
+    let on_margin = v.style(ui.Style { color: .Some(grey(235u8)), font: ui.Font.aligned(10.0, VIEW_FACE, ui.TextAlign.Center) })
+
+    v.stack("side", ui.Box { w: ui.Sizing.Fixed { pt: RULER }, h: ui.Sizing.Fixed { pt: room }, style: back }) { mut v =>
+        spot(mut v, 0, 4.0, edge, 14.0, page.height * zoom, margin)
+        spot(mut v, 1, 4.0, edge + page.top * zoom, 14.0, page.text_h * zoom, body)
+        let gap = INCH / 8.0 * zoom
+        let step: u64 = if gap >= 5.0 { 1 } else if gap * 2.0 >= 5.0 { 2 } else if gap * 4.0 >= 5.0 { 4 } else { 8 }
+        let apart: u64 = if INCH * zoom >= 20.0 { 1 } else { 2 }
+        let before = (page.top / (INCH / 8.0)).to_f64().to_u64()
+        let after = ((page.height - page.top) / (INCH / 8.0)).to_f64().to_u64()
+        for k in 0..before + after + 1 {
+            let eighths = if k >= before { k - before } else { before - k }
+            if eighths % step != 0 { continue }
+            let y = edge + (page.top + (as_f32(k) - as_f32(before)) * INCH / 8.0) * zoom
+            if y < 0.0 || y > room { continue }
+            let inside = y >= edge + page.top * zoom && y <= edge + (page.top + page.text_h) * zoom
+            if eighths % 8 == 0 {
+                let inches = eighths / 8
+                let on_paper = y - edge > 6.0 && edge + page.height * zoom - y > 6.0
+                if inches > 0 && inches % apart == 0 && on_paper { figure(mut v, 100 + k, 11.0, y, inches, if inside { on_dark } else { on_margin }) }
+            } else {
+                let w: f32 = if eighths % 4 == 0 { 7.0 } else { 3.0 }
+                spot(mut v, 100 + k, 11.0 - w * 0.5, y, w, 1.0, dark)
+            }
+        }
+    }
+}
+
+priv fn pointer(move kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent {
+    ui.InputEvent { kind: kind, x: x, y: y, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 }
+}
+
+priv fn sent_at(move reply: ui.Reply<Msg>) -> (u8, i64) {
+    match move reply {
+        .Send(msg) => match move msg {
+            .Ruler { mark, at, .. } => (mark, at),
+            _ => (99u8, 0),
+        },
+        _ => (99u8, 0),
+    }
+}
+
+test "the pointer picks up the right marker and drags it" {
+    let s = blank()
+    // The page's left edge is 46 pixels along the ruler, so the text ends at 766.
+    let none = ui.Id.none()
+    let down = pointer(ui.InputKind.Down { button: .Left, clicks: 1u32 }, 768.0, 9.0)
+    let (mark, at) = sent_at(on_ruler(s, 0u8, 46.0, 1.0, 142.0, 142.0, 766.0, none, down))
+    assert mark == MARK_RIGHT && at == 0
+    let (mark, at) = sent_at(on_ruler(s, MARK_RIGHT, 46.0, 1.0, 142.0, 142.0, 766.0, none, pointer(ui.InputKind.Move, 670.0, 9.0)))
+    assert mark == MARK_RIGHT && at == 1440
+    let (mark, _) = sent_at(on_ruler(s, MARK_RIGHT, 46.0, 1.0, 142.0, 142.0, 766.0, none, pointer(ui.InputKind.Up { button: .Left }, 670.0, 9.0)))
+    assert mark == 0u8
+}

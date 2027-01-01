@@ -1,0 +1,112 @@
+namespace redink
+
+fn sheet_xml(data: [u8]) -> str {
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    part_text(archive, "word/document.xml") ?? ""
+}
+
+test "margins turn with the paper as Word turns them" {
+    // Word: T36 R54 B72 L90 upright is T90 R36 B54 L72 on its side.
+    let upright = PageSetup { top: 720, right: 1080, bottom: 1440, left: 1800 }
+    let side = upright.turned(true)
+    assert side.width == 15840 && side.height == 12240 && side.landscape()
+    assert side.top == 1800 && side.right == 720 && side.bottom == 1080 && side.left == 1440
+    assert side.turned(false) == upright && upright.turned(false) == upright
+}
+
+test "a paper size keeps the orientation, and a preset sets the four margins" {
+    let a4 = PageSetup {}.turned(true).on_paper(6)
+    assert a4.width == 16838 && a4.height == 11906
+    let wide = a4.with_preset(3)
+    assert wide.top == 1440 && wide.left == 2880 && wide.right == 2880 && wide.width == 16838
+    assert !PageSetup { left: 6000, right: 6000 }.fits()
+}
+
+test "inches are read and written" {
+    assert parse_inches("1") == .Some(1440) && parse_inches(" 0.75\" ") == .Some(1080) && parse_inches(".5") == .Some(720)
+    assert parse_inches("1,25") == .Some(1800)
+    assert parse_inches("") == .None && parse_inches("one") == .None && parse_inches("-1") == .None && parse_inches("40") == .None
+    assert inches_text(1440) == "1" && inches_text(1080) == "0.75" && inches_text(720) == "0.5" && inches_text(11906) == "8.27"
+}
+
+test "page setup is saved, read back, undone and left alone" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Body" })
+    let next = s.page().on_paper(6).turned(true).with_preset(1)
+    apply(mut s, 0, Act.Setup { page: next })
+    assert s.page() == next && s.modified()
+    apply(mut s, 0, Act.Undo)
+    assert s.page() == PageSetup {}
+    apply(mut s, 0, Act.Redo)
+    assert s.page() == next
+
+    provide { std.sys.MemFs } {
+        save_to(mut s, "p")
+        assert s.status.starts_with("Saved") && !s.modified()
+        let first = std.sys.Fs.read("p.docx")?
+        assert sheet_xml(first.view_of()).contains("<w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>")
+        load(mut s, "p.docx")
+        assert s.page() == next && !s.modified()
+
+        // A change to a file that was opened is written into it.
+        apply(mut s, 0, Act.Setup { page: next.with_preset(3) })
+        assert s.modified()
+        save_to(mut s, "p")
+        load(mut s, "p.docx")
+        assert s.page().left == 2880 && s.ed.paragraphs[0] == "Body"
+        let second = std.sys.Fs.read("p.docx")?
+        assert sheet_xml(second.view_of()).contains("w:left=\"2880\"")
+    }
+}
+
+test "only the body's own section gets the new page; the others keep theirs" {
+    let start = new_docx(Rich.plain(["a"]))?
+    let body = sheet_xml(start.view_of()).replace("<w:body>", "<w:body><w:p><w:pPr><w:sectPr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"100\" w:h=\"100\"/><w:cols w:space=\"720\"/></w:sectPr></w:pPr></w:p>")
+    let archive = zip.Archive.from_bytes(start.view_of())?
+    add_part(mut archive, "word/document.xml", body)?
+    let two = zip.Archive.to_bytes(archive)
+    let out = write_page(two.view_of(), PageSetup {}.turned(true))?
+    let written = sheet_xml(out.view_of())
+    assert written.split("<w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar").len() == 2
+    assert written.contains("<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"100\" w:h=\"100\"/><w:cols w:space=\"720\"/></w:sectPr>")
+    // Nothing to change, nothing written.
+    let same = write_page(out.view_of(), PageSetup {}.turned(true))?
+    assert std.bytes.eq(same.view_of(), out.view_of())
+}
+
+test "negative margins and the other distances are kept" {
+    let page = PageSetup { top: 720, top_fixed: true, gutter: 360, header_at: 400, footer_at: 500 }
+    let data = new_docx_for(Rich.plain(["a"]), page)?
+    assert sheet_xml(data.view_of()).contains("w:top=\"-720\"")
+    assert read_docx(data.view_of())?.page == page
+    assert geometry(page).left == geometry(PageSetup {}).left + 24.0
+}
+
+test "page setup from a header goes to the body, and recovery brings it back" {
+    provide { std.sys.MemFs } {
+        let first = blank()
+        first.recovery = "slot-0"
+        apply(mut first, 0, Act.Story { kind: HEADER, page: 0 })
+        apply(mut first, 0, Act.Setup { page: first.page().turned(true) })
+        assert first.part == 0 && first.page().landscape()
+        sync_recovery(mut first)
+
+        let next = blank()
+        next.recovery = "slot-0"
+        restore(mut next)
+        assert next.page().landscape() && next.modified()
+    }
+}
+
+test "the margins bar takes inches and refuses what leaves no room" {
+    let s = blank()
+    open_margins_bar(mut s)
+    assert s.margins.text[0] == "1" && s.margins.text[4] == "0.5"
+    s.margins.text[2] = "9"
+    apply_margins(mut s)
+    assert s.margins.open && s.page() == PageSetup {}
+    s.margins.text[2] = "2"
+    s.margins.text[5] = "0.25"
+    apply_margins(mut s)
+    assert !s.margins.open && s.page().left == 2880 && s.page().footer_at == 360 && s.page().right == 1440
+}

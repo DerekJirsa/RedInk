@@ -1,0 +1,87 @@
+namespace redink
+
+test "opening shows the paragraphs, and cancelling keeps them" {
+    let s = blank()
+    provide { ui.desktop.Host.Memory, std.sys.Host } {
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["testdata/word-sample.docx"]))
+        choose_file(mut s)
+        assert s.ed.paragraphs[0] == "RedInk sample document"
+        assert !s.modified()
+        choose_file(mut s)
+        assert s.status == "Open cancelled"
+        assert s.ed.paragraphs[0] == "RedInk sample document"
+        load(mut s, "testdata/missing.docx")
+        assert s.status.starts_with("Could not read")
+    }
+}
+
+test "a new document is saved, edited and saved again with a backup" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        apply(mut s, 0, Act.Type { text: "Hello" })
+        assert s.modified()
+        save_to(mut s, "letter")
+        assert s.path == "letter.docx"
+        assert !s.modified()
+        let first = std.sys.Fs.read("letter.docx")?.clone()
+
+        apply(mut s, 0, Act.Enter)
+        apply(mut s, 0, Act.Type { text: "World" })
+        save_to(mut s, "letter.docx")
+        assert !s.modified()
+        let kept = std.sys.Fs.read("letter.docx.redink-backup")?
+        assert std.bytes.eq(kept.view_of(), first.view_of())
+        let saved = read_docx(std.sys.Fs.read("letter.docx")?.view_of())?
+        assert saved.paragraphs.len() == 2
+        assert saved.paragraphs[1] == "World"
+    }
+}
+
+test "a file changed by another program is not overwritten" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        apply(mut s, 0, Act.Type { text: "Mine" })
+        save_to(mut s, "letter.docx")
+        std.sys.Fs.write("letter.docx", std.bytes.of_str("theirs"))?
+        apply(mut s, 0, Act.Type { text: " again" })
+        save_to(mut s, "letter.docx")
+        assert s.status.starts_with("Not saved")
+        assert s.modified()
+        assert std.sys.Fs.read("letter.docx")?.len() == 6
+    }
+}
+
+test "unsaved changes are asked about before closing or starting over" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "draft" })
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        update(mut s, Msg.CloseAsked, mut cmds)
+        assert s.pending is .Close && cmds.is_empty()
+        update(mut s, Msg.Answer { choice: .Cancel, page: ui.Id.none() }, mut cmds)
+        assert s.pending is .Nothing && s.ed.paragraphs[0] == "draft"
+        update(mut s, Msg.New { page: ui.Id.none() }, mut cmds)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
+        update(mut s, Msg.Answer { choice: .Save, page: ui.Id.none() }, mut cmds)
+        assert s.ed.paragraphs[0] == "draft"
+        update(mut s, Msg.New { page: ui.Id.none() }, mut cmds)
+        update(mut s, Msg.Answer { choice: .Discard, page: ui.Id.none() }, mut cmds)
+        assert s.ed.paragraphs[0] == "" && !s.modified()
+    }
+}
+
+test "the suggested names follow the document name" {
+    assert file_name("C:\\docs\\letter.docx", "pdf") == "letter.pdf"
+    assert file_name("", "docx") == "Document.docx"
+}
+
+test "exporting writes a .pdf even when another ending is chosen" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Hello" })
+    provide { std.sys.MemFs, ui.desktop.Host.Memory } {
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("out.docx"))
+        choose_export(mut s)
+        assert std.sys.Fs.exists("out.docx.pdf")?
+        assert !std.sys.Fs.exists("out.docx")?
+    }
+}

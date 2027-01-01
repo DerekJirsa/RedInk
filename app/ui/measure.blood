@@ -1,0 +1,120 @@
+namespace redink
+
+// How wide text is on screen, and where its characters fall.
+
+/// The window's number for a face: Arial's four, then the library's from `LIBRARY_FACE`.
+pub const LIBRARY_FACE: u8 = 20
+
+/// How many library faces there are numbers for.
+pub const LIBRARY_FACES: u64 = 232
+
+fn text_font(ink: Ink, zoom: f32) -> ui.Font {
+    let face = if ink.face == 0 || ink.face > LIBRARY_FACES {
+        VIEW_FACE + (ink.flags & 3u8)
+    } else {
+        LIBRARY_FACE + (ink.face - 1).to_u32().to_u8()
+    }
+    ui.Font.sized(size_px(ink.size) * zoom, face)
+}
+
+/// The drawn width of `text`, including trailing spaces.
+priv fn exact_width(mut v: ui.View<Msg>, text: str, ink: Ink) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let marked = "${text}|"
+    v.measure_text(marked, text_font(ink, 1.0)) - v.measure_text("|", text_font(ink, 1.0))
+}
+
+fn color_of(rgb: u32) -> ui.Color {
+    ui.Color.srgb(((rgb >> 16u32) & 255u32).to_u8(), ((rgb >> 8u32) & 255u32).to_u8(), (rgb & 255u32).to_u8(), 1.0)
+}
+
+/// Text without a colour of its own is black, and light on a dark page.
+fn ink_color(rgb: u32, dark: bool) -> ui.Color { color_of(if dark && rgb == 0u32 { 0xF2F2F2u32 } else { rgb }) }
+
+priv fn same_ink(a: Ink, b: Ink) -> bool { a.flags == b.flags && a.size == b.size && a.color == b.color && a.pic == b.pic && a.face == b.face && a.mark == b.mark && a.lift == b.lift && a.space == b.space && a.upper == b.upper && a.strikes == b.strikes && a.under == b.under && a.boxed == b.boxed && a.backed == b.backed }
+
+priv fn is_field(piece: str) -> bool { piece == PAGE_FIELD || piece == PAGES_FIELD }
+
+priv fn is_gap(piece: str) -> bool { piece == "\t" || piece == PAGE_BREAK || piece == COLUMN_BREAK || is_field(piece) }
+
+/// Where the stretch of equal formatting that starts at `from` ends, at most `hi`.
+/// A tab or a page break is a stretch of its own, and so is a space on a justified line.
+fn stretch_end(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, from: u64, hi: u64, justified: bool) -> u64 {
+    let text = paragraphs[p]
+    let to = next_off(text, from)
+    if is_gap(text[from..to]) || text[from..to] == PICTURE || text[from..to] == NOTE_MARK || (justified && text[from..to] == " ") { return to }
+    let look = ink_at(inks, p, from)
+    // Spaced letters are placed one by one, and an underline of words stops at spaces.
+    if look.space != 0.0 || (look.under == LINE_WORDS && text[from..to] == " ") { return to }
+    let justified = justified || look.under == LINE_WORDS
+    while to < hi && same_ink(ink_at(inks, p, to), look) && text[to..next_off(text, to)] != PICTURE && text[to..next_off(text, to)] != NOTE_MARK && !is_gap(text[to..next_off(text, to)]) && !(justified && text[to..next_off(text, to)] == " ") {
+        to = next_off(text, to)
+    }
+    to
+}
+
+/// Where the pen is after drawing one stretch from `x`. `after_tab` is where the layout
+/// puts the text after a tab: the screen takes it from there, so that text a hair wider
+/// than the table says cannot push a tab on to the next stop.
+fn stretch_right(mut v: ui.View<Msg>, x: f32, after_tab: f32, piece: str, ink: Ink) -> f32 {
+    if piece == "\t" { return after_tab }
+    if piece == PAGE_BREAK || piece == COLUMN_BREAK { return x }
+    if is_field(piece) || ink.note != 0 { return x + ink.fixed }
+    if ink.pic_w > 0.0 { return x + ink.pic_w }
+    let spaced: f32 = 0.0
+    if ink.space != 0.0 {
+        for _ in piece.chars() { spaced += ink.space }
+    }
+    x + exact_width(mut v, shown_text(piece, ink), ink) + spaced
+}
+
+/// Where the pen is, as drawn, at offset `hi` of the line.
+fn exact_pen(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, line: Line, hi: u64, w: Widths) -> f32 {
+    let x = line.indent
+    let from = line.start
+    while from < hi {
+        let to = stretch_end(paragraphs, inks, line.para, from, hi, line.gap > 0.0)
+        let piece = paragraphs[line.para][from..to].clone()
+        let after_tab = if piece == "\t" { pen_at(paragraphs, inks, line.para, line.start, to, line.indent, line.tabs, w) } else { 0.0 }
+        x = stretch_right(mut v, x, after_tab, piece, ink_at(inks, line.para, from))
+        from = to
+    }
+    x
+}
+
+/// Where offset `off` of the line is on screen, from the left margin.
+fn exact_x(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, line: Line, off: u64, w: Widths) -> f32 {
+    drawn_x(line, paragraphs[line.para], exact_pen(mut v, paragraphs, inks, line, off, w), off)
+}
+
+/// A distance that a rectangle can have: none when it would be to the left of the page.
+fn onto(x: f32) -> f32 { if x > 0.0 { x } else { 0.0 } }
+
+/// The same widths the PDF uses, so both break lines alike. Characters the
+/// table lacks are measured.
+fn measure_widths(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>) -> Widths {
+    let w = helvetica_widths()
+    add_measured(mut v, mut w, paragraphs, inks)
+    w
+}
+
+fn copy_drawn(d: Drawn) -> Drawn {
+    let marks: Vec<Mark> = []
+    for m in 0..d.marks.len() { marks.push(d.marks[m].clone()) }
+    Drawn { look: d.look, page: d.page, x: d.x, y: d.y, cx: d.cx, cy: d.cy, behind: d.behind, pic: d.pic, paragraphs: d.paragraphs.clone(), lines: d.lines.clone(), inks: d.inks.clone(), marks: move marks, comment: d.comment.clone(), shape: d.shape }
+}
+
+/// Adds the widths of the characters of some text that are not yet known.
+fn add_measured(mut v: ui.View<Msg>, mut w: Widths, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>) {
+    for p in 0..paragraphs.len() {
+        let off: u64 = 0
+        for c in paragraphs[p].chars() {
+            let code: u32 = c
+            let one = std.text.from_scalar(code)
+            let face = ink_at(inks, p, off).flags & 3u8
+            off += one.len()
+            if code < 32u32 || w.advance.contains(width_key(code, face)) { continue }
+            w.advance.insert(width_key(code, face), exact_width(mut v, one, Ink { flags: face }))
+        }
+    }
+}

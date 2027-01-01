@@ -1,0 +1,320 @@
+namespace redink
+
+// The table of contents (docs/word-analysis.md section 48). It is one `TOC` field over
+// several paragraphs: an entry for each heading, linked to a bookmark on it, with its page
+// number in a `PAGEREF` field. The field's start and end, and the bookmarks, travel with
+// their paragraphs as floating objects do: XML kept before the text.
+
+pub const TOC_EMPTY: str = "No table of contents entries found."
+priv const TOC_TITLE: str = "Contents"
+priv const TOC_PLAIN: str = "<w:rPr><w:noProof/></w:rPr>"
+priv const TOC_LINKED: str = "<w:rPr><w:rStyle w:val=\"Hyperlink\"/><w:noProof/></w:rPr>"
+priv const TOC_BEGIN: str = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+priv const TOC_END: str = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+
+/// True for the XML that starts a table of contents.
+pub fn starts_toc(xml_text: str) -> bool {
+    xml_text.contains("instrText") && (xml_text.contains("> TOC ") || xml_text.contains(">TOC "))
+}
+
+priv fn ends_field(xml_text: str) -> bool {
+    xml_text.contains("fldCharType=\"end\"") && !xml_text.contains("fldCharType=\"begin\"")
+}
+
+priv fn is_toc_bookmark(xml_text: str) -> bool {
+    xml_text.contains("bookmarkStart") && xml_text.contains("w:name=\"_Toc")
+}
+
+/// `anchors` parted into the table's own bookmarks and the rest.
+pub fn toc_bookmarks(anchors: str) -> (str, str) {
+    let marks = ""
+    let others = ""
+    if anchors.is_empty() { return (move marks, move others) }
+    let parts = anchors.split(ANCHOR_GAP)
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        if is_toc_bookmark(part) { marks = joined_anchors(marks, part) } else { others = joined_anchors(others, part) }
+    }
+    (move marks, move others)
+}
+
+/// The paragraph that starts the table of contents and the one that ends it.
+pub fn Editor.toc_range(e: Editor) -> Option<(u64, u64)> {
+    let from: Option<u64> = .None
+    for p in 0..e.paragraphs.len() {
+        let anchors = e.anchors_of(p)
+        if anchors.is_empty() { continue }
+        let parts = anchors.split(ANCHOR_GAP)
+        for i in 0..parts.len() {
+            if from is .Some(start) {
+                if p > start && ends_field(parts[i].clone()) { return .Some((start, p)) }
+            } else if starts_toc(parts[i].clone()) {
+                from = .Some(p)
+            }
+        }
+    }
+    .None
+}
+
+/// The level of a paragraph's heading style, 1 to 3, or 0 for other text.
+pub fn Editor.outline_level(e: Editor, p: u64) -> u64 {
+    let id = e.style_of(p)
+    if id.is_empty() { return 0 }
+    let name = e.sheet.builtin_id(id)
+    if name == "Heading1" { 1 } else if name == "Heading2" { 2 } else if name == "Heading3" { 3 } else { 0 }
+}
+
+/// A heading's words as an entry shows them: on one line, without what is not text.
+priv fn entry_text(e: Editor, p: u64) -> str {
+    let kept = e.kept_text(p, 0, e.paragraphs[p].len())
+    let line = kept.replace(PAGE_BREAK, "").replace(COLUMN_BREAK, "").replace("\n", " ").replace(PICTURE, "").replace(NOTE_MARK, "").replace(PAGE_FIELD, "")
+    line.trim().clone()
+}
+
+priv struct Entry {
+    level: u64,
+    text: str,
+    /// Its heading's paragraph, before the table is laid.
+    heading: u64,
+    name: str,
+}
+
+/// The headings outside the paragraphs `from..to`, each given a bookmark.
+priv fn Editor.entries(mut e: Editor, from: u64, to: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let number: u64 = 200000000
+    for p in 0..e.paragraphs.len() {
+        if p >= from && p < to { continue }
+        let level = e.outline_level(p)
+        if level == 0 { continue }
+        let text = entry_text(e, p)
+        if text.is_empty() { continue }
+        while e.bookmark_para("_Toc${number}") is .Some(_) { number += 1 }
+        let name = "_Toc${number}"
+        let mark = "<w:bookmarkStart w:id=\"${number}\" w:name=\"${name}\"/><w:bookmarkEnd w:id=\"${number}\"/>"
+        let (_, others) = toc_bookmarks(e.anchors_of(p))
+        e.set_anchors(p, joined_anchors(mark, others))
+        out.push(Entry { level: level, text: move text, heading: p, name: move name })
+        number += 1
+    }
+    move out
+}
+
+/// A heading with a tab in it has a left stop of its own in its entry, as in Word, so
+/// that the tab does not run to the page number's. The width of the words before it is
+/// taken at 110 twips a character.
+priv fn heading_stop(text: str, level: u64) -> str {
+    let .Ok(at) = try text.find("\t") else { return "" }
+    let words: u64 = 0
+    for _ in text[0..at].chars() { words += 1 }
+    let pos = (((level - 1) * 240 + words * 110) / 480 + 1) * 480
+    "<w:tab w:val=\"left\" w:pos=\"${pos}\"/>"
+}
+
+priv fn Editor.toc_format(mut e: Editor, rpr: str, link: u64, field: u64) -> u32 {
+    let made = format_of(rpr.clone())
+    let format = Format { flags: made.flags, set: made.set, size: made.size, rpr: rpr.clone(), link: link, field: field }
+    intern(mut e.formats, move format)
+}
+
+priv fn add_text(mut text: str, mut row: Vec<u32>, piece: str, format: u32) {
+    text.push(piece)
+    for _ in 0..piece.len() { row.push(format) }
+}
+
+/// The paragraphs of one table as they are put together.
+priv struct Built {
+    paragraphs: Vec<str> = [],
+    styles: Vec<Vec<u32>> = [],
+    props: Vec<u32> = [],
+}
+
+priv fn Editor.add_line(mut e: Editor, mut made: Built, text: str, row: Vec<u32>, style: str, rest: str, control: u64) {
+    let marks: Vec<u32> = []
+    for i in 0..row.len() { marks.push(row[i]) }
+    marks.push(e.toc_format(TOC_PLAIN, 0, 0))
+    let look = ParaFormat { style: style.clone(), rest: rest.clone(), control: control }
+    made.props.push(intern_para(mut e.paras, move look))
+    made.paragraphs.push(text.clone())
+    made.styles.push(move marks)
+}
+
+/// The entries' paragraphs, each with the page `pages` gives it.
+priv fn Editor.toc_lines(mut e: Editor, entries: Vec<Entry>, pages: Vec<str>, right: u64, control: u64) -> Built {
+    let made = Built {}
+    for i in 0..entries.len() {
+        let name = entries[i].name.clone()
+        let link = link_number(mut e.sheet.links, "#${name}")
+        let head = "<w:r>${TOC_PLAIN}<w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>${TOC_PLAIN}<w:instrText xml:space=\"preserve\"> PAGEREF ${name} \\h </w:instrText></w:r><w:r>${TOC_PLAIN}<w:fldChar w:fldCharType=\"separate\"/></w:r>"
+        e.sheet.fields.push(DocField { head: move head, tail: "<w:r>${TOC_PLAIN}<w:fldChar w:fldCharType=\"end\"/></w:r>" })
+        let field = e.sheet.fields.len()
+        let text = ""
+        let row: Vec<u32> = []
+        add_text(mut text, mut row, entries[i].text, e.toc_format(TOC_LINKED, link, 0))
+        add_text(mut text, mut row, "\t", e.toc_format(TOC_PLAIN, link, 0))
+        add_text(mut text, mut row, pages[i], e.toc_format(TOC_PLAIN, link, field))
+        let stop = heading_stop(entries[i].text, entries[i].level)
+        let rest = "<w:tabs>${stop}<w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"${right}\"/></w:tabs>"
+        e.add_line(mut made, text, row, "TOC${entries[i].level}", rest, control)
+    }
+    if entries.is_empty() {
+        let text = ""
+        let row: Vec<u32> = []
+        add_text(mut text, mut row, TOC_EMPTY, e.toc_format(TOC_PLAIN, 0, 0))
+        e.add_line(mut made, text, row, "", "", control)
+    }
+    move made
+}
+
+/// Puts `made` in place of the paragraphs `from..to`.
+priv fn Editor.put_lines(mut e: Editor, from: u64, to: u64, made: Built) {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..from {
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    for i in 0..made.paragraphs.len() {
+        paragraphs.push(made.paragraphs[i].clone())
+        styles.push(made.styles[i].clone())
+        props.push(made.props[i])
+    }
+    for i in to..e.paragraphs.len() {
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+}
+
+priv fn Editor.with_toc_styles(mut e: Editor) {
+    let ours = builtin_sheet()
+    for id in ["Heading1", "TOCHeading", "TOC1", "TOC2", "TOC3", LINK_STYLE_ID] {
+        if e.sheet.find(id) is .Some(_) { continue }
+        if ours.find(id) is .Some(at) { e.sheet.list.push(ours.list[at].clone()) }
+    }
+}
+
+/// The page each paragraph of the body starts on, written as its section numbers it.
+pub fn paragraph_pages(text: Rich, setup: PageSetup, heads: Heads, library: Vec<Family>, w: Widths) -> Vec<str> {
+    let page = geometry(body_setup(setup, heads, library))
+    let plan = section_plan(text, setup, heads, library)
+    let (looks, inks) = rich_looks_in(text, library)
+    fit_looks(plan, mut looks, page)
+    let made = break_pages(text, mut looks, inks, w, page, library)
+    let Broken { marks: _, lines, drawn: _ } = move made
+    let leaves = leaves_of(plan, lines, pages_used(lines, []))
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let p = lines[i].para
+        if p < out.len() { continue }
+        // A page break at the start of a heading puts its words on the next page.
+        let words = 0u64
+        while text.paragraphs[p][words..text.paragraphs[p].len()].starts_with(PAGE_BREAK) { words += PAGE_BREAK.len() }
+        if words > 0 && lines[i].end <= words { continue }
+        let leaf = leaf_at(leaves, page, lines[i].page)
+        let style = if leaf.section < plan.shown.len() { plan.shown[leaf.section].number_style.clone() } else { "" }
+        while out.len() <= p { out.push(number_text(leaf.number, style)) }
+    }
+    while out.len() < text.paragraphs.len() { out.push("1") }
+    move out
+}
+
+/// Writes the table over `from..to`, with `title` above it and, when new, its end below.
+priv fn write_toc(mut s: State, from: u64, to: u64, fresh: bool) {
+    let begin = if fresh { TOC_BEGIN.clone() } else {
+        let anchors = s.ed.anchors_of(from)
+        let parts = anchors.split(ANCHOR_GAP)
+        let found = TOC_BEGIN.clone()
+        for i in 0..parts.len() {
+            if starts_toc(parts[i].clone()) { found = parts[i].clone() }
+        }
+        move found
+    }
+    for p in from..to {
+        if !s.ed.break_of(p).is_empty() || s.ed.cell(p) != 0 {
+            s.status = "The table of contents holds a section break or a table, and was left as it is"
+            return
+        }
+    }
+    s.ed.checkpoint(false)
+    s.ed.with_toc_styles()
+    let control = s.ed.control(from)
+    let entries = s.ed.entries(from, to)
+    let setup = setup_of(if s.ed.section_end(from) is .Some(p) { s.ed.break_of(p) } else { "" }, s.ed.page)
+    let right = if setup.text_twips() > 10 { setup.text_twips() - 10 } else { 0 }
+    let ones: Vec<str> = []
+    for _ in 0..entries.len() { ones.push("1") }
+
+    // The title, the entries and the end, first with every page taken for the first.
+    let above: u64 = if fresh { 1 } else { 0 }
+    let made = s.ed.toc_lines(entries, ones, right, control)
+    let count = made.paragraphs.len()
+    if fresh {
+        let all = Built {}
+        let text = ""
+        let row: Vec<u32> = []
+        add_text(mut text, mut row, TOC_TITLE, s.ed.toc_format("", 0, 0))
+        s.ed.add_line(mut all, text, row, "TOCHeading", "", control)
+        for i in 0..count {
+            all.paragraphs.push(made.paragraphs[i].clone())
+            all.styles.push(made.styles[i].clone())
+            all.props.push(made.props[i])
+        }
+        let none: Vec<u32> = []
+        s.ed.add_line(mut all, "", none, "", "", control)
+        made = move all
+    }
+    let added = made.paragraphs.len()
+    s.ed.put_lines(from, to, made)
+    let first = from + above
+    s.ed.set_anchors(first, begin)
+    if fresh { s.ed.set_anchors(first + count, TOC_END) }
+
+    // Then with the pages the headings are on now that the table takes its room.
+    let widths = same_widths(s.view.widths)
+    let pages = paragraph_pages(s.ed.rich(), s.ed.page, s.heads, s.fonts, widths)
+    let found: Vec<str> = []
+    for i in 0..entries.len() {
+        let old = entries[i].heading
+        let now = if old >= to { old - (to - from) + added } else { old }
+        found.push(pages[now].clone())
+    }
+    let again = s.ed.toc_lines(entries, found, right, control)
+    s.ed.put_lines(first, first + count, again)
+    s.ed.set_anchors(first, begin)
+    s.ed.go(Pos { para: from, off: 0 })
+    s.stale = true
+    s.follow = true
+    s.status = if entries.is_empty() { "There are no headings: give paragraphs a Heading style, then Update Table" } else if fresh { "Added a table of contents" } else { "Updated the table of contents" }
+}
+
+/// References > Table of Contents: before the caret's paragraph, or anew where there is
+/// one already.
+pub fn insert_toc(mut s: State) {
+    leave_story(mut s)
+    if s.ed.toc_range() is .Some(_) {
+        update_toc(mut s)
+        return
+    }
+    let p = s.ed.caret.para
+    if s.ed.in_table() || s.ed.control(p) != 0 {
+        s.status = "A table of contents goes in the body, outside tables and content controls"
+        return
+    }
+    write_toc(mut s, p, p, true)
+}
+
+/// Update Table, and F9: the entries and page numbers as the headings are now.
+pub fn update_toc(mut s: State) {
+    leave_story(mut s)
+    let .Some((from, to)) = s.ed.toc_range() else {
+        s.status = "The document has no table of contents"
+        return
+    }
+    write_toc(mut s, from, to, false)
+}

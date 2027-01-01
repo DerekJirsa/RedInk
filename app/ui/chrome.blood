@@ -1,0 +1,421 @@
+namespace redink
+
+// The window around the pages, arranged as Word's is: a row of tabs, the ribbon with its
+// named groups, the pages with their scroll bar, and the status bar. The sizes follow what
+// docs/word-analysis.md section 21 measured.
+
+pub const TAB_H: f32 = 32.0
+
+pub const RIBBON_H: f32 = 94.0
+
+pub const STATUS_H: f32 = 24.0
+
+const ASK_H: f32 = 36.0
+
+pub const TAB_FILE: u8 = 0
+
+pub const TAB_HOME: u8 = 1
+
+pub const TAB_INSERT: u8 = 2
+
+pub const TAB_LAYOUT: u8 = 3
+
+pub const TAB_VIEW: u8 = 4
+
+/// Shown only while the caret is in a table, like Word's Table Layout.
+pub const TAB_TABLE: u8 = 5
+
+pub const TAB_REVIEW: u8 = 6
+
+pub const TAB_REFERENCES: u8 = 7
+
+priv fn layout_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    group(mut v, "setup", "Page Setup", 282.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large_button(mut v, mut hint, "margins", "Margins", .Margins, 62.0, true, Msg.Menu { which: MENU_MARGINS, page: page })
+            large_button(mut v, mut hint, "orient", "Orientation", .Orientation, 76.0, true, Msg.Menu { which: MENU_ORIENT, page: page })
+            large_button(mut v, mut hint, "paper", "Size", .Paper, 56.0, true, Msg.Menu { which: MENU_PAPER, page: page })
+            large_button(mut v, mut hint, "cols", "Columns", .Columns, 68.0, true, Msg.Menu { which: MENU_COLUMNS, page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "breaks", "Section Breaks", 300.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "next", "Next Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "" }, page: page })
+            large(mut v, mut hint, "same", "Continuous", .Split, 74.0, Msg.Command { act: Act.SectionBreak { kind: "continuous" }, page: page })
+            large(mut v, mut hint, "even", "Even Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "evenPage" }, page: page })
+            large(mut v, mut hint, "odd", "Odd Page", .PageBreak, 70.0, Msg.Command { act: Act.SectionBreak { kind: "oddPage" }, page: page })
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "paragraph", "Paragraph", 70.0) { mut v =>
+        large(mut v, mut hint, "tabs", "Tabs", .TabStops, 60.0, Msg.Tabs { what: TABS_OPEN, page: page })
+    }
+}
+
+priv fn references_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id, field: ui.Id) {
+    group(mut v, "contents", "Table of Contents", 232.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "toc", "Table of Contents", .Contents, 124.0, Msg.Command { act: Act.Contents { update: false }, page: page })
+            large(mut v, mut hint, "update", "Update Table", .Redo, 96.0, Msg.Command { act: Act.Contents { update: true }, page: page })
+        }
+    }
+    divider(mut v, "d0")
+    group(mut v, "footnotes", "Footnotes", 400.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "foot", "Insert Footnote", .Footnote, 104.0, Msg.NoteOpen { mode: FOOTNOTE_NEW, field: field })
+            large(mut v, mut hint, "endn", "Insert Endnote", .Endnote, 104.0, Msg.NoteOpen { mode: ENDNOTE_NEW, field: field })
+            large(mut v, mut hint, "edit", "Edit Note", .NoteEdit, 72.0, Msg.NoteOpen { mode: NOTE_EDIT, field: field })
+            large(mut v, mut hint, "next", "Next Footnote", .NoteNext, 96.0, Msg.NextFootnote { page: page })
+        }
+    }
+    divider(mut v, "d1")
+}
+
+priv fn review_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, comment: ui.Id) {
+    group(mut v, "proofing", "Proofing", 148.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "spelling", "Spelling", .Spelling, 62.0, Msg.Review { what: REVIEW_SPELLING, page: page })
+            large(mut v, mut hint, "count", "Word Count", .WordCount, 80.0, Msg.Review { what: REVIEW_WORD_COUNT, page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "comments", "Comments", 350.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "new", "New Comment", .CommentNew, 90.0, Msg.CommentOpen { mode: COMMENT_NEW, field: comment })
+            large(mut v, mut hint, "delete", "Delete", .CommentDelete, 52.0, Msg.CommentDelete { page: page })
+            pair(mut v, mut hint, "write", 58.0, "Edit", "Change the comment", false, Msg.CommentOpen { mode: COMMENT_EDIT, field: comment }, "Reply", "Answer the comment", false, Msg.CommentOpen { mode: COMMENT_REPLY, field: comment })
+            pair(mut v, mut hint, "state", 58.0, "Resolve", "Resolve or reopen the thread", false, Msg.CommentResolve { page: page }, "Show", "Show Comments", !s.comment.hidden, Msg.Review { what: REVIEW_SHOW_COMMENTS, page: page })
+            pair(mut v, mut hint, "move", 68.0, "Previous", "Previous comment", false, Msg.Review { what: REVIEW_PREVIOUS_COMMENT, page: page }, "Next", "Next comment", false, Msg.Review { what: REVIEW_NEXT_COMMENT, page: page })
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "tracking", "Tracking", 104.0) { mut v =>
+        large(mut v, mut hint, "track", if s.ed.sheet.tracking { "Tracking: On" } else { "Track Changes" }, .Track, 100.0, Msg.Review { what: REVIEW_TRACK, page: page })
+    }
+    divider(mut v, "d3")
+    group(mut v, "changes", "Changes", 290.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "accept", "Accept", .Accept, 56.0, Msg.Review { what: REVIEW_ACCEPT, page: page })
+            large(mut v, mut hint, "reject", "Reject", .Reject, 56.0, Msg.Review { what: REVIEW_REJECT, page: page })
+            pair(mut v, mut hint, "all", 80.0, "Accept All", "Accept all changes", false, Msg.Review { what: REVIEW_ACCEPT_ALL, page: page }, "Reject All", "Reject all changes", false, Msg.Review { what: REVIEW_REJECT_ALL, page: page })
+            pair(mut v, mut hint, "move", 68.0, "Previous", "Previous change", false, Msg.Review { what: REVIEW_PREVIOUS_CHANGE, page: page }, "Next", "Next change", false, Msg.Review { what: REVIEW_NEXT_CHANGE, page: page })
+        }
+    }
+    divider(mut v, "d4")
+}
+
+priv fn tabs(s: State, mut v: ui.View<Msg>, mut hint: str, tab: u8, page: ui.Id) {
+    let strip = v.style(ui.Style { bg: .Some(grey(31u8)) })
+    v.row("tabs", ui.Box { h: ui.Sizing.Fixed { pt: TAB_H }, gap: 2.0, align: ui.Align.Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: strip }) { mut v =>
+        tool(mut v, mut hint, "qsave", "Save (Ctrl+S)", .Save, false, Msg.Save { page: page })
+        tool(mut v, mut hint, "qundo", "Undo (Ctrl+Z)", .Undo, false, Msg.Command { act: Act.Undo, page: page })
+        tool(mut v, mut hint, "qredo", "Redo (Ctrl+Y)", .Redo, false, Msg.Command { act: Act.Redo, page: page })
+        v.rect("space", sized_box(18.0, 1.0))
+        // By tab number; `order` is how they stand, Review before View as in Word.
+        let names: [str; 8] = ["File", "Home", "Insert", "Layout", "View", "Table Layout", "Review", "References"]
+        let order: [u8; 8] = [TAB_FILE, TAB_HOME, TAB_INSERT, TAB_LAYOUT, TAB_REFERENCES, TAB_REVIEW, TAB_VIEW, TAB_TABLE]
+        let count: u64 = if s.ed.in_table() { 8 } else { 7 }
+        for i in 0..count {
+            let id = order[i]
+            let shown = id == tab
+            let look = v.style(ui.Style { bg: if shown { .Some(grey(51u8)) } else { .None }, hover_bg: .Some(grey(if shown { 51u8 } else { 60u8 })) })
+            let w: f32 = if id == TAB_TABLE { 100.0 } else if id == TAB_REFERENCES { 82.0 } else { 62.0 }
+            v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: TAB_H }, align: ui.Align.Center, justify: ui.Justify.Center, gap: 2.0, style: look }) { mut v =>
+                label(mut v, "name", names[id.to_u64()].clone(), w - 4.0, 18.0, grey(if shown { 255u8 } else { 205u8 }), ui.Font.sized(13.0, if shown { VIEW_FACE + 1u8 } else { VIEW_FACE }))
+                let under = v.style(ui.Style { bg: if shown { .Some(accent()) } else { .None } })
+                v.rect("under", ui.Box { w: ui.Sizing.Fixed { pt: 28.0 }, h: ui.Sizing.Fixed { pt: 2.0 }, style: under })
+            }
+            v.on_click(Msg.Ribbon { tab: id, page: page })
+        }
+    }
+}
+
+priv fn home(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, search: ui.Id, put_with: ui.Id) {
+    group(mut v, "clipboard", "Clipboard", 82.0) { mut v =>
+        v.row("row", ui.Box { gap: 2.0 }) { mut v =>
+            large(mut v, mut hint, "paste", "Paste", .Paste, 46.0, Msg.Clip { what: .Paste, top: s.top, page: .Some(page) })
+            v.col("small", ui.Box { w: ui.Sizing.Fixed { pt: 28.0 }, gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                tool(mut v, mut hint, "cut", "Cut (Ctrl+X)", .Cut, false, Msg.Clip { what: .Cut, top: s.top, page: .Some(page) })
+                tool(mut v, mut hint, "copy", "Copy (Ctrl+C)", .Copy, false, Msg.Clip { what: .Copy, top: s.top, page: .Some(page) })
+            }
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "font", "Font", 286.0) { mut v =>
+        let half: u64 = s.ed.shown_size().to_u64()
+        let points = if half % 2 == 0 { "${half / 2}" } else { "${half / 2}.5" }
+        let on = s.ed.shown_flags()
+        v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("face", ui.Box { gap: 4.0 }) { mut v =>
+                combo(mut v, mut hint, "name", "Font", s.ed.shown_font(), 150.0, Msg.Menu { which: MENU_FONT, page: page })
+                combo(mut v, mut hint, "size", "Font size", points, 52.0, Msg.Menu { which: MENU_SIZE, page: page })
+                worded(mut v, mut hint, "bigger", "Grow font (Ctrl+])", "A+", 28.0, false, ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Size { grow: true, one: false }, page: page })
+                worded(mut v, mut hint, "smaller", "Shrink font (Ctrl+[)", "A-", 28.0, false, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.Size { grow: false, one: false }, page: page })
+            }
+            v.row("style", ui.Box { gap: 4.0 }) { mut v =>
+                worded(mut v, mut hint, "bold", "Bold (Ctrl+B)", "B", 28.0, (on & BOLD) != 0u8, ui.Font.sized(14.0, VIEW_FACE + 1u8), Msg.Command { act: Act.Toggle { bit: BOLD }, page: page })
+                worded(mut v, mut hint, "italic", "Italic (Ctrl+I)", "I", 28.0, (on & ITALIC) != 0u8, ui.Font.sized(14.0, VIEW_FACE + 2u8), Msg.Command { act: Act.Toggle { bit: ITALIC }, page: page })
+                worded(mut v, mut hint, "underline", "Underline (Ctrl+U)", "U\u{332}", 28.0, (on & UNDERLINE) != 0u8, ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Toggle { bit: UNDERLINE }, page: page })
+                worded(mut v, mut hint, "strike", "Strikethrough", "S\u{336}", 28.0, s.ed.shown_mark(MARK_STRIKE), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_STRIKE }, page: page })
+                worded(mut v, mut hint, "sub", "Subscript (Ctrl+Shift+-)", "x\u{2082}", 28.0, s.ed.shown_mark(MARK_SUB), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_SUB }, page: page })
+                worded(mut v, mut hint, "super", "Superscript (Ctrl+Shift+=)", "x\u{B2}", 28.0, s.ed.shown_mark(MARK_SUPER), ui.Font.sized(14.0, VIEW_FACE), Msg.Command { act: Act.Emphasize { what: MARK_SUPER }, page: page })
+                painter(mut v, mut hint, "marker", "Text highlight colour", .Some(Icon.Highlighter), highlight_color(s.marker), Msg.Command { act: Act.Highlight { name: s.marker.clone() }, page: page }, Msg.Menu { which: MENU_MARKER, page: page })
+                painter(mut v, mut hint, "color", "Font colour", .None, swatch_color(s.font_color), Msg.Command { act: Act.Color { color: s.font_color.clone() }, page: page }, Msg.Menu { which: MENU_COLOR, page: page })
+            }
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "paragraph", "Paragraph", 208.0) { mut v =>
+        let now = s.ed.current_align()
+        let list = s.ed.list_kind(s.ed.caret.para)
+        v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("lists", ui.Box { gap: 4.0 }) { mut v =>
+                tool(mut v, mut hint, "bullets", "Bullets (Ctrl+Shift+L)", .Bullets, list == BULLETS, Msg.Command { act: Act.List { kind: BULLETS }, page: page })
+                tool(mut v, mut hint, "numbers", "Numbering", .Numbers, list == NUMBERS, Msg.Command { act: Act.List { kind: NUMBERS }, page: page })
+                v.rect("space", sized_box(10.0, 1.0))
+                tool(mut v, mut hint, "outdent", "Decrease indent (Ctrl+Shift+M)", .Outdent, false, Msg.Command { act: Act.Indent { more: false }, page: page })
+                tool(mut v, mut hint, "indent", "Increase indent (Ctrl+M)", .Indent, false, Msg.Command { act: Act.Indent { more: true }, page: page })
+            }
+            v.row("align", ui.Box { gap: 4.0 }) { mut v =>
+                tool(mut v, mut hint, "left", "Align left (Ctrl+L)", .AlignLeft, now == LEFT, Msg.Command { act: Act.Align { to: LEFT }, page: page })
+                tool(mut v, mut hint, "center", "Center (Ctrl+E)", .AlignCenter, now == CENTER, Msg.Command { act: Act.Align { to: CENTER }, page: page })
+                tool(mut v, mut hint, "right", "Align right (Ctrl+R)", .AlignRight, now == RIGHT, Msg.Command { act: Act.Align { to: RIGHT }, page: page })
+                tool(mut v, mut hint, "justify", "Justify (Ctrl+J)", .Justify, now == JUSTIFY, Msg.Command { act: Act.Align { to: JUSTIFY }, page: page })
+                painter(mut v, mut hint, "shading", "Shading", .Some(Icon.Bucket), swatch_color(s.shading), Msg.Command { act: Act.Shade { fill: s.shading.clone() }, page: page }, Msg.Menu { which: MENU_SHADE, page: page })
+                border_button(s, mut v, mut hint, page)
+            }
+        }
+    }
+    divider(mut v, "d3")
+    group(mut v, "styles", "Styles", 396.0) { mut v =>
+        let style = s.ed.current_style()
+        let ids: [str; 5] = ["Normal", "Heading1", "Heading2", "Heading3", "Title"]
+        let names: [str; 5] = ["Normal", "Heading 1", "Heading 2", "Heading 3", "Title"]
+        let sizes: [f32; 5] = [13.0, 17.0, 16.0, 14.0, 19.0]
+        v.row("gallery", ui.Box { gap: 3.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in 0..5u64 {
+                let id = ids[i].clone()
+                let on = style == id
+                let tile = v.style(ui.Style { bg: .Some(grey(250u8)), hover_bg: .Some(grey(225u8)), border: .Some(if on { accent() } else { grey(150u8) }), border_w: if on { 2.0 } else { 1.0 } })
+                let blue = i >= 1 && i <= 3
+                let ink = if blue { ui.Color.srgb(47u8, 84u8, 150u8, 1.0) } else { grey(20u8) }
+                v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 76.0 }, h: ui.Sizing.Fixed { pt: 60.0 }, align: ui.Align.Center, justify: ui.Justify.Center, gap: 2.0, style: tile }) { mut v =>
+                    label(mut v, "sample", "AaBbCc", 70.0, 32.0, ink, ui.Font.sized(sizes[i], VIEW_FACE))
+                    label(mut v, "name", names[i].clone(), 70.0, 15.0, grey(20u8), ui.Font.sized(11.0, VIEW_FACE))
+                }
+                v.on_click(Msg.Command { act: Act.Style { name: id.clone() }, page: page })
+            }
+        }
+    }
+    divider(mut v, "d4")
+    group(mut v, "editing", "Editing", 92.0) { mut v =>
+        v.col("rows", ui.Box { gap: 10.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            small(mut v, mut hint, "find", "Find (Ctrl+F)", .Find, "Find", 84.0, false, Msg.Find { page: page, field: search })
+            small(mut v, mut hint, "replace", "Replace (Ctrl+H)", .Replace, "Replace", 84.0, false, Msg.Find { page: page, field: if s.search.query.is_empty() { search } else { put_with } })
+        }
+    }
+}
+
+priv fn file_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    group(mut v, "document", "Document", 236.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "new", "New", .New, 52.0, Msg.New { page: page })
+            large(mut v, mut hint, "open", "Open", .Open, 52.0, Msg.Open { page: page })
+            large(mut v, mut hint, "save", "Save", .Save, 52.0, Msg.Save { page: page })
+            large(mut v, mut hint, "saveas", "Save As", .SaveAs, 60.0, Msg.SaveAs { page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "export", "Export", 72.0) { mut v =>
+        large(mut v, mut hint, "pdf", "PDF", .Pdf, 60.0, Msg.Export { page: page })
+    }
+    divider(mut v, "d2")
+}
+
+priv fn insert_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id, address: ui.Id) {
+    group(mut v, "pages", "Pages", 82.0) { mut v =>
+        large(mut v, mut hint, "break", "Page Break", .PageBreak, 74.0, Msg.Command { act: Act.PageBreak, page: page })
+    }
+    divider(mut v, "d1")
+    group(mut v, "tables", "Tables", 62.0) { mut v =>
+        large(mut v, mut hint, "table", "Table", .Table, 52.0, Msg.Command { act: Act.Table { what: TableAct.Insert }, page: page })
+    }
+    divider(mut v, "d2")
+    group(mut v, "pictures", "Illustrations", 80.0) { mut v =>
+        large(mut v, mut hint, "picture", "Picture", .Picture, 60.0, Msg.Picture { page: page })
+    }
+    divider(mut v, "d3")
+    group(mut v, "links", "Links", 64.0) { mut v =>
+        large(mut v, mut hint, "link", "Link", .Link, 56.0, Msg.LinkOpen { field: address })
+    }
+    divider(mut v, "dl")
+    group(mut v, "text", "Text", 90.0) { mut v =>
+        large_button(mut v, mut hint, "date", "Date & Time", .Calendar, 82.0, true, Msg.Menu { which: MENU_DATE, page: page })
+    }
+    divider(mut v, "dt")
+    group(mut v, "furniture", "Header & Footer", 214.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            let seen = s.seen_page
+            large(mut v, mut hint, "header", "Header", .Header, 56.0, Msg.Command { act: Act.Story { kind: HEADER, page: seen }, page: page })
+            large(mut v, mut hint, "footer", "Footer", .Footer, 56.0, Msg.Command { act: Act.Story { kind: FOOTER, page: seen }, page: page })
+            large_button(mut v, mut hint, "number", "Page Number", .PageNumber, 90.0, true, Msg.Menu { which: MENU_NUMBERS, page: page })
+        }
+    }
+    divider(mut v, "d4")
+    group(mut v, "options", "Options", 190.0) { mut v =>
+        v.col("rows", ui.Box { gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            worded(mut v, mut hint, "first", "The first page has its own header and footer", "Different first page", 180.0, s.shown_here().title_page, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.DifferentPages { even: false }, page: page })
+            worded(mut v, mut hint, "even", "Even pages have their own header and footer", "Different odd & even", 180.0, s.heads.even_odd, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.DifferentPages { even: true }, page: page })
+        }
+    }
+    divider(mut v, "d5")
+    if s.part != 0 {
+        group(mut v, "close", "Close", 180.0) { mut v =>
+            v.col("rows", ui.Box { gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                worded(mut v, mut hint, "close", "Go back to the body (Esc)", "Close Header and Footer", 170.0, false, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.Body, page: page })
+                if s.linked() is .Some(linked) {
+                    worded(mut v, mut hint, "link", "Show the header or footer of the section before", "Link to Previous", 180.0, linked, ui.Font.sized(12.0, VIEW_FACE), Msg.Command { act: Act.LinkHeader, page: page })
+                }
+            }
+        }
+        divider(mut v, "d6")
+    }
+}
+
+priv fn view_tab(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    group(mut v, "show", "Show", 160.0) { mut v =>
+        v.col("rows", ui.Box { gap: 1.0, align: ui.Align.Center }) { mut v =>
+            small(mut v, mut hint, "ruler", "Show or hide the rulers", if s.ruler { Icon.Checked } else { Icon.Unchecked }, "Ruler", 140.0, false, Msg.ShowRuler { page: page })
+            small(mut v, mut hint, "nav", "Show or hide the navigation pane (Ctrl+F searches)", if s.nav != 0u8 { Icon.Checked } else { Icon.Unchecked }, "Navigation Pane", 140.0, false, Msg.Nav { tab: if s.nav == 0u8 { NAV_HEADINGS } else { 0u8 }, page: page })
+            small(mut v, mut hint, "spelling", "Mark misspelled words", if s.spell.off { Icon.Unchecked } else { Icon.Checked }, "Spelling", 140.0, false, Msg.ShowSpelling { page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "zoom", "Zoom", 250.0) { mut v =>
+        v.col("rows", ui.Box { gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("fit", ui.Box { gap: 4.0 }) { mut v =>
+                worded(mut v, mut hint, "whole", "Zoom to 100%", "100%", 60.0, s.zoom == 100u16, ui.Font.sized(13.0, VIEW_FACE), Msg.Zoom { to: 100u16, page: page })
+                worded(mut v, mut hint, "wide", "Fit the width of the page", "Page Width", 90.0, false, ui.Font.sized(13.0, VIEW_FACE), Msg.Fit { how: FIT_WIDTH, page: page })
+            }
+            v.row("more", ui.Box { gap: 4.0 }) { mut v =>
+                worded(mut v, mut hint, "one", "Fit one whole page", "Whole Page", 90.0, false, ui.Font.sized(13.0, VIEW_FACE), Msg.Fit { how: FIT_PAGE, page: page })
+                worded(mut v, mut hint, "text", "Fit the width of the text", "Text Width", 90.0, false, ui.Font.sized(13.0, VIEW_FACE), Msg.Fit { how: FIT_TEXT, page: page })
+            }
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "mode", "Dark Mode", 110.0) { mut v =>
+        large(mut v, mut hint, "modes", if s.dark_page { "White Page" } else { "Dark Page" }, .Mode, 80.0, Msg.SwitchModes { page: page })
+    }
+    divider(mut v, "d3")
+}
+
+priv fn table_tab(mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    group(mut v, "rows", "Rows", 246.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "above", "Insert Above", .RowAbove, 80.0, Msg.Command { act: Act.Table { what: TableAct.RowAbove }, page: page })
+            large(mut v, mut hint, "addrow", "Insert Below", .RowAdd, 80.0, Msg.Command { act: Act.Table { what: TableAct.AddRow }, page: page })
+            large(mut v, mut hint, "droprow", "Delete Row", .RowRemove, 70.0, Msg.Command { act: Act.Table { what: TableAct.RemoveRow }, page: page })
+        }
+    }
+    divider(mut v, "d1")
+    group(mut v, "columns", "Columns", 250.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "left", "Insert Left", .ColumnLeft, 72.0, Msg.Command { act: Act.Table { what: TableAct.ColumnLeft }, page: page })
+            large(mut v, mut hint, "addcol", "Insert Right", .ColumnAdd, 76.0, Msg.Command { act: Act.Table { what: TableAct.AddColumn }, page: page })
+            large(mut v, mut hint, "dropcol", "Delete Column", .ColumnRemove, 86.0, Msg.Command { act: Act.Table { what: TableAct.RemoveColumn }, page: page })
+        }
+    }
+    divider(mut v, "d2")
+    group(mut v, "cells", "Merge", 150.0) { mut v =>
+        v.row("row", ui.Box { gap: 4.0 }) { mut v =>
+            large(mut v, mut hint, "merge", "Merge Cells", .Merge, 72.0, Msg.Command { act: Act.Table { what: TableAct.Merge }, page: page })
+            large(mut v, mut hint, "split", "Split Cells", .Split, 72.0, Msg.Command { act: Act.Table { what: TableAct.Split }, page: page })
+        }
+    }
+    divider(mut v, "d3")
+}
+
+/// Everything in the window.
+pub fn draw(mut s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(grey(38u8)) })
+    // Buttons hand the keyboard back to the page.
+    let center = v.scope_id().child("window").child("root").child("center")
+    let page = center.child("doc").child("mid").child("page")
+    let search = center.child("nav").child("search")
+    let put_with = center.child("nav").child("with")
+    let address = v.scope_id().child("window").child("root").child("linkbar").child("address")
+    let comment = v.scope_id().child("window").child("root").child("commentbar").child("comment")
+    // The first box of the margins bar.
+    let margin = v.scope_id().child("window").child("root").child("marginbar").child("m0")
+
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.New { page: page })
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, Msg.Open { page: page })
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, Msg.Save { page: page })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: 0u8, page: page })
+    v.key(ui.KeyIn.F { n: 9u8 }, ui.Mods {}, Msg.Command { act: Act.UpdateFields, page: page })
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, Msg.Find { page: page, field: search })
+    // Ctrl+H, Word's Replace: to the box still to be filled in.
+    v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods { cmd: true }, Msg.Find { page: page, field: if s.search.query.is_empty() { search } else { put_with } })
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.LinkOpen { field: address })
+    v.key(ui.KeyIn.Char { ch: 'm' }, ui.Mods { cmd: true, opt: true }, Msg.CommentOpen { mode: COMMENT_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, Msg.NoteOpen { mode: FOOTNOTE_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, opt: true }, Msg.NoteOpen { mode: ENDNOTE_NEW, field: comment })
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, Msg.Review { what: REVIEW_TRACK, page: page })
+    v.key(ui.KeyIn.PageDown, ui.Mods { cmd: true }, Msg.FindStep { forward: true, page: page })
+    v.key(ui.KeyIn.PageUp, ui.Mods { cmd: true }, Msg.FindStep { forward: false, page: page })
+    if s.stale || ((s.nav == NAV_RESULTS || !s.search.found.is_empty()) && s.search.found_for != s.search_key()) { refresh_found(mut s) }
+
+    let asking = !(s.pending is .Nothing)
+    let height = v.vp().h - TAB_H - RIBBON_H - STATUS_H - (if asking { ASK_H } else { 0.0 }) - (if s.link.open { ASK_H } else { 0.0 }) - (if s.margins.open { ASK_H } else { 0.0 }) - (if s.stops.open { ASK_H } else { 0.0 }) - (if s.comment.mode != 0 { ASK_H } else { 0.0 })
+    let room = if height > LINE_H * 2.0 { height } else { LINE_H * 2.0 }
+    // A table's tab goes when the caret leaves the table.
+    let tab = if s.tab == TAB_TABLE && !s.ed.in_table() { TAB_HOME } else { s.tab }
+    let hint = if s.over.is_empty() { "" } else { "Ctrl+click to follow: ${s.over}" }
+
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            tabs(s, mut v, mut hint, tab, page)
+            let ribbon = v.style(ui.Style { bg: .Some(grey(51u8)) })
+            v.row("ribbon", ui.Box { h: ui.Sizing.Fixed { pt: RIBBON_H }, gap: 6.0, align: ui.Align.Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: ribbon }) { mut v =>
+                if tab == TAB_FILE { file_tab(mut v, mut hint, page) }
+                if tab == TAB_HOME { home(s, mut v, mut hint, page, search, put_with) }
+                if tab == TAB_INSERT { insert_tab(s, mut v, mut hint, page, address) }
+                if tab == TAB_LAYOUT { layout_tab(mut v, mut hint, page) }
+                if tab == TAB_REFERENCES { references_tab(mut v, mut hint, page, comment) }
+                if tab == TAB_REVIEW { review_tab(s, mut v, mut hint, page, comment) }
+                if tab == TAB_VIEW { view_tab(s, mut v, mut hint, page) }
+                if tab == TAB_TABLE { table_tab(mut v, mut hint, page) }
+            }
+            if s.link.open { link_bar(s, mut v, page) }
+            if s.margins.open { margins_bar(s, mut v, page) }
+            if s.stops.open { tabs_bar(s, mut v, mut hint, page) }
+            if s.comment.mode != 0 { comment_bar(s, mut v, page) }
+            if asking {
+                v.row("ask", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                    v.text_box("q", "Save changes first?", ui.Sizing.Fixed { pt: 150.0 }, ui.Sizing.Hug, ui.StyleId.none())
+                    v.button("yes", "Save", Msg.Answer { choice: .Save, page: page })
+                    v.button("no", "Don't save", Msg.Answer { choice: .Discard, page: page })
+                    v.button("cancel", "Cancel", Msg.Answer { choice: .Cancel, page: page })
+                }
+            }
+            v.row("center", ui.Box { h: ui.Sizing.Fixed { pt: room } }) { mut v =>
+                let pane = if s.nav != 0u8 { NAV_W } else { 0.0 }
+                if s.nav != 0u8 { draw_nav(s, mut v, room, page) }
+                let across = v.vp().w - pane
+                draw_page(mut s, mut v, room, across, comment)
+            }
+            status_bar(s, mut v, hint, page)
+        }
+        if s.menu == MENU_FONT || s.menu == MENU_SIZE { menu(s, mut v, page) }
+        if s.menu == MENU_ZOOM { zoom_menu(s, mut v, page) }
+        if s.menu == MENU_NUMBERS { numbers_menu(s, mut v, page) }
+        if s.menu == MENU_COLOR || s.menu == MENU_MARKER || s.menu == MENU_SHADE { palette(s, mut v, page) }
+        if s.menu == MENU_BORDER { border_menu(s, mut v, page) }
+        if s.menu == MENU_MARGINS || s.menu == MENU_ORIENT || s.menu == MENU_PAPER { setup_menu(s, mut v, page, margin) }
+        if s.menu == MENU_SPELL { spell_menu(s, mut v, page) }
+        if s.menu == MENU_DATE { date_menu(s, mut v, page) }
+        if s.menu == MENU_COLUMNS { columns_menu(s, mut v, page) }
+    }
+}

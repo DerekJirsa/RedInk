@@ -1,0 +1,518 @@
+namespace redink
+
+// Turns mouse and keyboard input on the page into editing actions.
+
+/// What the input handler needs to know about the frame it was drawn in.
+struct Frame {
+    /// The lines at least partly on screen.
+    shown: Vec<u64>,
+    /// For each line on screen: its true width divided by its width from the table.
+    scales: Vec<f32>,
+    /// Where the view is scrolled to, and how far down it is drawn while it gets there.
+    top: u64,
+    scroll: f32,
+    room: f32,
+    /// The furthest the view scrolls.
+    most: f32,
+    /// The space left of the page, negative when it is scrolled sideways.
+    lead: f32,
+    /// How large the page is drawn: 1 at 100%.
+    zoom: f32,
+    /// How far sideways the view is, and the furthest it goes.
+    left: f32,
+    widest: f32,
+    visible: u64,
+    caret_line: u64,
+    caret_x: f32,
+    /// The box that notes are typed into.
+    bar: ui.Id,
+    /// What is shaded because the caret is in it: a field's number, 0 for none, and the
+    /// paragraphs of a table of contents.
+    field: u64,
+    contents: Option<(u64, u64)>,
+}
+
+fn clamped(x: f32, most: f32) -> f32 { if x > most { most } else if x > 0.0 { x } else { 0.0 } }
+
+/// Where to scroll to: `at`, kept inside the document, and when the caret has just moved
+/// (`follow`) moved as little as shows the caret's line, from `above` to `under`.
+pub const ZOOM_MIN: u16 = 10
+
+pub const ZOOM_MAX: u16 = 500
+
+pub const FIT_WIDTH: u8 = 1
+
+pub const FIT_PAGE: u8 = 2
+
+pub const FIT_TEXT: u8 = 3
+
+/// The zoom that fits a page, its whole height, or its text into a view of this size.
+pub fn fit_zoom(how: u8, page: Geometry, view_w: f32, view_h: f32) -> u16 {
+    let across = view_w / (if how == FIT_TEXT { page.text_w + 2.0 * VIEW_GAP } else { page.width + 2.0 * VIEW_GAP })
+    let down = view_h / (page.height + 2.0 * VIEW_GAP)
+    let z = if how == FIT_PAGE && down < across { down } else { across }
+    let percent = clamped(z * 100.0, ZOOM_MAX.to_u64().to_f64().to_f32()).to_f64().to_u64().to_u32().to_u16()
+    if percent < ZOOM_MIN { ZOOM_MIN } else { percent }
+}
+
+/// How far down the view, at this zoom, the line holding `at` starts.
+pub fn top_of(view: PageView, at: Pos, zoom: f32) -> u64 {
+    if view.lines.is_empty() { return 0 }
+    let line = view.lines[line_of(view.lines, at)]
+    whole((line_y(line, view.page) - 10.0) * zoom)
+}
+
+/// How far down page `p`, from 0, starts.
+pub fn page_top(view: PageView, p: u64, zoom: f32) -> u64 { whole((leaf_at(view.leaves, view.page, p).top - VIEW_GAP) * zoom) }
+
+pub fn scroll_for(at: f32, follow: bool, above: f32, under: f32, room: f32, most: f32) -> f32 {
+    let to = at
+    if follow {
+        if under > to + room { to = under - room }
+        if above < to { to = above }
+    }
+    clamped(to, most)
+}
+
+/// How far `x`, from the left margin, is outside the line's text area.
+priv fn outside(line: Line, text_w: f32, x: f32) -> f32 {
+    let left = line.cell_x + line.inset
+    let right = if line.cell_w > 0.0 { left + line.cell_w } else { line.inset + (if line.room > 0.0 { line.room } else { text_w }) }
+    if x < left { left - x } else if x > right { x - right } else { 0.0 }
+}
+
+/// The position under a point given relative to the view.
+/// The cell whose text shows at a point that lies in a cell merged from above; else 0.
+priv fn covered_head(s: State, across: f32, at: f32) -> u64 {
+    if s.part != 0 { return 0 }
+    let page = s.view.page
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = VIEW_GAP + cell.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + cell.y
+        if across >= cell.x && across < cell.x + cell.w && at >= top && at < top + cell.h && s.ed.covered(cell.para) {
+            return s.ed.cell(s.ed.merged_head(cell.para))
+        }
+    }
+    0
+}
+
+fn hit(s: State, f: Frame, x: f32, y: f32) -> Pos {
+    let at = (y + f.scroll) / f.zoom
+    let across = (x - f.lead) / f.zoom - s.view.page.left
+    // The nearest line on screen: first by height, then by column.
+    let best = if f.shown.is_empty() { 0 } else { f.shown[0] }
+    let best_d: f32 = 1000000.0
+    // Under a cell merged downwards, the point is in the cell that holds the text.
+    let head = covered_head(s, across, at)
+    for k in 0..f.shown.len() {
+        let i = f.shown[k]
+        if s.view.lines[i].h == 0.0 { continue }
+        if head != 0 && s.ed.cell(s.view.lines[i].para) != head { continue }
+        let top = line_y(s.view.lines[i], s.view.page)
+        let under = top + s.view.lines[i].h
+        let up = if at < top { top - at } else if at >= under { at - under + 0.01 } else { 0.0 }
+        let aside = outside(s.view.lines[i], s.view.page.text_w, across)
+        // Beside a column, its lines come before those level with the point in another.
+        let d = up * 1000.0 + aside + (if s.view.lines[i].columned && aside > 18.0 { 500000.0 } else { 0.0 })
+        if d < best_d {
+            best = i
+            best_d = d
+        }
+    }
+    // Dragging above the view selects upwards, and below it downwards.
+    if y < 0.0 && best > 0 { best -= 1 }
+    if y > f.room && best + 1 < s.view.lines.len() { best += 1 }
+    let scale: f32 = 1.0
+    for k in 0..f.shown.len() {
+        if f.shown[k] == best { scale = f.scales[k] }
+    }
+    pos_at(s.ed.paragraphs, s.view.inks, s.view.lines, best, across, scale, s.view.widths)
+}
+
+/// The address of the link drawn under the point, empty for none.
+priv fn link_under(s: State, f: Frame, x: f32, y: f32) -> str {
+    if s.part != 0 { return "" }
+    let at = hit(s, f, x, y)
+    let down = (y + f.scroll) / f.zoom
+    let across = (x - f.lead) / f.zoom - s.view.page.left
+    for k in 0..f.shown.len() {
+        let i = f.shown[k]
+        let line = s.view.lines[i]
+        let top = line_y(line, s.view.page)
+        if line.para != at.para || down < top || down >= top + line.h || at.off < line.start || at.off > line.end { continue }
+        // The character the pointer is on is after the nearest boundary, or before it.
+        let edge = drawn_x(line, s.ed.paragraphs[line.para], pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, at.off, line.indent, line.tabs, s.view.widths), at.off)
+        let off = if across >= edge || at.off <= line.start { at.off } else { prev_off(s.ed.paragraphs[line.para], at.off) }
+        if off >= line.end { return "" }
+        return s.ed.address(s.ed.link_at(line.para, off))
+    }
+    ""
+}
+
+/// What is drawn under the point of one kind, a comment's card or a note, as its `comment`;
+/// empty for none.
+fn drawn_under(s: State, f: Frame, x: f32, y: f32, kind: u8) -> str {
+    if s.part != 0 { return "" }
+    let page = s.view.page
+    let down = (y + f.scroll) / f.zoom
+    let across = (x - f.lead) / f.zoom
+    for i in 0..s.view.floats.len() {
+        if s.view.floats[i].look != kind { continue }
+        let left = page.left + s.view.floats[i].x
+        let top = VIEW_GAP + s.view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.view.floats[i].y
+        if across >= left && across < left + s.view.floats[i].cx && down >= top && down < top + s.view.floats[i].cy { return s.view.floats[i].comment.clone() }
+    }
+    ""
+}
+
+/// The line one step below or above line `i`, under the column `x`.
+priv fn next_line(s: State, i: u64, down: bool, x: f32) -> u64 {
+    // From the end of a column the caret goes on to the next one, in the order of the text.
+    if s.view.lines[i].columned && (if down { i + 1 < s.view.lines.len() } else { i > 0 }) {
+        let j = if down { i + 1 } else { i - 1 }
+        let next = s.view.lines[j]
+        if next.columned && next.h > 0.0 && (next.col_x != s.view.lines[i].col_x || next.page != s.view.lines[i].page) { return j }
+    }
+    let here = line_y(s.view.lines[i], s.view.page)
+    let best = i
+    let best_d: f32 = 100000000.0
+    for k in 0..s.view.lines.len() {
+        let top = line_y(s.view.lines[k], s.view.page)
+        let gone = if down { top - here } else { here - top }
+        // A cell merged from above has no place for the caret.
+        if gone < 1.0 || s.view.lines[k].h == 0.0 { continue }
+        let d = gone * 1000.0 + outside(s.view.lines[k], s.view.page.text_w, x)
+        // A line in the right column wins over a nearer one beside it.
+        let off = if outside(s.view.lines[k], s.view.page.text_w, x) > 0.0 { 100000.0 } else { 0.0 }
+        if d + off < best_d {
+            best = k
+            best_d = d + off
+        }
+    }
+    best
+}
+
+priv fn vertical(s: State, f: Frame, goal: Option<f32>, down: bool, by: u64, extend: bool) -> Act {
+    let x = goal ?? f.caret_x
+    let i = f.caret_line
+    for _ in 0..by {
+        let j = next_line(s, i, down, x)
+        // The place across is kept within the column.
+        x += s.view.lines[j].col_x - s.view.lines[i].col_x
+        i = j
+    }
+    Act.Vertical { at: pos_at(s.ed.paragraphs, s.view.inks, s.view.lines, i, x, 1.0, s.view.widths), extend: extend, goal: x }
+}
+
+priv fn line_start_pos(s: State, f: Frame) -> Pos {
+    let line = s.view.lines[f.caret_line]
+    Pos { para: line.para, off: line.start }
+}
+
+priv fn line_end_pos(s: State, f: Frame) -> Pos {
+    Pos { para: s.view.lines[f.caret_line].para, off: line_end(s.ed.paragraphs, s.view.lines, f.caret_line) }
+}
+
+/// The action for a named key or a shortcut; `.None` leaves the key to the window.
+priv fn key_action(s: State, f: Frame, key: ui.KeyIn, mods: ui.Mods) -> Option<Act> {
+    let word = mods.cmd || mods.ctrl
+    let shift = mods.shift
+    match key {
+        .Enter => .Some(if word && shift { Act.ColumnBreak } else if word { Act.PageBreak } else if shift { Act.LineBreak } else { Act.Enter }),
+        .Tab => if word { .None } else { .Some(Act.Tab { back: shift }) },
+        .Space => if word { .None } else { .Some(Act.Type { text: " " }) },
+        .Backspace => .Some(Act.Erase { forward: false, word: word }),
+        .Delete => .Some(Act.Erase { forward: true, word: word }),
+        .Left => .Some(Act.Arrow { forward: false, word: word, extend: shift }),
+        .Right => .Some(Act.Arrow { forward: true, word: word, extend: shift }),
+        .Up => .Some(vertical(s, f, s.goal, false, 1, shift)),
+        .Down => .Some(vertical(s, f, s.goal, true, 1, shift)),
+        .PageUp if !word => .Some(vertical(s, f, s.goal, false, f.visible, shift)),
+        .PageDown if !word => .Some(vertical(s, f, s.goal, true, f.visible, shift)),
+        .Home => .Some(Act.Jump {
+            at: if word { Pos { para: 0, off: 0 } } else { line_start_pos(s, f) },
+            extend: shift,
+        }),
+        .End => {
+            let last = s.ed.paragraphs.len() - 1
+            let at = if word {
+                Pos { para: last, off: s.ed.paragraphs[last].len() }
+            } else {
+                line_end_pos(s, f)
+            }
+            .Some(Act.Jump { at: at, extend: shift })
+        }
+        .Char { ch } => {
+            if !word { return .None }
+            if mods.opt {
+                // Word's shortcuts for the headings.
+                if ch == '1' { return .Some(Act.Style { name: "Heading1" }) }
+                if ch == '2' { return .Some(Act.Style { name: "Heading2" }) }
+                if ch == '3' { return .Some(Act.Style { name: "Heading3" }) }
+                return .None
+            }
+            if shift && (ch == 'n' || ch == 'N') { return .Some(Act.Style { name: "Normal" }) }
+            // Word's shortcut for bullets.
+            if shift && (ch == 'l' || ch == 'L') { return .Some(Act.List { kind: BULLETS }) }
+            if ch == 'l' || ch == 'L' { return .Some(Act.Align { to: LEFT }) }
+            if !shift && (ch == 'e' || ch == 'E') { return .Some(Act.Align { to: CENTER }) }
+            if ch == 'r' || ch == 'R' { return .Some(Act.Align { to: RIGHT }) }
+            if ch == 'j' || ch == 'J' { return .Some(Act.Align { to: JUSTIFY }) }
+            if ch == 'm' || ch == 'M' { return .Some(Act.Indent { more: !shift }) }
+            if ch == 't' || ch == 'T' { return .Some(Act.Hang { more: !shift }) }
+            if ch == 'q' || ch == 'Q' { return .Some(Act.ResetParagraph) }
+            if ch == ']' { return .Some(Act.Size { grow: true, one: true }) }
+            if ch == '[' { return .Some(Act.Size { grow: false, one: true }) }
+            if ch == 'a' || ch == 'A' { return .Some(Act.SelectAll) }
+            if ch == 'z' || ch == 'Z' { return .Some(if shift { Act.Redo } else { Act.Undo }) }
+            if ch == 'y' || ch == 'Y' { return .Some(Act.Redo) }
+            if ch == 'b' || ch == 'B' { return .Some(Act.Toggle { bit: BOLD }) }
+            if ch == 'i' || ch == 'I' { return .Some(Act.Toggle { bit: ITALIC }) }
+            if ch == 'u' || ch == 'U' { return .Some(Act.Toggle { bit: UNDERLINE }) }
+            if shift && (ch == '=' || ch == '+') { return .Some(Act.Emphasize { what: MARK_SUPER }) }
+            if shift && (ch == '-' || ch == '_') { return .Some(Act.Emphasize { what: MARK_SUB }) }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// The clipboard shortcuts, including the older Insert and Delete ones.
+fn clip_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ClipKind> {
+    let word = mods.cmd || mods.ctrl
+    if mods.opt { return .None }
+    match key {
+        .Char { ch } => {
+            if !word { return .None }
+            if ch == 'c' || ch == 'C' { return .Some(ClipKind.Copy) }
+            if ch == 'x' || ch == 'X' { return .Some(ClipKind.Cut) }
+            if ch == 'v' || ch == 'V' { return .Some(ClipKind.Paste) }
+            .None
+        }
+        .Insert => {
+            if word { return .Some(ClipKind.Copy) }
+            if mods.shift { return .Some(ClipKind.Paste) }
+            .None
+        }
+        .Delete => if mods.shift { .Some(ClipKind.Cut) } else { .None },
+        _ => .None,
+    }
+}
+
+fn whole(x: f32) -> u64 { if x > 0.0 { (x + 0.5).to_f64().to_u64() } else { 0 } }
+
+/// The pointer on the pages, from the left margin and from the top of the view's contents.
+priv fn on_sheet(s: State, f: Frame, x: f32, y: f32) -> (f32, f32) {
+    ((x - f.lead) / f.zoom - s.view.page.left, (y + f.scroll) / f.zoom)
+}
+
+priv fn shape_message(s: State, f: Frame, stage: u8, x: f32, y: f32) -> Msg {
+    let (across, down) = on_sheet(s, f, x, y)
+    let at = if stage == 3u8 { hit(s, f, x, y) } else { Pos { para: 0, off: 0 } }
+    Msg.Shape { grab: s.shaping, stage: stage, x: across, y: down, float: s.picked, at: at }
+}
+
+/// Taking hold of a picture: a square of the picked one, or any picture under the point.
+priv fn picture_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
+    let (across, down) = on_sheet(s, f, x, y)
+    let near = 5.0 / f.zoom
+    if shape_area(s) is .Some(area) {
+        let grab = grab_at(area, across, down, near)
+        if grab != GRAB_NONE && grab != GRAB_BODY {
+            let at = s.ed.picked_picture() ?? Pos { para: 0, off: 0 }
+            return .Some(Msg.Shape { grab: grab, stage: 1u8, x: across, y: down, float: s.picked, at: at })
+        }
+    }
+    let page = s.view.page
+    for k in 0..s.view.floats.len() {
+        let i = s.view.floats.len() - 1 - k
+        if s.view.floats[i].look != DRAWN_FLOAT || s.view.floats[i].shape == 0 { continue }
+        let top = VIEW_GAP + s.view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.view.floats[i].y
+        if across >= s.view.floats[i].x && across < s.view.floats[i].x + s.view.floats[i].cx && down >= top && down < top + s.view.floats[i].cy {
+            return .Some(Msg.Shape { grab: GRAB_BODY, stage: 1u8, x: across, y: down, float: s.view.floats[i].shape, at: Pos { para: 0, off: 0 } })
+        }
+    }
+    // The picture may start at the position under the point or just before it.
+    let near_at = hit(s, f, x, y)
+    let text = s.ed.paragraphs[near_at.para]
+    let tried: Vec<Pos> = [near_at]
+    if near_at.off >= PICTURE.len() { tried.push(Pos { para: near_at.para, off: near_at.off - PICTURE.len() }) }
+    for i in 0..tried.len() {
+        if !is_picture_at(text, tried[i].off) { continue }
+        let .Some(area) = inline_area(s, tried[i]) else { continue }
+        if grab_at(area, across, down, 0.0) == GRAB_BODY {
+            return .Some(Msg.Shape { grab: GRAB_BODY, stage: 1u8, x: across, y: down, float: 0, at: tried[i] })
+        }
+    }
+    .None
+}
+
+/// Taking hold of a table's border: a cell's right one to size columns, its bottom one to
+/// size the row.
+priv fn border_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
+    let (across, down) = on_sheet(s, f, x, y)
+    let near = 4.0 / f.zoom
+    let page = s.view.page
+    for i in 0..s.view.boxes.len() {
+        let cell = s.view.boxes[i]
+        let top = VIEW_GAP + cell.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + cell.y
+        let right = cell.x + cell.w
+        let bottom = top + cell.h
+        let at = Pos { para: cell.para, off: 0 }
+        if across >= right - near && across <= right + near && down >= top && down < bottom {
+            return .Some(Msg.Shape { grab: GRAB_COLUMN, stage: 1u8, x: across, y: down, float: cell.col_end, at: at })
+        }
+        if down >= bottom - near && down <= bottom + near && across >= cell.x && across < right {
+            return .Some(Msg.Shape { grab: GRAB_ROW, stage: 1u8, x: across, y: down, float: i, at: at })
+        }
+    }
+    .None
+}
+
+fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let top = f.top
+    match e.kind {
+        .Down { button, clicks } => {
+            if button is .Right {
+                let at = hit(s, f, e.x, e.y)
+                let misses = s.misses_in(at.para)
+                for i in 0..misses.len() {
+                    if at.off < misses[i].start || at.off > misses[i].end { continue }
+                    return .Send(Msg.SpellMenu { x: e.rect.x + e.x, y: e.rect.y + e.y, from: Pos { para: at.para, off: misses[i].start }, to: Pos { para: at.para, off: misses[i].end }, doubled: misses[i].doubled })
+                }
+                return .Pass
+            }
+            if !(button is .Left) { return .Pass }
+            let card = drawn_under(s, f, e.x, e.y, DRAWN_CARD)
+            if !card.is_empty() { return .Send(Msg.PickComment { id: move card }) }
+            let note = drawn_under(s, f, e.x, e.y, DRAWN_NOTE)
+            if !note.is_empty() { return .Send(Msg.PickNote { key: move note, field: f.bar }) }
+            // Which page the pointer is on, and whether in its top or bottom margin.
+            let page = s.view.page
+            let down = (e.y + f.scroll) / f.zoom
+            let on = page_at(s.view.leaves, page, down)
+            let leaf = leaf_at(s.view.leaves, page, on)
+            let inside = down - leaf.top
+            let page = leaf.geo
+            let margin = inside < page.top || inside > page.top + page.text_h
+            let kind = if inside < page.top { HEADER } else { FOOTER }
+            let editing = if s.part != 0 && s.heads.slot_of(s.part - 1) >= FOOTER { FOOTER } else { HEADER }
+            let here = s.part != 0 && margin && kind == editing && on == s.part_page
+            if clicks == 2u32 && margin && !here && inside >= 0.0 && inside <= page.height {
+                return .Send(Msg.Edit { top: top, act: Act.Story { kind: kind, page: on } })
+            }
+            if s.part != 0 && !here {
+                // Outside the header or footer being edited, only a double-click does anything.
+                if clicks == 2u32 && !margin { return .Send(Msg.Edit { top: top, act: Act.Body }) }
+                return .Take
+            }
+            if s.part == 0 && clicks == 1u32 {
+                if picture_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
+                if border_under(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
+            }
+            if clicks == 1u32 && (e.mods.ctrl || e.mods.cmd) {
+                let url = link_under(s, f, e.x, e.y)
+                if !url.is_empty() { return .Send(Msg.Follow { url: move url }) }
+            }
+            let at = hit(s, f, e.x, e.y)
+            let act = if clicks == 2u32 {
+                Act.SelectWord { at: at }
+            } else if clicks > 2u32 {
+                Act.SelectPara { para: at.para }
+            } else {
+                Act.Press { at: at, extend: e.mods.shift }
+            }
+            .Send(Msg.Edit { top: top, act: move act })
+        }
+        .Move => {
+            if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 2u8, e.x, e.y)) }
+            if !s.dragging {
+                let url = link_under(s, f, e.x, e.y)
+                return if url == s.over { .Pass } else { .Send(Msg.Over { url: move url }) }
+            }
+            let at = hit(s, f, e.x, e.y)
+            if at.para == s.ed.caret.para && at.off == s.ed.caret.off { return .Take }
+            .Send(Msg.Edit { top: top, act: Act.Drag { at: at } })
+        }
+        .Up | .Cancel => {
+            if s.shaping != GRAB_NONE { return .Send(shape_message(s, f, 3u8, e.x, e.y)) }
+            if !s.dragging { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Release })
+        }
+        .Wheel { dx, dy, precise } => {
+            // Ctrl and the wheel zoom in steps of ten, as in Word.
+            if e.mods.ctrl || e.mods.cmd {
+                if dy == 0.0 { return .Pass }
+                let step: u16 = 10
+                let now = s.zoom / 10 * 10
+                let to = if dy < 0.0 { now + step } else if now > step { if now < s.zoom { now } else { now - step } } else { ZOOM_MIN }
+                return .Send(Msg.Edit { top: top, act: Act.Zoom { to: to } })
+            }
+            // Shift and the wheel, or a sideways swipe, moves a wide page across.
+            let side = if dx != 0.0 { dx } else if e.mods.shift { dy } else { 0.0 }
+            if side != 0.0 {
+                if f.widest <= 0.0 { return .Pass }
+                return .Send(Msg.Edit { top: top, act: Act.Pan { to: whole(clamped(f.left + side, f.widest)) } })
+            }
+            if dy == 0.0 { return .Pass }
+            // The host has already turned a notch of the wheel into its distance.
+            .Send(Msg.Edit { top: top, act: Act.Scroll { to: whole(clamped(f.top.to_f64().to_f32() + dy, f.most)) } })
+        }
+        .Text { text } => {
+            if text.is_empty() || text.starts_with("\r") || text.starts_with("\n") { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Type { text: text.clone() } })
+        }
+        .Key { key, repeat } => {
+            if clip_key(key, e.mods) is .Some(what) {
+                return .Send(Msg.Clip { what: what, top: top, page: .None })
+            }
+            match key_action(s, f, key, e.mods) {
+                .Some(act) => .Send(Msg.Edit { top: top, act: move act }),
+                .None => .Pass,
+            }
+        }
+        _ => .Pass,
+    }
+}
+
+fn on_across(held: bool, start: f32, way: f32, widest: f32, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if way <= 0.0 { return .Pass }
+    let to = whole(clamped((e.x - start) / way * widest, widest))
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            .Send(Msg.PanBar { to: to, held: true })
+        }
+        .Move => {
+            if !held { return .Pass }
+            .Send(Msg.PanBar { to: to, held: true })
+        }
+        .Up | .Cancel => {
+            if !held { return .Pass }
+            .Send(Msg.PanBar { to: to, held: false })
+        }
+        _ => .Pass,
+    }
+}
+
+fn on_scrollbar(top: u64, grabbed: Option<f32>, thumb_y: f32, thumb_h: f32, travel: f32, most: f32, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if travel <= 0.0 { return .Pass }
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            // On the thumb it is picked up where it is; beside it the thumb jumps there.
+            let inside = e.y >= thumb_y && e.y <= thumb_y + thumb_h
+            let at = if inside { e.y - thumb_y } else { thumb_h * 0.5 }
+            .Send(Msg.Edit { top: whole(clamped((e.y - at) / travel * most, most)), act: Act.Grab { at: .Some(at) } })
+        }
+        .Move => {
+            let .Some(at) = grabbed else { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Scroll { to: whole(clamped((e.y - at) / travel * most, most)) } })
+        }
+        .Up | .Cancel => {
+            if grabbed is .None { return .Pass }
+            .Send(Msg.Edit { top: top, act: Act.Grab { at: .None } })
+        }
+        _ => .Pass,
+    }
+}

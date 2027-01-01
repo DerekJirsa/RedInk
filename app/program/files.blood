@@ -1,0 +1,274 @@
+namespace redink
+
+// Opening, saving and exporting, and asking about unsaved changes first.
+
+/// Reads `path` and opens it. On failure the current document stays.
+pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(path) else {
+        s.status = "Could not read ${path}"
+        return
+    }
+    match try read_docx(data.view_of()) {
+        .Ok(doc) => {
+            let note = if doc.has_other_content {
+                ". It has content RedInk cannot show or edit yet"
+            } else {
+                ""
+            }
+            s.status = "Opened ${path}${note}"
+            s.show(doc.rich())
+            s.heads = read_heads(data.view_of())
+            s.saved_heads = s.heads.duplicate()
+            s.ed.page = doc.page
+            s.saved_page = doc.page
+            s.opened_page = doc.page
+            s.partial = doc.has_other_content
+            s.original = data.clone()
+            s.kept_original = false
+            s.path = path.clone()
+        }
+        .Err(_) => s.status = "Not a readable .docx file: ${path}",
+    }
+}
+
+pub fn new_document(mut s: State) {
+    let paragraphs: Vec<str> = [""]
+    s.show(Rich.plain(paragraphs))
+    s.original = []
+    s.kept_original = false
+    s.path = ""
+    s.partial = false
+    s.status = "New document"
+}
+
+pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Open a document"),
+        allowed_extensions: ["docx"],
+    })
+    match picked {
+        .Ok(.Some(paths)) => load(mut s, paths[0]),
+        .Ok(.None) => s.status = "Open cancelled",
+        .Err(_) => s.status = "The Open dialog could not be shown",
+    }
+}
+
+/// Puts the image file at `path` at the caret.
+pub fn add_picture(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(path) else {
+        s.status = "Could not read ${path}"
+        return
+    }
+    let room = geometry(s.page())
+    let wide = room.text_w.to_f64().to_u64() * EMU_PER_PX
+    let tall = room.text_h.to_f64().to_u64() * EMU_PER_PX
+    s.follow = true
+    if !s.ed.insert_picture(data.clone(), wide, tall) { s.status = "Not a PNG or JPEG picture: ${path}" }
+}
+
+pub fn choose_picture(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Insert a picture"),
+        allowed_extensions: ["png", "jpg", "jpeg"],
+    })
+    match picked {
+        .Ok(.Some(paths)) => add_picture(mut s, paths[0]),
+        .Ok(.None) => s.status = "No picture chosen",
+        .Err(_) => s.status = "The Open dialog could not be shown",
+    }
+}
+
+/// The .docx bytes for the current text, checked by reading them back.
+priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
+    let text = s.body_rich()
+    let body = if s.original.is_empty() {
+        new_docx_for(text, s.page())?
+    } else {
+        save_docx(s.original.view_of(), text)?
+    }
+    let heads = s.heads_now()
+    let headed = write_heads(body.view_of(), heads, sections_of(text))?
+    let paged = write_page(headed.view_of(), s.page())?
+    let data = write_sections(paged.view_of(), text.sheet.last_start)?
+    let again = read_docx(data.view_of())?
+    if !same_shown(again.rich(), text) { fail DocxError.Unsupported }
+    let written = read_heads(data.view_of())
+    if !written.keeping(heads).same_for(heads, sections_of(text)) {
+        // Formatting may be written differently: compare what is shown.
+        for i in 0..STORIES {
+            if !heads.stories[i].used { continue }
+            if !written.stories[i].used || !same_shown(written.stories[i].text, heads.stories[i].text) { fail DocxError.Unsupported }
+        }
+    }
+    data
+}
+
+/// Writes the document to `path`. The first time RedInk overwrites a file, a copy
+/// of it is kept next to it. Saving to the same file never drops content.
+pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
+    let target = if path.ends_with(".docx") || path.ends_with(".DOCX") { path.clone() } else { "${path}.docx" }
+    let same_file = target == s.path
+
+    let .Ok(exists) = try std.sys.Fs.exists(target) else {
+        s.status = "Not saved: could not check ${target}"
+        return
+    }
+    let old: Vec<u8> = []
+    if exists {
+        let .Ok(bytes) = try std.sys.Fs.read(target) else {
+            s.status = "Not saved: could not read ${target}"
+            return
+        }
+        old = bytes.clone()
+        if same_file && !std.bytes.eq(old.view_of(), s.original.view_of()) {
+            s.status = "Not saved: the file changed on disk since it was opened. Use Save As."
+            return
+        }
+    }
+
+    let data: Vec<u8> = []
+    let note = ""
+    match try s.build() {
+        .Ok(made) => data = made.clone(),
+        .Err(_) => {
+            if same_file {
+                s.status = "Not saved: this edit touches content RedInk cannot rewrite without losing it. Undo it, or use Save As."
+                return
+            }
+            // A different file may get the text alone; the original stays as it was.
+            let .Ok(plain) = try new_docx_for(s.body_rich(), s.page()) else {
+                s.status = "Not saved: the document could not be written"
+                return
+            }
+            let .Ok(with_heads) = try write_heads(plain.view_of(), s.heads_now(), sections_of(s.body_rich())) else {
+                s.status = "Not saved: the headers and footers could not be written"
+                return
+            }
+            data = write_sections(with_heads.view_of(), s.body_rich().sheet.last_start) catch { _ => with_heads.clone() }
+            note = " with text, bold, italic, underline, size, font, headings, alignment, indents, lists and tables and pictures only: other formatting is not in this copy"
+        }
+    }
+
+    if exists {
+        let backup = "${target}.redink-backup"
+        let have = try std.sys.Fs.exists(backup)
+        if !(have is .Ok(true)) {
+            if (try std.sys.Fs.write(backup, old)) is .Err(_) {
+                s.status = "Not saved: could not keep a backup copy of ${target}"
+                return
+            }
+        }
+    }
+    if (try std.sys.Fs.write(target, data)) is .Err(_) {
+        s.status = "Could not write ${target}. Is it open in another program?"
+        return
+    }
+    if !note.is_empty() {
+        s.partial = false
+        // The new file has none of the old one's other properties, so neither does the text now.
+        leave_story(mut s)
+        s.ed.forget_other_formatting()
+    }
+    s.original = move data
+    s.kept_original = false
+    s.path = move target
+    s.saved = s.body_rich()
+    // What is on disk now names the parts its headers are in.
+    let written = read_heads(s.original.view_of())
+    if s.part == 0 { s.heads = written.keeping(s.heads) } else { s.heads = s.heads_now() }
+    s.saved_heads = move written
+    s.saved_page = s.page()
+    s.status = "Saved ${s.path}${note}"
+}
+
+pub fn choose_save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some("Save As"),
+        default_name: .Some(file_name(s.path, "docx")),
+        allowed_extensions: ["docx"],
+    })
+    match picked {
+        .Ok(.Some(path)) => save_to(mut s, path),
+        .Ok(.None) => s.status = "Save cancelled",
+        .Err(_) => s.status = "The Save dialog could not be shown",
+    }
+}
+
+/// The document's file name with another ending.
+pub fn file_name(path: str, ending: str) -> str {
+    if path.is_empty() { return "Document.${ending}" }
+    let parts = path.replace("\\", "/").split("/")
+    let name = parts[parts.len() - 1].clone()
+    let stem = if name.ends_with(".docx") { name[0..name.len() - 5].clone() } else { move name }
+    "${stem}.${ending}"
+}
+
+/// Loads the fonts the text names and the library lacks.
+pub fn load_fonts(mut s: State) needs { std.sys.Fs } {
+    if s.font_folder.is_empty() { return }
+    let wanted = wanted_fonts(s.body_rich())
+    load_families(mut s.fonts, wanted, s.font_folder, s.cloud_folder)
+    let heads = s.heads_now()
+    for i in 0..heads.stories.len() {
+        if !heads.stories[i].used { continue }
+        let more = wanted_fonts(heads.stories[i].text)
+        load_families(mut s.fonts, more, s.font_folder, s.cloud_folder)
+    }
+}
+
+/// Writes the document to `path` as a PDF. The name is forced to end in .pdf,
+/// so an export can never overwrite a .docx.
+pub fn export_to(mut s: State, path: str) needs { std.sys.Fs } {
+    let target = if path.ends_with(".pdf") || path.ends_with(".PDF") { path.clone() } else { "${path}.pdf" }
+    load_fonts(mut s)
+    let made = export_pdf_heads(s.body_rich(), s.page(), s.fonts, s.heads_now())
+    let lost = if made.replaced > 0 { " (${made.replaced} characters shown as ?)" } else { "" }
+    let left_out = if s.partial { " (some content is not laid out)" } else { "" }
+    if (try std.sys.Fs.write(target, made.data)) is .Err(_) {
+        s.status = "Could not write ${target}"
+        return
+    }
+    s.status = "Exported ${made.pages} page(s) to ${target}${lost}${left_out}"
+}
+
+pub fn choose_export(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some("Export as PDF"),
+        default_name: .Some(file_name(s.path, "pdf")),
+        allowed_extensions: ["pdf"],
+    })
+    match picked {
+        .Ok(.Some(path)) => export_to(mut s, path),
+        .Ok(.None) => s.status = "Export cancelled",
+        .Err(_) => s.status = "The Save dialog could not be shown",
+    }
+}
+
+/// Does the command that was waiting, once the document may be thrown away.
+fn perform(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    s.pending = .Nothing
+    match what {
+        .Nothing => {}
+        .New => new_document(mut s),
+        .Open => choose_file(mut s),
+        .Close => {
+            clear_recovery(mut s)
+            // The window is going: nothing may write the discarded text back.
+            s.recovery = ""
+            cmds.quit()
+        }
+    }
+}
+
+/// Does `what` now, or asks about unsaved changes first.
+fn request(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    if s.modified() {
+        s.pending = what
+    } else {
+        perform(mut s, what, mut cmds)
+    }
+}
+
+fn save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    if s.path.is_empty() { choose_save(mut s) } else { save_to(mut s, s.path.clone()) }
+}

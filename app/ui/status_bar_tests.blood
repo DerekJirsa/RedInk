@@ -1,0 +1,7 @@
+namespace redink
+
+test "the zoom slider's middle is 100%, with 10% and 500% at its ends" {
+    assert zoom_at(0.0) == ZOOM_MIN && zoom_at(SLIDER_W * 0.5 + 2.0) == 100u16 && zoom_at(SLIDER_W * 2.0) == ZOOM_MAX
+    assert slider_x(100u16) == SLIDER_W * 0.5
+    assert zoom_step(100u16, true) == 110u16 && zoom_step(59u16, false) == 50u16 && zoom_step(10u16, false) == ZOOM_MIN
+}

@@ -1,0 +1,106 @@
+namespace redink
+
+// The undo and redo stacks. Only the newest step of a stack holds the whole text. Each older
+// one holds the paragraphs that differ from the step above it, and how many at each end are
+// the same, so a long document's history takes little more room than the document.
+
+/// What one step of Undo brings back.
+pub struct Snapshot {
+    pub paragraphs: Vec<str>,
+    pub styles: Vec<Vec<u32>>,
+    pub props: Vec<u32>,
+    pub caret: Pos,
+    pub anchor: Pos,
+    pub page: PageSetup,
+    pub last_start: str,
+    pub last_section: str,
+}
+
+struct Step {
+    /// The paragraphs at the start and the end to take from the step above.
+    head: u64,
+    tail: u64,
+    state: Snapshot,
+}
+
+pub struct History {
+    steps: Vec<Step> = [],
+}
+
+pub const UNDO_LIMIT: u64 = 200
+
+pub fn History.len(h: History) -> u64 { h.steps.len() }
+
+pub fn History.clear(mut h: History) { h.steps.clear() }
+
+/// True when paragraph `i` of `a` is paragraph `j` of `b`, text and formatting.
+priv fn alike(a: Snapshot, i: u64, b: Snapshot, j: u64) -> bool {
+    a.props[i] == b.props[j] && a.paragraphs[i] == b.paragraphs[j] && a.styles[i] == b.styles[j]
+}
+
+/// `older` cut down to what differs from `newer`.
+priv fn shrunk(older: Snapshot, newer: Snapshot) -> Step {
+    let n = older.paragraphs.len()
+    let m = newer.paragraphs.len()
+    let head: u64 = 0
+    while head < n && head < m && alike(older, head, newer, head) { head += 1 }
+    let tail: u64 = 0
+    while tail < n - head && tail < m - head && alike(older, n - 1 - tail, newer, m - 1 - tail) { tail += 1 }
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in head..n - tail {
+        paragraphs.push(older.paragraphs[i].clone())
+        styles.push(older.styles[i].clone())
+        props.push(older.props[i])
+    }
+    Step { head: head, tail: tail, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: older.caret, anchor: older.anchor, page: older.page, last_start: older.last_start.clone(), last_section: older.last_section.clone() } }
+}
+
+/// The whole of `step`, given the whole of the step above it.
+priv fn widened(step: Step, newer: Snapshot) -> Step {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..step.head {
+        paragraphs.push(newer.paragraphs[i].clone())
+        styles.push(newer.styles[i].clone())
+        props.push(newer.props[i])
+    }
+    for i in 0..step.state.paragraphs.len() {
+        paragraphs.push(step.state.paragraphs[i].clone())
+        styles.push(step.state.styles[i].clone())
+        props.push(step.state.props[i])
+    }
+    for i in newer.paragraphs.len() - step.tail..newer.paragraphs.len() {
+        paragraphs.push(newer.paragraphs[i].clone())
+        styles.push(newer.styles[i].clone())
+        props.push(newer.props[i])
+    }
+    let s = step.state
+    Step { head: 0, tail: 0, state: Snapshot { paragraphs: move paragraphs, styles: move styles, props: move props, caret: s.caret, anchor: s.anchor, page: s.page, last_start: s.last_start.clone(), last_section: s.last_section.clone() } }
+}
+
+/// Puts `now` on top, dropping the oldest step once there are `UNDO_LIMIT`.
+pub fn History.push(mut h: History, move now: Snapshot) {
+    let n = h.steps.len()
+    if n > 0 {
+        let cut = shrunk(h.steps[n - 1].state, now)
+        h.steps[n - 1] = move cut
+    }
+    h.steps.push(Step { head: 0, tail: 0, state: move now })
+    // Nothing is held in terms of the oldest step, so it can simply go.
+    if h.steps.len() > UNDO_LIMIT { let _ = try h.steps.remove(0) }
+}
+
+/// Takes the newest step off.
+pub fn History.pop(mut h: History) -> Option<Snapshot> {
+    let .Ok(top) = try h.steps.pop() else { return .None }
+    let n = h.steps.len()
+    if n > 0 {
+        let whole = widened(h.steps[n - 1], top.state)
+        h.steps[n - 1] = move whole
+    }
+    let Step { head: _, tail: _, state } = move top
+    .Some(move state)
+}

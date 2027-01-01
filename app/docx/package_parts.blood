@@ -1,0 +1,72 @@
+namespace redink
+
+// The plumbing of a .docx package: where parts are, and how they are linked to one another.
+
+/// The folder of the part `path`, with its slash; empty at the top of the package.
+pub fn folder_of(path: str) -> str {
+    let parts = path.split("/")
+    let folder = ""
+    for i in 0..parts.len() - 1 { folder.push("${parts[i]}/") }
+    folder
+}
+
+/// The part that holds the relationships of the part `path`.
+pub fn rels_path(path: str) -> str {
+    let parts = path.split("/")
+    "${folder_of(path)}_rels/${parts[parts.len() - 1]}.rels"
+}
+
+/// One entry of a relationships part, as it is written there.
+pub struct Relationship {
+    pub id: str,
+    pub kind: str,
+    pub target: str,
+}
+
+/// The package path of `target`, as a relationship of the part `path` names it.
+pub fn part_named(path: str, target: str) -> str {
+    if target.starts_with("/") { return target[1..target.len()].clone() }
+    "${folder_of(path)}${target}"
+}
+
+/// What the part `path` is linked to.
+pub fn relationships(archive: zip.Archive, path: str) -> Vec<Relationship> {
+    let out: Vec<Relationship> = []
+    let .Ok(data) = try archive_bytes(archive, rels_path(path)) else { return out }
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                if !token.named(buf, "Relationship") { continue }
+                let id = ""
+                let kind = ""
+                if token.attr(buf, "Id") is .Some(found) { id = found.value(buf).clone() }
+                if token.attr(buf, "Type") is .Some(found) { kind = found.value(buf).clone() }
+                let .Some(target) = token.attr(buf, "Target") else { continue }
+                out.push(Relationship { id: move id, kind: move kind, target: target.value(buf).clone() })
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// Adds the element `link` to the relationships part `rels`, making the part when the
+/// package has none.
+pub fn add_relationship(mut archive: zip.Archive, rels: str, link: str) fails { DocxError } {
+    let next = match part_text(archive, rels) {
+        .Some(old) => before_end(old, "</Relationships>", link)?,
+        .None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">${link}</Relationships>",
+    }
+    add_part(mut archive, rels, next)?
+}
+
+/// Adds `element` to the list of content types.
+pub fn add_content_type(mut archive: zip.Archive, element: str) fails { DocxError } {
+    let .Some(types) = part_text(archive, "[Content_Types].xml") else { fail DocxError.Unsupported }
+    add_part(mut archive, "[Content_Types].xml", before_end(types, "</Types>", element)?)?
+}

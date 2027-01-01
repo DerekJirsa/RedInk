@@ -1,0 +1,63 @@
+namespace redink
+
+// From a text to its pages. The screen, the PDF and the table of contents all lay a
+// document out here, so that they agree on where every line and page falls. Each measures
+// the characters its own way and hands the widths in.
+
+/// A text broken into lines and shared out over pages.
+pub struct Broken {
+    pub marks: Vec<Mark>,
+    pub lines: Vec<Line>,
+    /// The floating objects, where they came to be.
+    pub drawn: Vec<Drawn>,
+}
+
+pub fn same_widths(w: Widths) -> Widths { Widths { advance: w.advance.clone(), other: w.other } }
+
+/// Breaks `text` into lines and pages. `looks` and `inks` come from `rich_looks_in`, with
+/// `fit_looks` done; list marks and indents are settled in `looks` here.
+pub fn break_pages(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, page: Geometry, fonts: Vec<Family>) -> Broken {
+    let floats = floats_of(text)
+    let marks = list_marks(text, mut looks, inks, w)
+    let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
+    make_room(mut lines, marks)
+    let rooms = footnote_rooms(text, page, fonts, w)
+    // Only floating objects read the text while pages are made, and copying the look of
+    // every character of a long document for nothing takes a while.
+    let around = Around { paragraphs: if floats.is_empty() { [] } else { text.paragraphs.clone() }, inks: if floats.is_empty() { [] } else { inks.clone() }, widths: same_widths(w), floats: floats, notes: rooms }
+    let placed = paginate_around(mut lines, looks, page, around)
+    let drawn = drawn_floats(text, around.floats, placed, page, fonts, w)
+    Broken { marks: move marks, lines: move lines, drawn: move drawn }
+}
+
+/// What goes with the lines once the pages are known.
+pub struct Seated {
+    pub leaves: Vec<Leaf>,
+    pub boxes: Vec<CellBox>,
+    /// Shading, column rules and tab leaders.
+    pub fills: Vec<Patch>,
+}
+
+/// Makes the table cells and shading, then moves everything to where its page is. `drawn`
+/// and `notes` are what floats over the text; `screen` is false for a PDF page.
+pub fn seat_pages(plan: Plan, page: Geometry, text: Rich, looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, mut lines: Vec<Line>, mut drawn: Vec<Drawn>, mut notes: Vec<Drawn>, screen: bool) -> Seated {
+    let boxes = cell_boxes(text, looks, lines, page.text_h)
+    // The cells' shading, then the paragraphs' own.
+    let fills = cell_fills(boxes)
+    let shaded = patches(looks, lines, page.text_w)
+    for i in 0..shaded.len() { fills.push(shaded[i]) }
+    let rules = column_rules(plan, lines)
+    for i in 0..rules.len() { fills.push(rules[i]) }
+    // A page that only holds something floating or a note is a page too.
+    let with_drawn = pages_used(lines, drawn)
+    let with_notes = pages_used(lines, notes)
+    let leaves = leaves_of(plan, lines, if with_drawn > with_notes { with_drawn } else { with_notes })
+    seat_boxes(leaves, page, mut boxes, screen)
+    seat_patches(leaves, page, mut fills, screen)
+    seat_drawn(leaves, page, mut drawn, screen)
+    seat_drawn(leaves, page, mut notes, screen)
+    seat_lines(plan, leaves, page, mut lines, screen)
+    let tabbed = tab_marks(looks, text.paragraphs, inks, lines, w)
+    for i in 0..tabbed.len() { fills.push(tabbed[i]) }
+    Seated { leaves: move leaves, boxes: move boxes, fills: move fills }
+}

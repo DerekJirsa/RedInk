@@ -1,0 +1,285 @@
+namespace redink
+
+// Inserting and updating fields (docs/word-analysis.md section 50). A field's result is
+// the text that carries its number; updating writes that text anew and keeps the XML the
+// field came in.
+
+/// The local date and time, as Windows gives it.
+@derive(Copy)
+pub struct Moment {
+    pub year: u64 = 2000,
+    pub month: u64 = 1,
+    pub day: u64 = 1,
+    /// 0 for Sunday.
+    pub weekday: u64 = 0,
+    pub hour: u64 = 0,
+    pub minute: u64 = 0,
+    pub second: u64 = 0,
+}
+
+
+pub fn local_moment() -> Moment needs { WinCom } {
+    let t: [u16; 8] = [0u16; 8]
+    WinCom.local_time(mut t[0..8])
+    Moment { year: t[0].to_u64(), month: t[1].to_u64(), weekday: t[2].to_u64(), day: t[3].to_u64(), hour: t[4].to_u64(), minute: t[5].to_u64(), second: t[6].to_u64() }
+}
+
+priv const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const DAY_NAMES: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/// The formats Insert > Date & Time offers, as Word writes them in the field.
+pub const DATE_FORMATS: [str; 6] = ["M/d/yyyy", "dddd, MMMM d, yyyy", "MMMM d, yyyy", "d-MMM-yy", "h:mm am/pm", "HH:mm:ss"]
+
+priv fn padded(n: u64, wide: u64) -> str {
+    let out = "${n}"
+    while out.len() < wide { out = "0${out}" }
+    out
+}
+
+/// `moment` written by a field's `\@` picture, in English.
+pub fn date_text(picture: str, moment: Moment) -> str {
+    let out = ""
+    let i: u64 = 0
+    let clock12 = if moment.hour % 12 == 0 { 12u64 } else { moment.hour % 12 }
+    while i < picture.len() {
+        let rest = picture[i..picture.len()]
+        if rest.starts_with("am/pm") || rest.starts_with("AM/PM") {
+            out.push(if moment.hour < 12 { "AM" } else { "PM" })
+            i += 5
+            continue
+        }
+        let c = picture.byte(i)
+        if c == 39u8 {
+            // Quoted words stand as they are.
+            let end = i + 1
+            while end < picture.len() && picture.byte(end) != 39u8 { end += 1 }
+            out.push(picture[i + 1..end])
+            i = end + 1
+            continue
+        }
+        let end = i + 1
+        while end < picture.len() && picture.byte(end) == c { end += 1 }
+        let n = end - i
+        if c == 'y' {
+            out.push(if n > 2 { padded(moment.year, 4) } else { padded(moment.year % 100, 2) })
+        } else if c == 'M' {
+            let name = MONTH_NAMES[(moment.month + 11) % 12]
+            out.push(if n > 3 { name.clone() } else if n == 3 { name[0..3].clone() } else { padded(moment.month, n) })
+        } else if c == 'd' {
+            let name = DAY_NAMES[moment.weekday % 7]
+            out.push(if n > 3 { name.clone() } else if n == 3 { name[0..3].clone() } else { padded(moment.day, n) })
+        } else if c == 'H' {
+            out.push(padded(moment.hour, n))
+        } else if c == 'h' {
+            out.push(padded(clock12, n))
+        } else if c == 'm' {
+            out.push(padded(moment.minute, n))
+        } else if c == 's' {
+            out.push(padded(moment.second, n))
+        } else {
+            let after = next_off(picture, i)
+            out.push(picture[i..after])
+            i = after
+            continue
+        }
+        i = end
+    }
+    out
+}
+
+/// Where `wanted` starts in `text`.
+priv fn at_of(text: str, wanted: str) -> Option<u64> {
+    match try text.find(wanted) {
+        .Ok(at) => .Some(at),
+        .Err(_) => .None,
+    }
+}
+
+/// A field's instruction, from the XML that stands before its result.
+pub fn instruction(head: str) -> str {
+    let out = ""
+    if at_of(head, "w:instr=\"") is .Some(at) {
+        let rest = head[at + 9..head.len()]
+        if at_of(rest, "\"") is .Some(end) { out = rest[0..end].clone() }
+    } else {
+        let from: u64 = 0
+        loop {
+            let .Some(open) = at_of(head[from..head.len()], "instrText") else { break }
+            let rest = head[from + open..head.len()]
+            let .Some(gt) = at_of(rest, ">") else { break }
+            let .Some(lt) = at_of(rest[gt + 1..rest.len()], "<") else { break }
+            out.push(rest[gt + 1..gt + 1 + lt])
+            // Past the closing tag's name too.
+            from = from + open + gt + 1 + lt + 11
+            if from >= head.len() { break }
+        }
+    }
+    out.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim().clone()
+}
+
+/// The word after the field's name, or what follows the switch `after`, quoted or not.
+priv fn argument(code: str, after: str) -> str {
+    let .Some(at) = at_of(code, after) else { return "" }
+    let rest = code[at + after.len()..code.len()].trim()
+    if rest.starts_with("\"") {
+        let inside = rest[1..rest.len()]
+        return if at_of(inside, "\"") is .Some(end) { inside[0..end].clone() } else { inside.clone() }
+    }
+    if at_of(rest, " ") is .Some(end) { rest[0..end].clone() } else { rest.clone() }
+}
+
+priv fn field_name(code: str) -> str {
+    let end = if at_of(code, " ") is .Some(at) { at } else { code.len() }
+    std.text.ascii_lower_str(code[0..end].clone())
+}
+
+/// `page` in the numerals `\* roman` or `\* ROMAN` asks for.
+priv fn numbered(code: str, page: str) -> str {
+    let style = if code.contains("\\* roman") { "lowerRoman" } else if code.contains("\\* ROMAN") || code.contains("\\* Roman") { "upperRoman" } else { return page.clone() }
+    let n: u64 = 0
+    for i in 0..page.len() {
+        let c = page.byte(i)
+        if c < '0' || c > '9' { return page.clone() }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    number_text(n, style)
+}
+
+/// What the field with instruction `code` in paragraph `p` says now; none for a field
+/// RedInk does not work out. `pages` is each paragraph's page.
+priv fn result_of(s: State, code: str, p: u64, pages: Vec<str>) -> Option<str> {
+    let name = field_name(code)
+    if name == "date" || name == "time" {
+        let picture = argument(code, "\\@")
+        let shown = if !picture.is_empty() { picture } else if name == "date" { "M/d/yyyy" } else { "h:mm am/pm" }
+        return .Some(date_text(shown, s.clock))
+    }
+    if name == "numpages" { return .Some(numbered(code, "${s.page_count()}")) }
+    if name == "numwords" { return .Some("${word_count(without_deletions(s.body_rich()))}") }
+    if name == "filename" { return .Some(if s.path.is_empty() { "Document1" } else { file_name(s.path, "docx") }) }
+    // The rest need to know where a paragraph of the body is.
+    if s.part != 0 { return .None }
+    if name == "page" && p < pages.len() { return .Some(numbered(code, pages[p])) }
+    if name == "pageref" {
+        let mark = argument(code, code[0..name.len()])
+        if s.ed.bookmark_para(mark) is .Some(at) && at < pages.len() { return .Some(numbered(code, pages[at])) }
+    }
+    .None
+}
+
+priv fn Editor.in_field(mut e: Editor, format: u32, field: u64) -> u32 {
+    let old = format.to_u64()
+    let next = e.formats[old].clone()
+    next.field = field
+    intern(mut e.formats, move next)
+}
+
+/// Puts `value` where the result at bytes `lo..hi` of paragraph `p` is, in the look of
+/// its first character.
+priv fn Editor.put_result(mut e: Editor, p: u64, lo: u64, hi: u64, value: str) {
+    let format = e.styles[p][lo]
+    let text = e.paragraphs[p].clone()
+    let row: Vec<u32> = []
+    for i in 0..lo { row.push(e.styles[p][i]) }
+    for _ in 0..value.len() { row.push(format) }
+    for i in hi..e.styles[p].len() { row.push(e.styles[p][i]) }
+    e.paragraphs[p] = "${text[0..lo]}${value}${text[hi..text.len()]}"
+    e.styles[p] = move row
+    // Where the caret or the selection's end was, keeping it out of the old result.
+    let moved = lo + value.len()
+    if e.caret.para == p && e.caret.off > lo { e.caret = Pos { para: p, off: if e.caret.off >= hi { e.caret.off - hi + moved } else { lo } } }
+    if e.anchor.para == p && e.anchor.off > lo { e.anchor = Pos { para: p, off: if e.anchor.off >= hi { e.anchor.off - hi + moved } else { lo } } }
+}
+
+/// The field the caret is in or beside, 0 for none.
+pub fn Editor.caret_field(e: Editor) -> u64 {
+    let p = e.caret.para
+    let field = e.field_at(p, e.caret.off)
+    if field == 0 && e.caret.off > 0 { return e.field_at(p, prev_off(e.paragraphs[p], e.caret.off)) }
+    field
+}
+
+/// A `DATE` field with the format `picture`, at the caret.
+pub fn insert_date(mut s: State, picture: str) {
+    let value = date_text(picture, s.clock)
+    s.ed.insert(value)
+    let head = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DATE \\@ \"${picture}\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+    // Not `adopted_field`: two alike side by side would be written as one.
+    s.ed.sheet.fields.push(DocField { head: move head, tail: "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>" })
+    let field = s.ed.sheet.fields.len()
+    let p = s.ed.caret.para
+    for i in s.ed.caret.off - value.len()..s.ed.caret.off {
+        let format = s.ed.styles[p][i]
+        s.ed.styles[p][i] = s.ed.in_field(format, field)
+    }
+    s.stale = true
+}
+
+/// F9: the fields in the selection, or the one at the caret, and the table of contents
+/// where either is in it.
+pub fn update_fields(mut s: State) {
+    let (from, to) = s.ed.ordered()
+    let selected = s.ed.has_selection()
+    let table: Option<(u64, u64)> = if s.part == 0 { s.ed.toc_range() } else { .None }
+    let in_table = if table is .Some((first, last)) { from.para <= last && to.para >= first } else { false }
+    if in_table {
+        // The table writes its own page numbers; only a selection reaching beyond it has more.
+        let more = if table is .Some((first, last)) { selected && (from.para < first || to.para > last) } else { false }
+        update_toc(mut s)
+        if !more { return }
+    }
+    let wanted: u64 = if selected { 0 } else { s.ed.caret_field() }
+    let pages: Vec<str> = []
+    if s.part == 0 {
+        let widths = same_widths(s.view.widths)
+        pages = paragraph_pages(s.ed.rich(), s.ed.page, s.heads, s.fonts, widths)
+    }
+    let skip: Option<(u64, u64)> = if s.part == 0 { s.ed.toc_range() } else { .None }
+    let (start, stop) = s.ed.ordered()
+    let done: u64 = 0
+    let left: u64 = 0
+    let saved = false
+    for p in 0..s.ed.paragraphs.len() {
+        if skip is .Some((first, last)) && p >= first && p <= last { continue }
+        if selected { if p < start.para || p > stop.para { continue } } else if p != s.ed.caret.para { continue }
+        let off: u64 = 0
+        while off < s.ed.paragraphs[p].len() {
+            let field = s.ed.field_at(p, off)
+            if field == 0 {
+                off += 1
+                continue
+            }
+            let end = off + 1
+            while end < s.ed.paragraphs[p].len() && s.ed.field_at(p, end) == field { end += 1 }
+            let (lo, hi) = s.ed.ordered()
+            let chosen = if selected {
+                !(p == lo.para && end <= lo.off) && !(p == hi.para && off >= hi.off)
+            } else {
+                field == wanted && s.ed.caret.off >= off && s.ed.caret.off <= end
+            }
+            if chosen {
+                let code = instruction(s.ed.sheet.fields[field - 1].head)
+                if result_of(s, code, p, pages) is .Some(value) && !value.is_empty() {
+                    if !saved {
+                        s.ed.checkpoint(false)
+                        saved = true
+                    }
+                    s.ed.put_result(p, off, end, value)
+                    done += 1
+                    off += value.len()
+                    continue
+                }
+                left += 1
+            }
+            off = end
+        }
+    }
+    if done > 0 { s.stale = true }
+    if left > 0 {
+        s.status = "Updated ${done} field(s); ${left} of a kind RedInk does not work out kept their text"
+    } else if done > 0 {
+        s.status = "Updated ${done} field(s)"
+    } else if !in_table {
+        s.status = "There is no field here: click in one, or select text with fields, then press F9"
+    }
+}

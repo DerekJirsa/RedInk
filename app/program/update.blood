@@ -1,0 +1,397 @@
+namespace redink
+
+// Each message from the window goes to its handler here.
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    let checking = match msg {
+        .SpellMore => true,
+        _ => false,
+    }
+    // Edits say for themselves whether they change the layout.
+    let elsewhere = match msg {
+        .Edit { .. } | .Tick | .SpellMore | .Ribbon { .. } | .Menu { .. } | .SwitchModes { .. } => false,
+        .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .Go { .. } | .PanBar { .. } | .Ruler { .. } | .Find { .. } => false,
+        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkCancel { .. } | .Follow { .. } | .Over { .. } => false,
+        .MarginsOpen { .. } | .MarginText { .. } | .MarginsCancel { .. } => false,
+        .TabText { .. } => false,
+        .Shape { .. } => false,
+        .CommentOpen { .. } | .CommentTyped { .. } | .CommentCancel { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } => false,
+        .SpellMenu { .. } | .Learn { .. } | .ShowSpelling { .. } => false,
+        .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => false,
+        _ => true,
+    }
+    if elsewhere { s.stale = true }
+    // Changes recorded from here on carry this name.
+    if s.ed.sheet.tracking && s.ed.sheet.reviser != s.author { s.ed.sheet.reviser = s.author.clone() }
+    // The navigation pane and search work on the body.
+    let to_body = match msg {
+        .Nav { .. } | .Query { .. } | .Go { .. } | .Find { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => true,
+        .Menu { which, .. } => which == 0u8 && s.menu == 0u8,
+        _ => false,
+    }
+    if to_body { leave_story(mut s) }
+    // Typing waits for the timer; everything else updates the recovery copy at once.
+    let typing = match msg {
+        .Edit { .. } => true,
+        _ => false,
+    }
+    // Which handler the message is for; the rest are about the file and the page.
+    let handler: u8 = match msg {
+        .LinkOpen { .. } | .LinkUrl { .. } | .LinkText { .. } | .LinkOk { .. } | .LinkRemove { .. } | .LinkCancel { .. } | .CommentOpen { .. } | .CommentTyped { .. } | .CommentOk { .. } | .CommentCancel { .. } | .CommentResolve { .. } | .CommentDelete { .. } | .PickComment { .. } | .NoteOpen { .. } | .PickNote { .. } | .Review { .. } | .NextFootnote { .. } | .TabText { .. } | .Tabs { .. } | .MarginsOpen { .. } | .MarginText { .. } | .MarginsOk { .. } | .MarginsCancel { .. } => 1u8,
+        .SpellMenu { .. } | .Correct { .. } | .DeleteRepeat { .. } | .Learn { .. } | .ShowSpelling { .. } => 2u8,
+        .Follow { .. } | .Over { .. } | .Shape { .. } | .Menu { .. } | .SwitchModes { .. } | .Zoom { .. } | .Fit { .. } | .Slide { .. } | .ShowRuler { .. } | .Nav { .. } | .Query { .. } | .With { .. } | .FindSwitch { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } | .PanBar { .. } | .Find { .. } | .Go { .. } | .Ruler { .. } => 3u8,
+        _ => 0u8,
+    }
+    if handler == 1u8 {
+        bar_message(mut s, move msg, mut cmds)
+    } else if handler == 2u8 {
+        spell_message(mut s, move msg, mut cmds)
+    } else if handler == 3u8 {
+        view_message(mut s, move msg, mut cmds)
+    } else {
+        file_message(mut s, move msg, mut cmds)
+    }
+    // Nothing of the document changes while its spelling is checked.
+    if !typing && !checking { sync_recovery(mut s) }
+}
+
+/// Editing, and the commands about the file and the window.
+priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host, std.sys.Fs } {
+    match move msg {
+        .Edit { top, act } => {
+            let scrolls = match act {
+                .Release | .Scroll | .Grab | .Zoom | .Pan => true,
+                _ => false,
+            }
+            // Delete takes a picked floating picture; anything else lets go of it.
+            let erasing = match act {
+                .Erase { .. } => s.picked != 0,
+                _ => false,
+            }
+            if erasing {
+                s.ed.delete_float(s.picked)
+                s.picked = 0
+                s.stale = true
+            } else {
+                if !scrolls { s.picked = 0 }
+                // Pointer releases and the wheel do not withdraw the question.
+                let keeps = match act {
+                    .Release | .Scroll | .Grab | .Zoom | .Pan => true,
+                    _ => false,
+                }
+                if !keeps { s.pending = .Nothing }
+                apply(mut s, top, move act)
+            }
+        }
+        .New { page } => {
+            request(mut s, .New, mut cmds)
+            cmds.focus(page)
+        }
+        .Open { page } => {
+            request(mut s, .Open, mut cmds)
+            cmds.focus(page)
+        }
+        .Save { page } => {
+            s.pending = .Nothing
+            save(mut s)
+            cmds.focus(page)
+        }
+        .SaveAs { page } => {
+            s.pending = .Nothing
+            choose_save(mut s)
+            cmds.focus(page)
+        }
+        .Command { act, page } => {
+            s.pending = .Nothing
+            apply(mut s, s.top, move act)
+            cmds.focus(page)
+        }
+        .Export { page } => {
+            s.pending = .Nothing
+            choose_export(mut s)
+            cmds.focus(page)
+        }
+        .Answer { choice, page } => {
+            let what = s.pending
+            s.pending = .Nothing
+            match choice {
+                .Save => {
+                    save(mut s)
+                    // A cancelled or failed save leaves the document as it is.
+                    if !s.modified() { perform(mut s, what, mut cmds) }
+                }
+                .Discard => perform(mut s, what, mut cmds),
+                .Cancel => {}
+            }
+            cmds.focus(page)
+        }
+        .Picture { page } => {
+            s.pending = .Nothing
+            if s.part == 0 { choose_picture(mut s) } else { s.status = "Pictures go in the body" }
+            cmds.focus(page)
+        }
+        .Ribbon { tab, page } => {
+            s.tab = tab
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .CloseAsked => request(mut s, .Close, mut cmds),
+        .Tick => {}
+        // Waking the window is all it is for: drawing it checks the next slice.
+        .SpellMore => {}
+        // The window loop turns these into edits before they get here.
+        .Clip { .. } => {}
+        _ => {}
+    }
+}
+
+/// The bars under the ribbon: link, comment, note, tab stops and margins, and reviewing.
+priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .LinkOpen { field } => {
+            s.menu = 0u8
+            if s.part != 0 {
+                s.status = "Links go in the body"
+            } else {
+                open_link_bar(mut s)
+                cmds.focus(field)
+            }
+        }
+        .LinkUrl { text } => s.link.url = text.clone(),
+        .LinkText { text } => s.link.text = text.clone(),
+        .LinkOk { page } => {
+            let url = typed_address(s.link.url)
+            if url.is_empty() {
+                s.status = "Type an address for the link"
+            } else {
+                s.ed.set_link(url, s.link.text)
+                s.link.open = false
+                s.follow = true
+            }
+            cmds.focus(page)
+        }
+        .LinkRemove { page } => {
+            s.ed.remove_link()
+            s.link.open = false
+            cmds.focus(page)
+        }
+        .LinkCancel { page } => {
+            s.link.open = false
+            cmds.focus(page)
+        }
+        .CommentOpen { mode, field } => {
+            if open_comment_bar(mut s, mode) { cmds.focus(field) }
+        }
+        .CommentTyped { text } => s.comment.draft = text.clone(),
+        .CommentOk { page } => {
+            apply_comment(mut s)
+            if s.comment.mode == 0u8 { cmds.focus(page) }
+        }
+        .CommentCancel { page } => {
+            s.comment.mode = 0u8
+            cmds.focus(page)
+        }
+        .CommentResolve { page } => {
+            change_comment(mut s, false)
+            cmds.focus(page)
+        }
+        .CommentDelete { page } => {
+            change_comment(mut s, true)
+            cmds.focus(page)
+        }
+        .PickComment { id } => pick_comment(mut s, id),
+        .NoteOpen { mode, field } => {
+            if open_note_bar(mut s, mode) { cmds.focus(field) }
+        }
+        .PickNote { key, field } => {
+            if edit_note_bar(mut s, key) { cmds.focus(field) }
+        }
+        .Review { what, page } => {
+            review_command(mut s, what)
+            cmds.focus(page)
+        }
+        .NextFootnote { page } => {
+            go_next_footnote(mut s)
+            cmds.focus(page)
+        }
+        .TabText { text } => { s.stops.text = text.clone() }
+        .Tabs { what, page } => {
+            tabs_command(mut s, what)
+            if what == TABS_OPEN || what == TABS_CLOSE { cmds.focus(page) }
+        }
+        .MarginsOpen { field } => {
+            s.menu = 0u8
+            open_margins_bar(mut s)
+            cmds.focus(field)
+        }
+        .MarginText { which, text } => {
+            if which < s.margins.text.len() { s.margins.text[which] = text.clone() }
+        }
+        .MarginsOk { page } => {
+            apply_margins(mut s)
+            if !s.margins.open { cmds.focus(page) }
+        }
+        .MarginsCancel { page } => {
+            s.margins.open = false
+            cmds.focus(page)
+        }
+        _ => {}
+    }
+}
+
+/// The menu about a misspelled word.
+priv fn spell_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .SpellMenu { x, y, from, to, doubled } => {
+            apply(mut s, s.top, Act.Press { at: from, extend: false })
+            apply(mut s, s.top, Act.Press { at: to, extend: true })
+            apply(mut s, s.top, Act.Release)
+            s.spell.word = s.ed.selected_text()
+            s.spell.x = x
+            s.spell.y = y
+            s.spell.doubled = doubled
+            s.spell.offers = []
+            s.spell.ask = if doubled { "" } else { s.spell.word.clone() }
+            s.menu = MENU_SPELL
+        }
+        .Correct { word, page } => {
+            s.menu = 0u8
+            apply(mut s, s.top, Act.Type { text: word.clone() })
+            cmds.focus(page)
+        }
+        .DeleteRepeat { page } => {
+            s.menu = 0u8
+            delete_repeat(mut s)
+            cmds.focus(page)
+        }
+        .Learn { forever, page } => {
+            s.menu = 0u8
+            s.spell.learn = s.spell.word.clone()
+            s.spell.forever = forever
+            cmds.focus(page)
+        }
+        .ShowSpelling { page } => {
+            s.spell.off = !s.spell.off
+            cmds.focus(page)
+        }
+        _ => {}
+    }
+}
+
+/// What looks at the document or points at it: menus, zoom, navigation, search, links and the ruler.
+priv fn view_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host } {
+    match move msg {
+        .Follow { url } => follow_link(mut s, url),
+        .Over { url } => s.over = url.clone(),
+        .Shape { grab, stage, x, y, float, at } => {
+            shape_pointer(mut s, grab, stage, x, y, float, at)
+            if stage == 3u8 { s.follow = false }
+        }
+        .Menu { which, page } => {
+            s.menu = if s.menu == which { 0u8 } else { which }
+            cmds.focus(page)
+        }
+        .SwitchModes { page } => {
+            s.dark_page = !s.dark_page
+            cmds.focus(page)
+        }
+        .Zoom { to, page } => {
+            set_zoom(mut s, to)
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .Fit { how, page } => {
+            set_zoom(mut s, fit_zoom(how, s.view.page, s.view_w, s.view_h))
+            s.menu = 0u8
+            cmds.focus(page)
+        }
+        .Slide { to, held, page } => {
+            if held { set_zoom(mut s, to) }
+            s.sliding = held
+            cmds.focus(page)
+        }
+        .ShowRuler { page } => {
+            s.ruler = !s.ruler
+            cmds.focus(page)
+        }
+        .Nav { tab, page } => {
+            s.nav = tab
+            cmds.focus(page)
+        }
+        .Query { text } => {
+            // Typing a search shows its results, as in Word.
+            if !text.is_empty() { s.nav = NAV_RESULTS }
+            s.search.query = text.clone()
+        }
+        .With { text } => s.search.with = text.clone(),
+        .FindSwitch { whole, page } => {
+            if whole { s.search.whole_words = !s.search.whole_words } else { s.search.match_case = !s.search.match_case }
+            cmds.focus(page)
+        }
+        .FindStep { forward, page } => {
+            find_step(mut s, forward)
+            cmds.focus(page)
+        }
+        .ReplaceOne { page } => {
+            s.pending = .Nothing
+            replace_step(mut s)
+            cmds.focus(page)
+        }
+        .ReplaceEvery { page } => {
+            s.pending = .Nothing
+            replace_everywhere(mut s)
+            cmds.focus(page)
+        }
+        .PanBar { to, held } => {
+            s.left = to
+            s.follow = false
+            s.panning = held
+        }
+        .Find { page, field } => {
+            s.nav = NAV_RESULTS
+            s.menu = 0u8
+            cmds.focus(field)
+        }
+        .Go { at, end, head, page } => {
+            go_to(mut s, at, end, head)
+            cmds.focus(page)
+        }
+        .Ruler { mark, at, page } => {
+            if mark == MARK_STOP_KIND {
+                s.stops.kind = if s.stops.kind >= STOP_BAR { 0u8 } else { s.stops.kind + 1u8 }
+                s.status = kind_text(s.stops.kind)
+            } else if mark == MARK_NEW_TAB {
+                s.ed.put_stop(at, s.stops.kind, LEAD_NONE)
+                s.mark = MARK_TAB
+                s.mark_at = at
+                s.tab_from = at
+                s.stale = true
+            } else if mark == MARK_TAB && s.mark == 0u8 {
+                s.mark = MARK_TAB
+                s.mark_at = at
+                s.tab_from = at
+            } else if mark != 0u8 {
+                s.mark = mark
+                s.mark_at = at
+            } else if s.mark == MARK_TAB {
+                if s.mark_at == TAB_OFF {
+                    s.ed.take_stop(s.tab_from)
+                } else if s.mark_at != s.tab_from {
+                    s.ed.move_stop(s.tab_from, s.mark_at)
+                }
+                s.mark = 0u8
+                s.stale = true
+            } else if s.mark != 0u8 {
+                // Letting go where it was picked up changes nothing.
+                if mark_moved(s) {
+                    s.ed.set_indent_mark(s.mark, s.mark_at)
+                    s.stale = true
+                    s.follow = true
+                }
+                s.mark = 0u8
+            }
+            cmds.focus(page)
+        }
+        _ => {}
+    }
+}

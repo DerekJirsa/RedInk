@@ -1,0 +1,478 @@
+namespace redink
+
+// Paragraph styles (`word/styles.xml`) and what they make a paragraph look like.
+// Sizes are in half-points, as `w:sz` has them; spacing is in twentieths of a point.
+
+pub const WORD_NS: str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+/// The styles RedInk offers. Sizes, spacing and keep-with-next of the headings are Word's;
+/// the font and the body text are RedInk's own.
+pub const NORMAL_STYLE: str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
+pub const TOC_HEADING_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Heading1\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:qFormat/><w:pPr><w:spacing w:before=\"240\" w:after=\"0\"/><w:outlineLvl w:val=\"9\"/></w:pPr><w:rPr><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+pub const TOC1_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/></w:pPr></w:style>"
+pub const TOC2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC2\"><w:name w:val=\"toc 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/><w:ind w:left=\"240\"/></w:pPr></w:style>"
+pub const TOC3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"TOC3\"><w:name w:val=\"toc 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"39\"/><w:pPr><w:spacing w:after=\"100\"/><w:ind w:left=\"480\"/></w:pPr></w:style>"
+pub const H1_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"360\" w:after=\"80\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/></w:rPr></w:style>"
+pub const H2_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+pub const H3_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>"
+pub const TITLE_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Title\"><w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:spacing w:after=\"80\"/></w:pPr><w:rPr><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/></w:rPr></w:style>"
+pub const LIST_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\"><w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/><w:qFormat/><w:pPr><w:ind w:left=\"720\"/><w:contextualSpacing/></w:pPr></w:style>"
+pub const HEADER_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Header\"><w:name w:val=\"header\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:style>"
+pub const FOOTER_STYLE: str = "<w:style w:type=\"paragraph\" w:styleId=\"Footer\"><w:name w:val=\"footer\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:style>"
+pub const HYPERLINK_STYLE: str = "<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style>"
+priv const DEFAULTS: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl/><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
+
+/// Word's style for the text of a footnote, or with `end` of an endnote.
+pub fn note_text_style(end: bool) -> str {
+    let (id, name): (str, str) = if end { ("EndnoteText", "endnote text") } else { ("FootnoteText", "footnote text") }
+    "<w:style w:type=\"paragraph\" w:styleId=\"${id}\"><w:name w:val=\"${name}\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr></w:style>"
+}
+
+/// And its style for the number.
+pub fn note_reference_style(end: bool) -> str {
+    let (id, name): (str, str) = if end { ("EndnoteReference", "endnote reference") } else { ("FootnoteReference", "footnote reference") }
+    "<w:style w:type=\"character\" w:styleId=\"${id}\"><w:name w:val=\"${name}\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>"
+}
+
+/// The `styles.xml` of a new document.
+pub fn builtin_styles_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:styles xmlns:w=\"${WORD_NS}\">${DEFAULTS}${NORMAL_STYLE}${H1_STYLE}${H2_STYLE}${H3_STYLE}${TITLE_STYLE}${LIST_STYLE}${HEADER_STYLE}${FOOTER_STYLE}${TOC_HEADING_STYLE}${TOC1_STYLE}${TOC2_STYLE}${TOC3_STYLE}${HYPERLINK_STYLE}${note_text_style(false)}${note_reference_style(false)}${note_text_style(true)}${note_reference_style(true)}</w:styles>"
+}
+
+pub struct Style {
+    pub id: str = "",
+    pub name: str = "",
+    pub based_on: str = "",
+    /// The style of the paragraph that Enter starts at this one's end.
+    pub next: str = "",
+    pub ppr: str = "",
+    pub rpr: str = "",
+    /// Of a table style: its borders and margins.
+    pub tbl_pr: str = "",
+    /// The whole element of a table style, which says what its regions look like.
+    pub table_style: str = "",
+    /// True for the paragraph style that paragraphs without one have.
+    pub is_default: bool = false,
+}
+
+pub struct Sheet {
+    pub list: Vec<Style> = [],
+    /// The texts of the footnotes and endnotes, and the comments.
+    pub notes: Vec<NoteText> = [],
+    pub comments: Vec<CommentText> = [],
+    /// The tracked changes and the equations of the document.
+    pub changes: Vec<Change> = [],
+    pub equations: Vec<str> = [],
+    /// True for a document laid out as before Word 2013, which hangs a table's edge in the
+    /// margin so that its text lines up with the rest.
+    /// The highest comment id in the file's comments part.
+    pub comment_floor: u64 = 0,
+    /// Track Changes: kept in the file's settings, and whose name the changes carry.
+    pub tracking: bool = false,
+    pub reviser: str = "",
+    /// The highest id in the notes parts, separators among them.
+    pub note_floor: u64 = 0,
+    pub old_tables: bool = false,
+    /// The distance between default tab stops, in pixels; 0 for half an inch.
+    pub tab_every: f32 = 0.0,
+    /// The `w:type` of the body's own section, empty for a new page.
+    pub last_start: str = "",
+    /// The body's own `w:sectPr` as it was read, empty for a new document.
+    pub last_section: str = "",
+    /// Tells the file the text came from apart from others.
+    pub origin: u64 = 0,
+    pub ppr_default: str = "",
+    pub rpr_default: str = "",
+    /// The lists of the numbering part.
+    pub numbering: Numbering = Numbering {},
+    /// The tables of the document: carried along with the styles.
+    pub tables: Tables = Tables {},
+    /// The pictures of the document, carried the same way.
+    pub pictures: Vec<Picture> = [],
+    /// The theme's fonts for headings and for body text.
+    pub major_font: str = "",
+    pub minor_font: str = "",
+    /// The hyperlinks and bookmarks, carried the same way.
+    pub links: Vec<Link> = [],
+    pub bookmarks: Vec<Bookmark> = [],
+    /// The fields whose results are in the text.
+    pub fields: Vec<DocField> = [],
+}
+
+/// Reads a `styles.xml`. List styles are left out.
+pub fn parse_sheet(data: str) -> Sheet {
+    let sheet = Sheet {}
+    let top = children(data_root(data))
+    let root = data_root(data)
+    for i in 0..top.len() {
+        let element = root[top[i].start..top[i].end].clone()
+        if top[i].name == "docDefaults" {
+            sheet.rpr_default = child(child(element, "rPrDefault"), "rPr")
+            sheet.ppr_default = child(child(element, "pPrDefault"), "pPr")
+        }
+        if top[i].name != "style" { continue }
+        let kind = attr_of(element, "type") ?? "paragraph"
+        if kind != "paragraph" && kind != "character" && kind != "table" { continue }
+        let flag = attr_of(element, "default") ?? "0"
+        sheet.list.push(Style {
+            id: attr_of(element, "styleId") ?? "",
+            name: attr_of(child(element, "name"), "val") ?? "",
+            based_on: attr_of(child(element, "basedOn"), "val") ?? "",
+            next: attr_of(child(element, "next"), "val") ?? "",
+            ppr: child(element, "pPr"),
+            rpr: child(element, "rPr"),
+            tbl_pr: child(element, "tblPr"),
+            table_style: if kind == "table" { element.clone() } else { "" },
+            is_default: kind == "paragraph" && (flag == "1" || flag == "true" || flag == "on"),
+        })
+    }
+    sheet
+}
+
+/// The document element, without the XML declaration before it.
+fn data_root(data: str) -> str {
+    if !data.starts_with("<?xml") { return data.clone() }
+    let at = data.find("?>") catch { _ => return data.clone() }
+    let rest = data[at + 2..data.len()].clone()
+    rest.trim().clone()
+}
+
+pub fn builtin_sheet() -> Sheet { parse_sheet(builtin_styles_xml()) }
+
+// The ids and names in `builtin_sheet`, in its order. Asking for them happens on every
+// frame and keystroke, which parsing the sheet each time made slow; a test keeps them in step.
+pub const BUILTIN_IDS: [str; 17] = ["Normal", "Heading1", "Heading2", "Heading3", "Title", "ListParagraph", "Header", "Footer", "TOCHeading", "TOC1", "TOC2", "TOC3", "Hyperlink", "FootnoteText", "FootnoteReference", "EndnoteText", "EndnoteReference"]
+pub const BUILTIN_NAMES: [str; 17] = ["Normal", "heading 1", "heading 2", "heading 3", "Title", "List Paragraph", "header", "footer", "TOC Heading", "toc 1", "toc 2", "toc 3", "Hyperlink", "footnote text", "footnote reference", "endnote text", "endnote reference"]
+
+pub fn Sheet.find(s: Sheet, id: str) -> Option<u64> {
+    for i in 0..s.list.len() {
+        if s.list[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The id of the style paragraphs have when they name none.
+pub fn Sheet.default_id(s: Sheet) -> str {
+    for i in 0..s.list.len() {
+        if s.list[i].is_default { return s.list[i].id.clone() }
+    }
+    "Normal"
+}
+
+/// The id this document uses for one of RedInk's styles. Word translates ids but not
+/// names, so the name decides.
+pub fn Sheet.local_id(s: Sheet, id: str) -> str {
+    let wanted = ""
+    for i in 0..17u64 {
+        if BUILTIN_IDS[i] == id { wanted = std.text.ascii_lower_str(BUILTIN_NAMES[i]) }
+    }
+    if wanted.is_empty() { return id.clone() }
+    for i in 0..s.list.len() {
+        if std.text.ascii_lower_str(s.list[i].name) == wanted { return s.list[i].id.clone() }
+    }
+    id.clone()
+}
+
+/// RedInk's id for the style `id` of this document, empty when it is not one of ours.
+pub fn Sheet.builtin_id(s: Sheet, id: str) -> str {
+    let name = ""
+    if s.find(id) is .Some(at) { name = std.text.ascii_lower_str(s.list[at].name) }
+    for i in 0..17u64 {
+        if BUILTIN_IDS[i] == id || std.text.ascii_lower_str(BUILTIN_NAMES[i]) == name { return BUILTIN_IDS[i].clone() }
+    }
+    ""
+}
+
+/// How a paragraph is laid out, and what its text looks like before direct formatting.
+@derive(Copy)
+pub struct ParaLook {
+    /// Space before and after, in pixels.
+    pub before: f32 = 0.0,
+    pub after: f32 = 0.0,
+    /// Line spacing: a multiple of single (rule 0), or exact (1) or least (2) pixels.
+    pub line: f32 = 1.0,
+    pub rule: u8 = 0,
+    pub keep_next: bool = false,
+    pub page_before: bool = false,
+    /// For the end of a section: 0 none, 1 a new page, 2 the next even one, 3 the next odd one.
+    pub turn: u8 = 0,
+    /// Takes no room on the page.
+    pub hollow: bool = false,
+    pub widow: bool = true,
+    /// LEFT, CENTER, RIGHT or JUSTIFY.
+    pub align: u8 = 0,
+    /// Indents in pixels; `first` is added to `left` on the first line.
+    pub left: f32 = 0.0,
+    pub right: f32 = 0.0,
+    pub first: f32 = 0.0,
+    /// The list (0 for none) and level.
+    pub num: u64 = 0,
+    pub level: u8 = 0,
+    /// No space to a neighbour of the same style, which `style` numbers.
+    pub contextual: bool = false,
+    pub style: u64 = 0,
+    /// In a table: the row (one more than its number) and the text area of the cell,
+    /// from the left margin. `cell_w` is 0 outside tables.
+    pub row: u64 = 0,
+    /// The height the row is to have at least, or exactly; 0 for none.
+    pub row_min: f32 = 0.0,
+    pub row_exact: bool = false,
+    /// How the cell stands in a vertical merge, as `merge_marks` says.
+    pub merged: u8 = 0u8,
+    /// The width and depth of its section's text area, where not the usual; 0 for the usual.
+    pub area: f32 = 0.0,
+    pub deep: f32 = 0.0,
+    /// How many columns the section has, from one column's left to the next one's, and
+    /// whether columns start or end before this paragraph.
+    pub cols: u64 = 1,
+    pub pitch: f32 = 0.0,
+    pub recolumn: bool = false,
+    pub cell_x: f32 = 0.0,
+    pub cell_w: f32 = 0.0,
+    /// How thick the cell's lines above and below are; a row takes that much more room.
+    pub rule_over: f32 = 0.6666667,
+    pub rule_under: f32 = 0.6666667,
+    pub flags: u8 = 0,
+    pub size: u16 = 20,
+    pub color: u32 = 0,
+    /// Border and shading.
+    pub frame: Frame4 = Frame4 {},
+    pub tabs: Tabs = Tabs {},
+}
+
+priv fn on_off(element: str) -> bool {
+    let val = attr_of(element, "val") ?? "1"
+    !(val == "0" || val == "false" || val == "off")
+}
+
+priv fn twips(element: str, key: str) -> Option<f32> {
+    let value = attr_of(element, key)?
+    let n = std.num.parse_u64(value) catch { _ => return .None }
+    .Some(n.to_f64().to_f32() / 15.0)
+}
+
+/// A length that may be negative.
+priv fn signed_twips(element: str, key: str) -> Option<f32> {
+    let value = attr_of(element, key)?
+    let below = value.starts_with("-")
+    let digits = if below { value[1..value.len()].clone() } else { value.clone() }
+    let n = std.num.parse_u64(digits) catch { _ => return .None }
+    // Word's limit is 22 inches.
+    if n > 31680 { return .None }
+    let px = n.to_f64().to_f32() / 15.0
+    .Some(if below { 0.0 - px } else { px })
+}
+
+priv fn apply_ind(mut look: ParaLook, element: str) {
+    if signed_twips(element, "left") is .Some(v) { look.left = v }
+    if signed_twips(element, "start") is .Some(v) { look.left = v }
+    if signed_twips(element, "right") is .Some(v) { look.right = v }
+    if signed_twips(element, "end") is .Some(v) { look.right = v }
+    if signed_twips(element, "firstLine") is .Some(v) { look.first = v }
+    if signed_twips(element, "hanging") is .Some(v) { look.first = 0.0 - v }
+}
+
+/// Applies the stops of a `w:tabs` to those already there.
+priv fn apply_tabs(mut tabs: Tabs, element: str) {
+    let kids = children(element)
+    for i in 0..kids.len() {
+        if kids[i].name != "tab" { continue }
+        let tab = element[kids[i].start..kids[i].end].clone()
+        let .Some(at) = signed_twips(tab, "pos") else { continue }
+        let kind = stop_kind(attr_of(tab, "val") ?? "left")
+        if kind == STOP_CLEAR {
+            remove_stop(mut tabs, at)
+        } else {
+            add_stop(mut tabs, Stop { at: at, kind: kind, leader: lead_kind(attr_of(tab, "leader") ?? "none") })
+        }
+    }
+}
+
+/// Applies what a `w:pPr` states.
+pub fn apply_ppr(mut look: ParaLook, ppr: str) {
+    let kids = children(ppr)
+    for i in 0..kids.len() {
+        let element = ppr[kids[i].start..kids[i].end].clone()
+        if kids[i].name == "keepNext" { look.keep_next = on_off(element) }
+        if kids[i].name == "pageBreakBefore" { look.page_before = on_off(element) }
+        if kids[i].name == "widowControl" { look.widow = on_off(element) }
+        if kids[i].name == "contextualSpacing" { look.contextual = on_off(element) }
+        if kids[i].name == "numPr" {
+            if attr_of(child(element, "numId"), "val") is .Some(value) {
+                let n = std.num.parse_u64(value) catch { _ => 0 }
+                look.num = n
+            }
+            if attr_of(child(element, "ilvl"), "val") is .Some(value) {
+                let n = std.num.parse_u64(value) catch { _ => 0 }
+                look.level = if n < 9 { (n % 16).to_u32().to_u8() } else { 8u8 }
+            }
+        }
+        if kids[i].name == "ind" { apply_ind(mut look, element) }
+        if kids[i].name == "tabs" {
+            let tabs = look.tabs
+            apply_tabs(mut tabs, element)
+            look.tabs = tabs
+        }
+        if kids[i].name == "pBdr" {
+            let frame = look.frame
+            apply_borders(mut frame, element)
+            look.frame = frame
+        }
+        if kids[i].name == "shd" {
+            let frame = look.frame
+            frame.fill = shade_fill(element)
+            look.frame = frame
+        }
+        if kids[i].name == "jc" {
+            let val = attr_of(element, "val") ?? ""
+            look.align = if val == "center" { 1u8 } else if val == "right" || val == "end" { 2u8 } else if val == "both" || val == "distribute" { 3u8 } else { 0u8 }
+        }
+        if kids[i].name != "spacing" { continue }
+        if twips(element, "before") is .Some(v) { look.before = v }
+        if twips(element, "after") is .Some(v) { look.after = v }
+        if attr_of(element, "line") is .Some(value) {
+            let n = std.num.parse_u64(value) catch { _ => 240 }
+            let rule = attr_of(element, "lineRule") ?? "auto"
+            look.rule = if rule == "exact" { 1u8 } else if rule == "atLeast" { 2u8 } else { 0u8 }
+            look.line = n.to_f64().to_f32() / (if look.rule == 0u8 { 240.0 } else { 15.0 })
+        }
+    }
+}
+
+/// Applies what a `w:rPr` of a style states.
+priv fn apply_rpr(mut look: ParaLook, rpr: str) {
+    let run = run_of(rpr)
+    look.flags = (look.flags & (255u8 ^ run.set)) | (run.flags & run.set)
+    if run.size != 0u16 { look.size = run.size }
+    if run.color is .Some(c) { look.color = c }
+}
+
+/// The look of style `id` (empty for the default one), from the defaults through the
+/// styles it is based on. A style the document lacks is taken from RedInk's own.
+pub fn style_look(sheet: Sheet, id: str) -> ParaLook { style_look_in(sheet, id, "") }
+
+/// `style_look` for a paragraph in a table whose style says `table` about paragraphs:
+/// that goes over the defaults and under the paragraph's styles.
+pub fn style_look_in(sheet: Sheet, id: str, table: str) -> ParaLook {
+    let look = ParaLook {}
+    if sheet.tab_every > 0.0 {
+        let tabs = look.tabs
+        tabs.every = sheet.tab_every
+        look.tabs = tabs
+    }
+    apply_ppr(mut look, sheet.ppr_default)
+    apply_ppr(mut look, table)
+    apply_rpr(mut look, sheet.rpr_default)
+
+    let ppr: Vec<str> = []
+    let rpr: Vec<str> = []
+    let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
+    for _ in 0..12u64 {
+        if at.is_empty() { break }
+        if sheet.find(at) is .Some(i) {
+            ppr.push(sheet.list[i].ppr.clone())
+            rpr.push(sheet.list[i].rpr.clone())
+            at = sheet.list[i].based_on.clone()
+        } else {
+            let ours = builtin_sheet()
+            let .Some(i) = ours.find(at) else { break }
+            ppr.push(ours.list[i].ppr.clone())
+            rpr.push(ours.list[i].rpr.clone())
+            // Its base is the document's own default style.
+            at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
+        }
+    }
+    // The base first, so that the style itself has the last word.
+    let n = ppr.len()
+    for i in 0..n {
+        apply_ppr(mut look, ppr[n - 1 - i])
+        apply_rpr(mut look, rpr[n - 1 - i])
+    }
+    look
+}
+
+/// The `w:rPr` elements that apply to style `id` (empty for the default one), the
+/// weakest first: the defaults, then the styles it is based on, then the style.
+pub fn style_runs(sheet: Sheet, id: str) -> Vec<str> {
+    let chain: Vec<str> = []
+    let at = if id.is_empty() { sheet.default_id() } else { id.clone() }
+    for _ in 0..12u64 {
+        if at.is_empty() { break }
+        if sheet.find(at) is .Some(i) {
+            chain.push(sheet.list[i].rpr.clone())
+            at = sheet.list[i].based_on.clone()
+        } else {
+            let ours = builtin_sheet()
+            let .Some(i) = ours.find(at) else { break }
+            chain.push(ours.list[i].rpr.clone())
+            at = if ours.list[i].based_on.is_empty() { "" } else { sheet.default_id() }
+        }
+    }
+    let out: Vec<str> = [sheet.rpr_default.clone()]
+    let n = chain.len()
+    for i in 0..n { out.push(chain[n - 1 - i].clone()) }
+    out
+}
+
+/// The names of the theme's heading and body fonts, from a `theme.xml`.
+pub fn theme_fonts(text: str) -> (str, str) {
+    let data = std.bytes.of_str(text)
+    let scanner = xml.Scanner.new()
+    scanner.push(data.view_of())
+    scanner.finish()
+    let major = ""
+    let minor = ""
+    let group: u8 = 0
+    loop {
+        let .Ok(step) = try scanner.next() else { break }
+        match step {
+            .Token { token } => {
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let buf = scanner.buffer()
+                let .Ok(name) = try token.local(buf).to_str() else { continue }
+                if name == "majorFont" { group = 1 }
+                if name == "minorFont" { group = 2 }
+                if name != "latin" { continue }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(key) = try a.local(buf).to_str() else { continue }
+                    if key != "typeface" { continue }
+                    if group == 1 && major.is_empty() { major = a.value(buf).clone() }
+                    if group == 2 && minor.is_empty() { minor = a.value(buf).clone() }
+                }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    (move major, move minor)
+}
+
+/// How a paragraph is laid out: its style, then its list level, then what it says itself.
+pub fn para_look(sheet: Sheet, style: str, rest: str) -> ParaLook { para_look_in(sheet, style, rest, "") }
+
+pub fn para_look_in(sheet: Sheet, style: str, rest: str, table: str) -> ParaLook {
+    let look = style_look_in(sheet, style, table)
+    if !rest.is_empty() { apply_ppr(mut look, "<w:pPr>${rest}</w:pPr>") }
+    if look.num == 0 { return look }
+    let level = sheet.numbering.level_ppr(look.num, look.level)
+    if level.is_empty() { return look }
+    apply_ppr(mut look, level)
+    // The paragraph's own settings have the last word.
+    if !rest.is_empty() { apply_ppr(mut look, "<w:pPr>${rest}</w:pPr>") }
+    look
+}
+
+/// The style Enter gives the next paragraph at the end of one with style `id`.
+pub fn next_style(sheet: Sheet, id: str) -> str {
+    if id.is_empty() { return "" }
+    let next = ""
+    if sheet.find(id) is .Some(i) {
+        next = sheet.list[i].next.clone()
+    } else {
+        let ours = builtin_sheet()
+        if ours.find(id) is .Some(i) { next = ours.list[i].next.clone() }
+    }
+    if next.is_empty() || next == id { return id.clone() }
+    if next == sheet.default_id() || next == "Normal" { "" } else { next }
+}

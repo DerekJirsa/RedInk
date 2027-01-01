@@ -1,0 +1,292 @@
+namespace redink
+
+/// What the bar that comments and notes are typed into is for.
+pub const COMMENT_NEW: u8 = 1
+pub const COMMENT_EDIT: u8 = 2
+pub const COMMENT_REPLY: u8 = 3
+pub const FOOTNOTE_NEW: u8 = 4
+pub const ENDNOTE_NEW: u8 = 5
+pub const NOTE_EDIT: u8 = 6
+
+/// Comments are on the body only: says so when a header or footer is being edited.
+priv fn in_body(mut s: State) -> bool {
+    if s.part != 0 { s.status = "Comments go in the body" }
+    s.part == 0
+}
+
+/// The comment the buttons act on, or with none a word on how to choose one.
+priv fn chosen_comment(mut s: State) -> str {
+    let id = s.ed.comment_here(s.comment.chosen)
+    if id.is_empty() { s.status = "Click a comment or its text first" }
+    id
+}
+
+/// Opens the bar to insert a footnote or endnote, or with `NOTE_EDIT` to change the note
+/// at the caret. False when there is nothing for it to act on.
+pub fn open_note_bar(mut s: State, mode: u8) -> bool {
+    s.menu = 0u8
+    if s.part != 0 {
+        s.status = "Notes go in the body"
+        return false
+    }
+    if mode == NOTE_EDIT {
+        let .Some(found) = s.ed.note_here() else {
+            s.status = "Put the caret beside a note's number, or click the note"
+            return false
+        }
+        return edit_note_bar(mut s, note_key(found.end, found.id))
+    }
+    show_bar(mut s, mode, "", "")
+    true
+}
+
+/// Opens the bar on the note that `key` names.
+pub fn edit_note_bar(mut s: State, key: str) -> bool {
+    if s.part != 0 || key.len() < 3 { return false }
+    let id = key[2..key.len()].clone()
+    let draft = note_words(s.ed.sheet, key.starts_with("e"), id)
+    show_bar(mut s, NOTE_EDIT, key.clone(), move draft)
+    true
+}
+
+priv fn show_bar(mut s: State, mode: u8, move target: str, move draft: str) {
+    s.comment.mode = mode
+    if mode < FOOTNOTE_NEW { s.comment.hidden = false }
+    s.comment.chosen = move target
+    s.comment.draft = move draft
+    s.link.open = false
+    s.margins.open = false
+    s.stops.open = false
+    s.menu = 0u8
+}
+
+/// Moves to the next footnote's number.
+pub fn go_next_footnote(mut s: State) {
+    if s.part != 0 { s.status = "Notes go in the body" } else if s.ed.next_footnote() { s.follow = true } else { s.status = "The document has no footnotes" }
+}
+
+/// Opens the comment bar. False when there is nothing for it to act on.
+pub fn open_comment_bar(mut s: State, mode: u8) -> bool {
+    s.menu = 0u8
+    if !in_body(mut s) { return false }
+    let target = ""
+    let draft = ""
+    if mode == COMMENT_NEW {
+        if s.ed.comment_span().is_empty() {
+            s.status = "Select some text to comment on"
+            return false
+        }
+    } else {
+        target = chosen_comment(mut s)
+        if target.is_empty() { return false }
+        if mode == COMMENT_EDIT {
+            let .Some(i) = comment_at(s.ed.sheet, target) else { return false }
+            draft = comment_text(s.ed.sheet.comments[i].body)
+        }
+    }
+    show_bar(mut s, mode, move target, move draft)
+    true
+}
+
+/// Takes what is typed into the bar. The bar stays when it cannot be used.
+pub fn apply_comment(mut s: State) {
+    if s.comment.mode >= FOOTNOTE_NEW {
+        apply_note(mut s)
+        return
+    }
+    if !in_body(mut s) { return }
+    let text = s.comment.draft.clone()
+    if text.is_empty() {
+        s.status = "Type the comment"
+        return
+    }
+    if s.comment.mode == COMMENT_NEW {
+        if !s.ed.add_comment(text, s.author) {
+            s.status = "Select some text to comment on"
+            return
+        }
+        s.comment.chosen = s.ed.comment_here("")
+    } else {
+        // The comment may have been undone or its text deleted since the bar opened.
+        if s.ed.comment_range(s.comment.chosen) is .None {
+            s.status = "That comment is no longer there"
+            s.comment.mode = 0u8
+            return
+        }
+        if s.comment.mode == COMMENT_EDIT { s.ed.edit_comment(s.comment.chosen, text) } else { s.ed.reply_comment(s.comment.chosen, text, s.author) }
+        // The change may have given the comment a new id.
+        s.comment.chosen = ""
+    }
+    s.comment.mode = 0u8
+    s.follow = true
+}
+
+priv fn apply_note(mut s: State) {
+    if s.part != 0 {
+        s.status = "Notes go in the body"
+        return
+    }
+    let text = s.comment.draft.clone()
+    if text.is_empty() {
+        s.status = "Type the note"
+        return
+    }
+    if s.comment.mode == NOTE_EDIT {
+        // Its number may have been undone or deleted since the bar opened.
+        let end = s.comment.chosen.starts_with("e")
+        let refs = note_refs(s.ed.rich())
+        let there = false
+        for i in 0..refs.len() {
+            if note_key(refs[i].end, refs[i].id) == s.comment.chosen { there = true }
+        }
+        if !there {
+            s.status = "That note is no longer there"
+            s.comment.mode = 0u8
+            return
+        }
+        s.ed.edit_note(end, s.comment.chosen[2..s.comment.chosen.len()].clone(), text)
+    } else {
+        s.ed.add_note(s.comment.mode == ENDNOTE_NEW, text)
+    }
+    s.comment.chosen = ""
+    s.comment.mode = 0u8
+    s.follow = true
+}
+
+/// Resolves or reopens the thread of the chosen comment, or with `remove` deletes it.
+pub fn change_comment(mut s: State, remove: bool) {
+    if !in_body(mut s) { return }
+    let id = chosen_comment(mut s)
+    if id.is_empty() { return }
+    if remove { s.ed.delete_comment(id) } else { s.ed.resolve_comment(id) }
+    s.comment.chosen = ""
+    s.comment.mode = 0u8
+}
+
+/// A click on a comment's card: selects what it is about.
+pub fn pick_comment(mut s: State, id: str) {
+    let .Some((from, to)) = s.ed.comment_range(id) else { return }
+    go_to(mut s, from, to, false)
+    s.comment.chosen = id.clone()
+    s.comment.mode = 0u8
+}
+
+// ---------- changes, and the rest of the Review tab
+
+pub const REVIEW_TRACK: u8 = 1
+pub const REVIEW_ACCEPT: u8 = 2
+pub const REVIEW_REJECT: u8 = 3
+pub const REVIEW_ACCEPT_ALL: u8 = 4
+pub const REVIEW_REJECT_ALL: u8 = 5
+pub const REVIEW_NEXT_CHANGE: u8 = 6
+pub const REVIEW_PREVIOUS_CHANGE: u8 = 7
+pub const REVIEW_NEXT_COMMENT: u8 = 8
+pub const REVIEW_PREVIOUS_COMMENT: u8 = 9
+pub const REVIEW_SHOW_COMMENTS: u8 = 10
+pub const REVIEW_WORD_COUNT: u8 = 11
+pub const REVIEW_SPELLING: u8 = 12
+
+/// Does what a button of the Review tab asks.
+pub fn review_command(mut s: State, what: u8) {
+    s.menu = 0u8
+    if what == REVIEW_SHOW_COMMENTS {
+        s.comment.hidden = !s.comment.hidden
+        return
+    }
+    if what == REVIEW_SPELLING {
+        next_mistake(mut s)
+        return
+    }
+    if what == REVIEW_WORD_COUNT {
+        s.status = word_counts(s)
+        return
+    }
+    if s.part != 0 {
+        s.status = "Changes and comments are reviewed in the body"
+        return
+    }
+    if what == REVIEW_TRACK {
+        s.ed.sheet.tracking = !s.ed.sheet.tracking
+        s.ed.sheet.reviser = s.author.clone()
+        s.status = if s.ed.sheet.tracking { "Track Changes is on: typing and deleting are recorded" } else { "Track Changes is off" }
+        return
+    }
+    if what == REVIEW_NEXT_COMMENT || what == REVIEW_PREVIOUS_COMMENT {
+        let .Some(id) = s.ed.comment_after(s.comment.chosen, what == REVIEW_NEXT_COMMENT) else {
+            s.status = "The document has no comments"
+            return
+        }
+        s.comment.hidden = false
+        pick_comment(mut s, id)
+        s.follow = true
+        return
+    }
+    if what == REVIEW_NEXT_CHANGE || what == REVIEW_PREVIOUS_CHANGE {
+        if s.ed.go_change(what == REVIEW_NEXT_CHANGE) { s.follow = true } else { s.status = "The document has no changes" }
+        return
+    }
+    let accept = what == REVIEW_ACCEPT || what == REVIEW_ACCEPT_ALL
+    let all = what == REVIEW_ACCEPT_ALL || what == REVIEW_REJECT_ALL
+    if !s.ed.resolve_changes(accept, all) {
+        // As in Word, with the caret in no change the button goes to the next.
+        if !s.ed.go_change(true) { s.status = "The document has no changes" }
+        s.follow = true
+        return
+    }
+    s.follow = true
+    // Word then goes on to the next one.
+    if !all {
+        let _ = s.ed.go_change(true)
+    }
+}
+
+/// Selects the next misspelled word from the caret, going round.
+priv fn next_mistake(mut s: State) {
+    if s.spell.off {
+        s.spell.off = false
+        s.status = "Misspelled words are marked again; press Spelling to go to one"
+        return
+    }
+    let (from, to) = s.ed.ordered()
+    let at = if s.ed.has_selection() { to } else { from }
+    let count = s.ed.paragraphs.len()
+    // The caret's paragraph twice: after the caret first, before it last.
+    for n in 0..count + 1 {
+        let p = (at.para + n) % count
+        if p >= s.spell.checked.len() || s.spell.checked[p].text != s.ed.paragraphs[p] { continue }
+        for i in 0..s.spell.checked[p].misses.len() {
+            let miss = s.spell.checked[p].misses[i]
+            if n == 0 && miss.start < at.off { continue }
+            s.ed.place(Pos { para: p, off: miss.start }, false)
+            s.ed.place(Pos { para: p, off: miss.end }, true)
+            s.status = "Right-click the word for suggestions"
+            s.follow = true
+            return
+        }
+    }
+    s.status = "No spelling mistakes are marked"
+}
+
+/// The counts Word's Word Count window shows.
+priv fn word_counts(s: State) -> str {
+    let text = without_deletions(s.body_rich())
+    let solid: u64 = 0
+    let spaced: u64 = 0
+    let paragraphs: u64 = 0
+    for p in 0..text.len() {
+        let any = false
+        for c in text[p].chars() {
+            let code: u32 = c
+            // Pictures and note numbers are not characters.
+            if code == 10u32 || code == 65531u32 || code == 65532u32 { continue }
+            spaced += 1
+            if code != 32u32 && code != 9u32 {
+                solid += 1
+                any = true
+            }
+        }
+        if any { paragraphs += 1 }
+    }
+    let pages = pages_used(s.view.lines, s.view.floats)
+    "Pages ${pages}, words ${word_count(text)}, characters ${solid} (${spaced} with spaces), paragraphs ${paragraphs}, lines ${s.view.lines.len()}"
+}

@@ -1,0 +1,169 @@
+namespace redink
+
+priv fn typed(text: str) -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert(text)
+    e
+}
+
+/// Every character 10 wide.
+priv fn fixed() -> Widths { Widths { advance: std.Map.new<u32, f32>(), other: 10.0 } }
+
+test "Enter splits a paragraph and Backspace joins it again" {
+    let e = typed("HelloWorld")
+    e.place(Pos { para: 0, off: 5 }, false)
+    e.enter()
+    assert e.paragraphs.len() == 2
+    assert e.paragraphs[0] == "Hello" && e.paragraphs[1] == "World"
+    assert e.caret.para == 1 && e.caret.off == 0
+    e.erase(false, false)
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "HelloWorld"
+    assert e.caret.off == 5
+}
+
+test "editing steps over whole characters, not bytes" {
+    let e = typed("café €")
+    e.erase(false, false)
+    assert e.paragraphs[0] == "café "
+    e.arrow(false, false, false)
+    e.arrow(false, false, false)
+    assert e.caret.off == 3
+    e.erase(true, false)
+    assert e.paragraphs[0] == "caf "
+}
+
+test "typing over a selection across paragraphs replaces it" {
+    let e = typed("one")
+    e.enter()
+    e.insert("two")
+    e.enter()
+    e.insert("three")
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.place(Pos { para: 2, off: 2 }, true)
+    e.insert("X")
+    assert e.paragraphs.len() == 1
+    assert e.paragraphs[0] == "oXree"
+}
+
+test "Ctrl movement and deletion work by words" {
+    let e = typed("alpha beta gamma")
+    e.arrow(false, true, false)
+    assert e.caret.off == 11
+    e.erase(false, true)
+    assert e.paragraphs[0] == "alpha gamma"
+    e.select_word(Pos { para: 0, off: 2 })
+    let (from, to) = e.ordered()
+    assert from.off == 0 && to.off == 5
+}
+
+test "undo takes back a run of typing as one step, and redo returns it" {
+    let e = typed("ab")
+    e.insert("c")
+    e.enter()
+    e.insert("d")
+    e.undo()
+    assert e.paragraphs.len() == 2 && e.paragraphs[1] == ""
+    e.undo()
+    assert e.paragraphs.len() == 1 && e.paragraphs[0] == "abc"
+    e.undo()
+    assert e.paragraphs[0] == ""
+    e.redo()
+    assert e.paragraphs[0] == "abc"
+}
+
+test "lines break at spaces, long words are split, and breaks start a line" {
+    let text: Vec<str> = ["aaa bbb ccc", "", "abcdefgh", "a\nb"]
+    let lines = wrap(text, [], [], 70.0, fixed())
+    assert lines.len() == 7
+    assert text[0][lines[0].start..lines[0].end] == "aaa bbb "
+    assert text[0][lines[1].start..lines[1].end] == "ccc"
+    assert lines[2].para == 1 && lines[2].end == 0
+    assert lines[3].end == 7 && lines[4].start == 7
+    assert lines[5].end == 1 && lines[6].start == 2
+}
+
+test "the caret and the mouse agree on where a line is" {
+    let text: Vec<str> = ["aaa bbb ccc"]
+    let lines = wrap(text, [], [], 70.0, fixed())
+    assert line_of(lines, Pos { para: 0, off: 8 }) == 1
+    assert line_end(text, lines, 0) == 7
+    assert pos_at(text, [], lines, 0, 21.0, 1.0, fixed()).off == 2
+    assert pos_at(text, [], lines, 1, 500.0, 1.0, fixed()).off == 11
+}
+
+test "the view moves as little as shows the caret, and stays inside the document" {
+    // Lines 20 high in a view 100 high over a document that scrolls 300.
+    assert scroll_for(0.0, true, 240.0, 260.0, 100.0, 300.0) == 160.0
+    assert scroll_for(200.0, true, 100.0, 120.0, 100.0, 300.0) == 100.0
+    assert scroll_for(50.0, true, 100.0, 120.0, 100.0, 300.0) == 50.0
+    assert scroll_for(200.0, false, 0.0, 20.0, 100.0, 300.0) == 200.0
+    assert scroll_for(900.0, false, 0.0, 20.0, 100.0, 300.0) == 300.0
+    // A line taller than the view shows its top.
+    assert scroll_for(0.0, true, 40.0, 200.0, 100.0, 300.0) == 40.0
+}
+
+test "words are runs of characters between spaces" {
+    let text: Vec<str> = ["One two,  three", "", "\tfour"]
+    assert word_count(text) == 4
+}
+
+test "copy takes whole paragraphs, and pasting them splits paragraphs again" {
+    let e = typed("one")
+    e.enter()
+    e.insert("two")
+    e.select_all()
+    assert e.selected_text() == "one\r\ntwo"
+    e.place(Pos { para: 0, off: 1 }, false)
+    e.paste("A\r\nB\nC")
+    assert e.paragraphs.len() == 4
+    assert e.paragraphs[0] == "oA" && e.paragraphs[1] == "B" && e.paragraphs[2] == "Cne"
+    assert e.caret.para == 2 && e.caret.off == 1
+    e.undo()
+    assert e.paragraphs.len() == 2 && e.paragraphs[0] == "one"
+}
+
+test "pasted control characters never reach the document" {
+    let e = typed("")
+    let bell = std.text.from_scalar(7u32)
+    let soft = std.text.from_scalar(11u32)
+    e.paste("a${bell}b${soft}c\td")
+    assert e.paragraphs.len() == 1
+    assert e.paragraphs[0] == "ab\nc\td"
+    let saved = new_docx(e.rich())?
+    assert read_docx(saved.view_of())?.paragraphs[0] == "ab\nc\td"
+}
+
+test "cut removes the selection as one step" {
+    let e = typed("hello world")
+    e.place(Pos { para: 0, off: 0 }, false)
+    e.place(Pos { para: 0, off: 6 }, true)
+    e.delete_selection()
+    assert e.paragraphs[0] == "world"
+    e.undo()
+    assert e.paragraphs[0] == "hello world"
+}
+
+test "scrolling stays put when the mouse is let go" {
+    let s = blank()
+    apply(mut s, 0, Act.Scroll { to: 500 })
+    assert s.top == 500 && !s.follow
+    apply(mut s, 500, Act.Release)
+    assert !s.follow
+    apply(mut s, 500, Act.Type { text: "x" })
+    assert s.follow
+}
+
+test "a long history is undone and redone step by step, to the oldest step kept" {
+    let e = Editor.open(["alpha", "omega"])
+    let at = Pos { para: 0, off: 5 }
+    e.caret = at
+    e.anchor = at
+    for _ in 0..UNDO_LIMIT + 5 { e.enter() }
+    assert e.paragraphs.len() == UNDO_LIMIT + 7
+    for _ in 0..UNDO_LIMIT + 5 { e.undo() }
+    // Five steps are too old to come back.
+    assert e.paragraphs.len() == 7 && e.paragraphs[0] == "alpha" && e.paragraphs[6] == "omega"
+    for _ in 0..UNDO_LIMIT { e.redo() }
+    assert e.paragraphs.len() == UNDO_LIMIT + 7 && e.paragraphs[UNDO_LIMIT + 6] == "omega"
+}

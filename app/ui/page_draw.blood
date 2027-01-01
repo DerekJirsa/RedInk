@@ -1,0 +1,856 @@
+namespace redink
+
+// Draws the pages. Sizes are Word's at 100% zoom: 96 dots per inch, 11pt text, the document's
+// page and margins.
+
+/// Where a line is, measured from the top of the document.
+fn line_y(line: Line, page: Geometry) -> f32 {
+    VIEW_GAP + line.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + line.y
+}
+
+/// A filled rectangle over the pages.
+priv fn overlay_box(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: onto(y) } })
+        v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(x) }, h: ui.Sizing.Fixed { pt: h } })
+            v.rect("it", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: h }, style: style })
+        }
+    }
+}
+
+/// The frame and the eight squares of the picked picture, and where a drag would put it.
+priv fn draw_handles(s: State, mut v: ui.View<Msg>, f: Frame) {
+    // The line a dragged table border would move to.
+    if s.shaping == GRAB_COLUMN || s.shaping == GRAB_ROW {
+        let dash = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 90u8, 1.0)) })
+        if s.shaping == GRAB_COLUMN {
+            overlay_box(mut v, 0, (s.view.page.left + s.shape_to.x) * f.zoom, f.scroll, 1.0, f.room, dash)
+        } else {
+            overlay_box(mut v, 0, 0.0, s.shape_to.y * f.zoom, (s.view.page.left * 2.0 + s.view.page.text_w) * f.zoom, 1.0, dash)
+        }
+        return
+    }
+    let .Some(area) = shape_area(s) else { return }
+    let z = f.zoom
+    let dragging = s.shaping != GRAB_NONE
+    let shown = if dragging { dragged(area, s.shaping, s.shape_to.x - s.shape_from.x, s.shape_to.y - s.shape_from.y) } else { area }
+    let left = (s.view.page.left + shown.x) * z
+    let top = shown.y * z
+    let w = shown.w * z
+    let h = shown.h * z
+    let line = v.style(ui.Style { bg: .Some(ui.Color.srgb(90u8, 90u8, 90u8, 1.0)) })
+    overlay_box(mut v, 0, left, top, w, 1.0, line)
+    overlay_box(mut v, 1, left, top + h, w + 1.0, 1.0, line)
+    overlay_box(mut v, 2, left, top, 1.0, h, line)
+    overlay_box(mut v, 3, left + w, top, 1.0, h, line)
+    let face = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), border: .Some(ui.Color.srgb(70u8, 70u8, 70u8, 1.0)), border_w: 1.0 })
+    let xs: [f32; 8] = [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+    let ys: [f32; 8] = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5]
+    for i in 0..8u64 {
+        overlay_box(mut v, 4 + i, left + w * xs[i] - 4.0, top + h * ys[i] - 4.0, 8.0, 8.0, face)
+    }
+}
+
+/// Text of a part of the page that is not being edited is greyed.
+priv fn shade_of(color: u32, faded: bool) -> u32 { if faded { 0x8C8C8Cu32 } else { color } }
+
+/// The highlighting behind a line's text.
+priv fn draw_marked(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, widths: Widths, page: Geometry, line: Line, z: f32) {
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    let from = line.start
+    let n: u64 = 0
+    while from < line.end {
+        let mark = ink_at(inks, line.para, from).mark
+        let to = next_off(paragraphs[line.para], from)
+        while to < line.end && ink_at(inks, line.para, to).mark == mark { to = next_off(paragraphs[line.para], to) }
+        if mark != 0u32 {
+            let x0 = onto(page.left + exact_x(mut v, paragraphs, inks, line, from, widths))
+            let x1 = onto(page.left + exact_x(mut v, paragraphs, inks, line, to, widths))
+            let paint = v.style(ui.Style { bg: .Some(color_of(mark - MARKED)) })
+            v.row_ix(n, ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+                v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: onto(x1 - x0) * z }, h: tall, style: paint })
+            }
+            n += 1
+        }
+        from = to
+    }
+    // The line around boxed text, one box for each stretch of it on the line.
+    from = line.start
+    while from < line.end {
+        let boxed = ink_at(inks, line.para, from).boxed
+        let to = next_off(paragraphs[line.para], from)
+        while to < line.end && ink_at(inks, line.para, to).boxed == boxed { to = next_off(paragraphs[line.para], to) }
+        if boxed != 0u32 {
+            let x0 = onto(page.left + exact_x(mut v, paragraphs, inks, line, from, widths))
+            let x1 = onto(page.left + exact_x(mut v, paragraphs, inks, line, to, widths))
+            let rgb = boxed - MARKED
+            // Automatic: a grey that shows on a white page and a dark one.
+            let edge = v.style(ui.Style { border: .Some(color_of(if rgb == 0u32 { 0x707070u32 } else { rgb })), border_w: larger(z * BORDER, 1.0) })
+            v.row_ix(n, ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+                v.rect("box", ui.Box { w: ui.Sizing.Fixed { pt: onto(x1 - x0) * z }, h: tall, style: edge })
+            }
+            n += 1
+        }
+        from = to
+    }
+}
+
+/// The red waves under a line's misspelled words.
+priv fn draw_waves(s: State, mut v: ui.View<Msg>, line: Line, z: f32) {
+    let misses = s.misses_in(line.para)
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    for n in 0..misses.len() {
+        let lo = if misses[n].start > line.start { misses[n].start } else { line.start }
+        let hi = if misses[n].end < line.end { misses[n].end } else { line.end }
+        if lo >= hi { continue }
+        let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+        let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths))
+        let wide = (x1 - x0) * z
+        v.row_ix(n, ui.Box { h: tall }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+            v.col("under", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: tall }) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: wide }, h: ui.Sizing.Fixed { pt: line.h * z - 4.0 } })
+                v.canvas("wave", ui.Size { w: wide, h: 4.0 }) { mut c, _t =>
+                    let red = ui.Color.srgb(232u8, 17u8, 35u8, 1.0)
+                    let x: f32 = 0.0
+                    let up = true
+                    while x < wide {
+                        let next = if x + 2.0 < wide { x + 2.0 } else { wide }
+                        let from: f32 = if up { 3.0 } else { 1.0 }
+                        let to: f32 = if up { 1.0 } else { 3.0 }
+                        c.line(ui.canvas.Pt.new(x, from), ui.canvas.Pt.new(next, to), ui.canvas.StrokeStyle { width: 1.0, ink: red })
+                        x = next
+                        up = !up
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The lines through and under a stretch `wide` from `x`, on a line `high` whose
+/// baseline is `baseline` down it.
+priv fn draw_rules(mut v: ui.View<Msg>, x: f32, wide: f32, baseline: f32, ink: Ink, color: ui.Color, high: f32, z: f32) {
+    let rules = rules_of(ink)
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        // A strike goes with raised text; an underline of superscript stays put.
+        let base = if !rule.strike && ink.script != 0u8 { baseline } else { baseline - ink.lift }
+        let tall = ui.Sizing.Fixed { pt: high * z }
+        v.col_ix(i, ui.Box { h: tall }) { mut v =>
+            if rule.wavy {
+                let reach = rule.thick * 0.75
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (base + rule.top - reach) * z } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: (reach * 2.0 + rule.thick) * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                    v.canvas("wave", ui.Size { w: wide * z, h: (reach * 2.0 + rule.thick) * z }) { mut c, _t =>
+                        let at: f32 = 0.0
+                        let up = true
+                        while at < wide {
+                            let next = if at + rule.period / 2.0 < wide { at + rule.period / 2.0 } else { wide }
+                            let from: f32 = if up { 0.0 } else { reach * 2.0 }
+                            let to: f32 = if up { reach * 2.0 } else { 0.0 }
+                            c.line(ui.canvas.Pt.new(at * z, (from + rule.thick / 2.0) * z), ui.canvas.Pt.new(next * z, (to + rule.thick / 2.0) * z), ui.canvas.StrokeStyle { width: rule.thick * z, ink: color })
+                            at = next
+                            up = !up
+                        }
+                    }
+                }
+            } else {
+                let paint = v.style(ui.Style { bg: .Some(color) })
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (base + rule.top) * z } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: rule.thick * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: rule.thick * z } })
+                    // The dashes, each after the gap that follows the one before.
+                    let at: f32 = 0.0
+                    let n: u64 = 0
+                    while at < wide {
+                        let long = if rule.period > 0.0 && at + rule.dash < wide { rule.dash } else { wide - at }
+                        let step = if rule.period > 0.0 { rule.period } else { long }
+                        v.row_ix(n, ui.Box { w: ui.Sizing.Fixed { pt: step * z }, h: ui.Sizing.Fixed { pt: rule.thick * z } }) { mut v =>
+                            v.rect("dash", ui.Box { w: ui.Sizing.Fixed { pt: long * z }, h: ui.Sizing.Fixed { pt: rule.thick * z }, style: paint })
+                        }
+                        if rule.period <= 0.0 { break }
+                        at += rule.period
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One rectangle of shading or border, `down` below the top of the document.
+priv fn draw_fill(mut v: ui.View<Msg>, ix: u64, p: Patch, page: Geometry, down: f32, z: f32, dark: bool) {
+    let paint = v.style(ui.Style { bg: .Some(ink_color(p.color, dark)) })
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: (down + p.y) * z } })
+        v.row("fill", ui.Box { h: ui.Sizing.Fixed { pt: p.h * z } }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(page.left + p.x) * z }, h: ui.Sizing.Fixed { pt: p.h * z } })
+            if p.every <= 0.0 {
+                v.rect("patch", ui.Box { w: ui.Sizing.Fixed { pt: p.w * z }, h: ui.Sizing.Fixed { pt: p.h * z }, style: paint })
+            } else {
+                let ink = ink_color(p.color, dark)
+                v.canvas("lead", ui.Size { w: p.w * z, h: p.h * z }) { mut c, _t =>
+                    let middle = p.h * z * 0.5
+                    let x: f32 = p.every * 0.5
+                    while x + p.piece <= p.w {
+                        c.line(ui.canvas.Pt.new(x * z, middle), ui.canvas.Pt.new((x + p.piece) * z, middle), ui.canvas.StrokeStyle { width: p.h * z, ink: ink })
+                        x += p.every
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shading and borders on the pages in view: of what is edited, of the headers and
+/// footers, and of the body while one of those is edited.
+priv fn draw_fills(s: State, mut v: ui.View<Msg>, f: Frame, pages: u64) {
+    let page = s.view.page
+    let z = f.zoom
+    let n: u64 = 0
+    for p in 0..pages {
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let stacked = VIEW_GAP + p.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top
+        let (dx, _) = moved_by(s.view.leaves, page, p, true)
+        for i in 0..s.view.fills.len() {
+            if s.view.fills[i].page != p { continue }
+            draw_fill(mut v, n, s.view.fills[i], page, stacked, z, s.dark_page)
+            n += 1
+        }
+        if s.part != 0 {
+            for i in 0..s.behind.fills.len() {
+                if s.behind.fills[i].page != p { continue }
+                draw_fill(mut v, n, s.behind.fills[i], page, stacked, z, s.dark_page)
+                n += 1
+            }
+        }
+        if leaf.section >= s.view.sections.len() { continue }
+        for part in 0..2u64 {
+            let slot = s.heads.slot_on(s.view.sections[leaf.section], part * FOOTER, leaf.first, leaf.number)
+            let at = s.view.sections[leaf.section].slots[slot]
+            if !(s.part == at + 1 || s.heads.stories[at].used) || (s.part == at + 1 && s.part_page == p) { continue }
+            let laid = leaf.section * STORIES + slot
+            let top = story_top(s.heads, at, s.view.stories[laid].height, leaf.geo)
+            for i in 0..s.view.stories[laid].fills.len() {
+                let patch = s.view.stories[laid].fills[i]
+                patch.x += dx
+                draw_fill(mut v, n, patch, page, sheet + top, z, s.dark_page)
+                n += 1
+            }
+        }
+    }
+}
+
+/// A line's list marker, text, pictures and underlines. Returns where the pen ends.
+priv fn draw_words(mut v: ui.View<Msg>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, marks: Vec<Mark>, widths: Widths, page: Geometry, textures: Vec<ui.ImageId>, line: Line, z: f32, dark: bool, faded: bool, page_label: str, pages_label: str) -> f32 {
+    let text = paragraphs[line.para]
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    let baseline = line.up + line.raise
+    if line.start == 0 {
+        for m in 0..marks.len() {
+            if marks[m].para != line.para { continue }
+            let look = marks[m].ink
+            let x = onto(page.left + line.cell_x + marks[m].x + line.shift)
+            let above = baseline - size_px(look.size) * ASCENT_PART
+            let box_h = size_px(look.size) * 1.15
+            let ink = v.style(ui.Style { color: .Some(ink_color(shade_of(look.color, faded), dark && look.mark == 0u32)), font: text_font(look, z) })
+            v.col("mark", ui.Box { h: tall }) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above * z } })
+                v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: box_h * z } })
+                    v.text_box("t", marks[m].text.clone(), ui.Sizing.Fixed { pt: 120.0 * z }, ui.Sizing.Fixed { pt: box_h * z }, ink)
+                }
+            }
+        }
+    }
+    // Each stretch of equal formatting is its own piece of text, placed after the ones before.
+    let start = line.start
+    let pen = line.indent
+    let n: u64 = 0
+    while start < line.end {
+        let end = stretch_end(paragraphs, inks, line.para, start, line.end, line.gap > 0.0)
+        let look = ink_at(inks, line.para, start)
+        let piece = text[start..end].clone()
+        let after_tab = if piece == "\t" { pen_at(paragraphs, inks, line.para, line.start, end, line.indent, line.tabs, widths) } else { 0.0 }
+        let next = stretch_right(mut v, pen, after_tab, piece, look)
+        let x = onto(page.left + drawn_x(line, text, pen, start))
+        // A stretched space is wider than the pen's step.
+        let wide = onto(page.left + drawn_x(line, text, next, end)) - x
+        let above = baseline - look.lift - (if look.face != 0 { look.up } else { size_px(look.size) * ASCENT_PART })
+        let box_h = if look.face != 0 { look.up + look.tail } else { size_px(look.size) * 1.15 }
+        if look.pic_w > 0.0 {
+            let top = baseline - look.pic_h
+            let id = if look.pic <= textures.len() { textures[look.pic - 1] } else { ui.ImageId.none() }
+            let empty = v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 200u8, 200u8, 1.0)) })
+            v.col_ix(n * 2, ui.Box { h: tall }) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: if top > 0.0 { top * z } else { 0.0 } } })
+                v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: look.pic_h * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: look.pic_h * z } })
+                    // A grey box where the image could not be read.
+                    if id.is_none() {
+                        v.rect("none", ui.Box { w: ui.Sizing.Fixed { pt: look.pic_w * z }, h: ui.Sizing.Fixed { pt: look.pic_h * z }, style: empty })
+                    } else {
+                        v.image("image", ui.Size { w: look.pic_w * z, h: look.pic_h * z }, id)
+                    }
+                }
+            }
+        } else if piece != "\t" {
+            let ink = v.style(ui.Style { color: .Some(ink_color(shade_of(look.color, faded), dark && look.mark == 0u32 && !look.backed)), font: text_font(look, z) })
+            v.col_ix(n * 2, ui.Box { h: tall }) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: above * z } })
+                v.row("text", ui.Box { h: ui.Sizing.Fixed { pt: box_h * z } }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x * z }, h: ui.Sizing.Fixed { pt: box_h * z } })
+                    let shown = if look.note != 0 { note_label(look.roman, look.note) } else if piece == PAGE_FIELD { page_label.clone() } else if piece == PAGES_FIELD { pages_label.clone() } else { shown_text(piece, look) }
+                    v.text_box("t", shown, ui.Sizing.Fixed { pt: (page.text_w + 80.0) * z }, ui.Sizing.Fixed { pt: box_h * z }, ink)
+                }
+            }
+        }
+        if look.pic_w == 0.0 && !(look.under == LINE_WORDS && piece == " ") {
+            let color = ink_color(shade_of(look.color, faded), dark && look.mark == 0u32 && !look.backed)
+            v.stack_ix(n * 2 + 1, ui.Box { h: tall }) { mut v => draw_rules(mut v, x, wide, baseline, look, color, line.h, z) }
+        }
+        pen = next
+        start = end
+        n += 1
+    }
+    pen
+}
+
+/// The bytes of a line to shade: all of a table of contents' entry, else the caret's field.
+priv fn shaded_part(s: State, f: Frame, line: Line) -> (u64, u64) {
+    if f.contents is .Some((first, last)) {
+        if line.para >= first && line.para <= last { return (line.start, line.end) }
+    }
+    if f.field == 0 || line.para != s.ed.caret.para { return (0, 0) }
+    let lo = line.start
+    while lo < line.end && s.ed.field_at(line.para, lo) != f.field { lo += 1 }
+    let hi = lo
+    while hi < line.end && s.ed.field_at(line.para, hi) == f.field { hi += 1 }
+    (lo, hi)
+}
+
+/// The grey behind a line of a field that the caret is in. It goes under the fills, which
+/// hold the dots that lead to a table of contents' page numbers.
+priv fn draw_shade(s: State, mut v: ui.View<Msg>, f: Frame, line: Line) {
+    let (lo, hi) = shaded_part(s, f, line)
+    if lo >= hi { return }
+    let z = f.zoom
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+    let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+    let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths))
+    let grey = v.style(ui.Style { bg: .Some(if s.dark_page { ui.Color.srgb(80u8, 80u8, 80u8, 1.0) } else { ui.Color.srgb(217u8, 217u8, 217u8, 1.0) }) })
+    v.row("shade", ui.Box { h: tall }) { mut v =>
+        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+        v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: (x1 - x0) * z }, h: tall, style: grey })
+    }
+}
+
+/// One line: the selection behind, the text, and the caret in front.
+priv fn draw_line(s: State, mut v: ui.View<Msg>, f: Frame, i: u64, page_label: str, pages_label: str) {
+    let line = s.view.lines[i]
+    let text = s.ed.paragraphs[line.para]
+    let (from, to) = s.ed.ordered()
+    let z = f.zoom
+    let tall = ui.Sizing.Fixed { pt: line.h * z }
+
+    v.stack("s", ui.Box { h: tall }) { mut v =>
+        v.stack("marked", ui.Box { h: tall }) { mut v => draw_marked(mut v, s.ed.paragraphs, s.view.inks, s.view.widths, s.view.page, line, z) }
+        // What was searched for, in yellow, under the selection.
+        v.stack("found", ui.Box { h: tall }) { mut v =>
+            for h in 0..s.search.found.len() {
+                let hit = s.search.found[h]
+                if line.para < hit.from.para || line.para > hit.to.para { continue }
+                let lo = if line.para == hit.from.para && hit.from.off > line.start { hit.from.off } else { line.start }
+                let hi = if line.para == hit.to.para && hit.to.off < line.end { hit.to.off } else { line.end }
+                if lo >= hi { continue }
+                let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+                let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths))
+                let yellow = v.style(ui.Style { bg: .Some(if s.dark_page { ui.Color.srgb(120u8, 100u8, 20u8, 1.0) } else { ui.Color.srgb(255u8, 236u8, 120u8, 1.0) }) })
+                v.row_ix(h, ui.Box { h: tall }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+                    v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: (x1 - x0) * z }, h: tall, style: yellow })
+                }
+            }
+        }
+        if s.ed.has_selection() && line.para >= from.para && line.para <= to.para {
+            let lo = if line.para == from.para && from.off > line.start { from.off } else { line.start }
+            let hi = if line.para == to.para && to.off < line.end { to.off } else { line.end }
+            // A selected paragraph break shows as a small block after the last line.
+            let breaks = line.para < to.para && (line.end == text.len() || (line.breaks && line.end + 1 == text.len()))
+            if lo < hi || (breaks && lo <= hi) {
+                let x0 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, lo, s.view.widths))
+                let x1 = onto(s.view.page.left + exact_x(mut v, s.ed.paragraphs, s.view.inks, line, hi, s.view.widths)) + (if breaks { 5.0 } else { 0.0 })
+                let blue = v.style(ui.Style { bg: .Some(if s.dark_page { ui.Color.srgb(38u8, 79u8, 130u8, 1.0) } else { ui.Color.srgb(180u8, 213u8, 254u8, 1.0) }) })
+                v.row("sel", ui.Box { h: tall }) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x0 * z }, h: tall })
+                    v.rect("mark", ui.Box { w: ui.Sizing.Fixed { pt: (x1 - x0) * z }, h: tall, style: blue })
+                }
+            }
+        }
+        let pen = draw_words(mut v, s.ed.paragraphs, s.view.inks, s.view.marks, s.view.widths, s.view.page, s.textures, line, z, s.dark_page, false, page_label, pages_label)
+        v.stack("spelling", ui.Box { h: tall }) { mut v => draw_waves(s, mut v, line, z) }
+        // A column break shows nothing, as in Word without its formatting marks.
+        if line.breaks && !line.column_break {
+            let grey = v.style(ui.Style { color: .Some(ui.Color.srgb(120u8, 120u8, 120u8, 1.0)), font: text_font(Ink {}, z) })
+            v.row("break", ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: (onto(s.view.page.left + drawn_x(line, text, pen, line.end)) + 6.0) * z }, h: tall })
+                v.text_box("t", "- - - - - - - -  Page break  - - - - - - - -", ui.Sizing.Fixed { pt: 320.0 * z }, tall, grey)
+            }
+        }
+        if i == f.caret_line {
+            let black = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
+            v.row("caret", ui.Box { h: tall }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(s.view.page.left + f.caret_x) * z }, h: tall })
+                v.rect("bar", ui.Box { w: ui.Sizing.Fixed { pt: 1.5 }, h: tall, style: black })
+            }
+        }
+    }
+}
+
+/// The floating pictures and text boxes on one side of the text. While a header or footer
+/// is edited they belong to the greyed body.
+priv fn draw_floats(s: State, mut v: ui.View<Msg>, f: Frame, behind: bool, wide: ui.Sizing) {
+    if s.part == 0 {
+        draw_floats_of(s, s.view, mut v, f, behind, wide)
+    } else {
+        draw_floats_of(s, s.behind, mut v, f, behind, wide)
+    }
+}
+
+priv fn draw_floats_of(s: State, view: PageView, mut v: ui.View<Msg>, f: Frame, behind: bool, wide: ui.Sizing) {
+    let z = f.zoom
+    let page = view.page
+    let dim = s.part != 0
+    for i in 0..view.floats.len() {
+        if view.floats[i].behind != behind { continue }
+        let left = onto(page.left + view.floats[i].x) * z
+        let top = (VIEW_GAP + view.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + view.floats[i].y) * z
+        let cx = view.floats[i].cx * z
+        let cy = view.floats[i].cy * z
+        if top + cy < f.scroll || top > f.scroll + f.room { continue }
+        let pic = view.floats[i].pic
+        let kind = view.floats[i].look
+        let texted = !view.floats[i].paragraphs.is_empty()
+        let boxed = kind == DRAWN_CARD || (kind == DRAWN_FLOAT && texted)
+        v.stack_ix(i, ui.Box { w: wide }) { mut v =>
+            if pic != 0 && pic <= s.textures.len() {
+                let id = s.textures[pic - 1]
+                let empty = v.style(ui.Style { bg: .Some(ui.Color.srgb(200u8, 200u8, 200u8, 1.0)) })
+                v.col("picture", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: if left > 0.0 { left } else { 0.0 } }, h: ui.Sizing.Fixed { pt: cy } })
+                        // A grey box where the image could not be read.
+                        if id.is_none() {
+                            v.rect("none", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: empty })
+                        } else {
+                            v.image("image", ui.Size { w: cx, h: cy }, id)
+                        }
+                    }
+                }
+            }
+            if kind == DRAWN_CARD {
+                let tint = v.style(ui.Style { bg: .Some(ui.Color.srgb(248u8, 215u8, 218u8, 1.0)) })
+                v.col("card", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: cy } })
+                        v.rect("fill", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: tint })
+                    }
+                }
+            }
+            if kind == DRAWN_BAR {
+                let bar = v.style(ui.Style { bg: .Some(ink_color(CHANGE_COLOR, s.dark_page)) })
+                v.col("bar", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: cy } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: cy } })
+                        v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: cy }, style: bar })
+                    }
+                }
+            }
+            if kind == DRAWN_RULE {
+                let line_ink = v.style(ui.Style { bg: .Some(ink_color(0u32, s.dark_page)) })
+                v.col("rule", ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: top } })
+                    v.row("at", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
+                        v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: left }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                        v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: cx }, h: ui.Sizing.Fixed { pt: 1.0 }, style: line_ink })
+                    }
+                }
+            }
+            if boxed {
+                let edge = if kind == DRAWN_CARD { ui.Color.srgb(196u8, 60u8, 70u8, 1.0) } else { ink_color(0u32, s.dark_page) }
+                let ruled = v.style(ui.Style { bg: .Some(edge) })
+                // The chosen comment's card has a heavier edge.
+                let thick: f32 = if kind == DRAWN_CARD && view.floats[i].comment == s.comment.chosen { 2.5 } else { 1.0 }
+                for side in 0..4u64 {
+                    let x = if side == 1 { left + cx } else { left }
+                    let y = if side == 2 { top + cy } else { top }
+                    let w = if side < 2 { thick } else { cx + thick }
+                    let h = if side < 2 { cy } else { thick }
+                    v.col_ix(side, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+                        v.row("edge", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
+                            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: h } })
+                            v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: h }, style: ruled })
+                        }
+                    }
+                }
+            }
+            if texted {
+                // A card is light in both page colours.
+                let dark = s.dark_page && kind != DRAWN_CARD
+                for k in 0..view.floats[i].lines.len() {
+                    let line = view.floats[i].lines[k]
+                    v.col_ix(4 + k, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) * z } })
+                        v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                            v.stack("s", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                                v.stack("marked", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v => draw_marked(mut v, view.floats[i].paragraphs, view.floats[i].inks, view.widths, page, line, z) }
+                                let none: Vec<ui.ImageId> = []
+                                let _ = draw_words(mut v, view.floats[i].paragraphs, view.floats[i].inks, view.floats[i].marks, view.widths, page, none, line, z, dark, dim, "", "")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// True when there are comment cards to make room for.
+fn State.commented(s: State) -> bool {
+    let shown = if s.part == 0 { s.view.floats.len() } else { s.behind.floats.len() }
+    for i in 0..shown {
+        let kind = if s.part == 0 { s.view.floats[i].look } else { s.behind.floats[i].look }
+        if kind == DRAWN_CARD { return true }
+    }
+    false
+}
+
+/// The headers and footers that are not being edited, on the pages in view.
+priv fn draw_stories(s: State, mut v: ui.View<Msg>, f: Frame, pages: u64, wide: ui.Sizing) {
+    let page = s.view.page
+    let z = f.zoom
+    let total = "${pages}"
+    for p in 0..pages {
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        if leaf.section >= s.view.sections.len() { continue }
+        let label = number_text(leaf.number, s.view.sections[leaf.section].number_style)
+        for part in 0..2u64 {
+            let slot = s.heads.slot_on(s.view.sections[leaf.section], part * FOOTER, leaf.first, leaf.number)
+            let at = s.view.sections[leaf.section].slots[slot]
+            // The story being typed in is the editor's text, on every page but that one.
+            let edited = s.part == at + 1
+            if !(edited || s.heads.stories[at].used) || (edited && s.part_page == p) { continue }
+            let laid = leaf.section * STORIES + slot
+            if edited {
+                draw_story(s, mut v, s.ed.paragraphs, f, p, at, laid, wide, label, total)
+            } else {
+                draw_story(s, mut v, s.heads.stories[at].text.paragraphs, f, p, at, laid, wide, label, total)
+            }
+        }
+    }
+}
+
+/// Story `at`, laid out as `laid`, on page `p`.
+priv fn draw_story(s: State, mut v: ui.View<Msg>, paragraphs: Vec<str>, f: Frame, p: u64, at: u64, laid: u64, wide: ui.Sizing, label: str, total: str) {
+    let page = s.view.page
+    let z = f.zoom
+    let none: Vec<ui.ImageId> = []
+    let leaf = leaf_at(s.view.leaves, page, p)
+    let top = story_top(s.heads, at, s.view.stories[laid].height, leaf.geo)
+    let (dx, _) = moved_by(s.view.leaves, page, p, true)
+    for i in 0..s.view.stories[laid].lines.len() {
+        let line = s.view.stories[laid].lines[i]
+        line.shift += dx
+        v.col_ix(p * 4096 + at * 256 + i, ui.Box {}) { mut v =>
+            v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: (leaf.top + top + line.y) * z } })
+            v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                v.stack("s", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                    v.stack("marked", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v => draw_marked(mut v, paragraphs, s.view.stories[laid].inks, s.view.widths, page, line, z) }
+                    let _ = draw_words(mut v, paragraphs, s.view.stories[laid].inks, s.view.stories[laid].marks, s.view.widths, page, none, line, z, s.dark_page, s.part == 0, label, total)
+                }
+            }
+        }
+    }
+}
+
+/// The body, greyed, while a header or footer is edited.
+priv fn draw_behind(s: State, mut v: ui.View<Msg>, f: Frame, wide: ui.Sizing) {
+    let z = f.zoom
+    let page = s.behind.page
+    for i in 0..s.behind.lines.len() {
+        let line = s.behind.lines[i]
+        let y = line_y(line, page)
+        if (y + line.h) * z < f.scroll || y * z > f.scroll + f.room { continue }
+        v.col_ix(i, ui.Box {}) { mut v =>
+            v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: y * z } })
+            v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                v.stack("s", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                    v.stack("marked", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v => draw_marked(mut v, s.body.paragraphs, s.behind.inks, s.behind.widths, s.behind.page, line, z) }
+                    let _ = draw_words(mut v, s.body.paragraphs, s.behind.inks, s.behind.marks, s.behind.widths, s.behind.page, s.textures, line, z, s.dark_page, true, "", "")
+                }
+            }
+        }
+    }
+}
+
+/// While a header or footer is edited, a rule where each page's ends, and its name.
+priv fn draw_edges(s: State, mut v: ui.View<Msg>, f: Frame, pages: u64) {
+    let page = s.view.page
+    let z = f.zoom
+    let rule = v.style(ui.Style { bg: .Some(ui.Color.srgb(110u8, 170u8, 240u8, 1.0)) })
+    let name = v.style(ui.Style { color: .Some(ui.Color.srgb(60u8, 120u8, 200u8, 1.0)), font: ui.Font.sized(11.0 * z, VIEW_FACE) })
+    let kind = if s.part <= FOOTER { 0u64 } else { 1u64 }
+    for p in 0..pages {
+        let leaf = leaf_at(s.view.leaves, page, p)
+        let sheet = leaf.top
+        if (sheet + leaf.geo.height) * z < f.scroll || sheet * z > f.scroll + f.room { continue }
+        let edge = sheet + (if kind == 0 { leaf.geo.top } else { leaf.geo.top + leaf.geo.text_h })
+        v.col_ix(p, ui.Box {}) { mut v =>
+            v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: edge * z } })
+            v.row("across", ui.Box { h: ui.Sizing.Fixed { pt: 1.0 } }) { mut v =>
+                v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: leaf.x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                v.rect("rule", ui.Box { w: ui.Sizing.Fixed { pt: leaf.geo.width * z }, h: ui.Sizing.Fixed { pt: 1.0 }, style: rule })
+            }
+            v.text_box("name", if kind == 0 { "  Header" } else { "  Footer" }, ui.Sizing.Fixed { pt: 80.0 * z }, ui.Sizing.Fixed { pt: 15.0 * z }, name)
+        }
+    }
+}
+
+/// The pages with their rulers and scroll bars. `tall_room` and `across` are what they
+/// have, the ruler and scroll bars included.
+pub fn draw_page(mut s: State, mut v: ui.View<Msg>, tall_room: f32, across: f32, bar: ui.Id) {
+    if s.stale || s.view.lines.is_empty() { relayout(mut s, mut v) }
+    let page = s.view.page
+    let z = s.zoom.to_u64().to_f64().to_f32() / 100.0
+    let side = if s.ruler { RULER } else { 0.0 }
+    let width = if across - side - SCROLLBAR_W > 50.0 { across - side - SCROLLBAR_W } else { 50.0 }
+    // A page wider than the view scrolls sideways, and has a bar for it.
+    let broadest = page.width
+    for i in 0..s.view.leaves.len() {
+        let across_it = s.view.leaves[i].geo.width + s.view.leaves[i].x * 2.0
+        if across_it > broadest { broadest = across_it }
+    }
+    let markup: f32 = if s.commented() { MARKUP_W } else { 0.0 }
+    let sheet_w = (broadest + markup) * z
+    let widest = if sheet_w + 2.0 * VIEW_GAP > width { sheet_w + 2.0 * VIEW_GAP - width } else { 0.0 }
+    let under_bar = if widest > 0.0 { SCROLLBAR_W } else { 0.0 }
+    let room = if tall_room - side - under_bar > LINE_H { tall_room - side - under_bar } else { LINE_H }
+    s.view_w = width
+    s.view_h = room
+    let count = s.view.lines.len()
+    let pages = s.page_count()
+    let bottom_leaf = leaf_at(s.view.leaves, page, pages - 1)
+    let tall = (bottom_leaf.top + bottom_leaf.geo.height + VIEW_GAP) * z
+    let most = if tall > room { tall - room } else { 0.0 }
+    let caret_line = line_of(s.view.lines, s.ed.caret)
+    let at = s.view.lines[caret_line]
+    // The first line of a page brings the page's edge with it.
+    let its = leaf_at(s.view.leaves, page, at.page)
+    let above = if line_y(at, page) - its.top - its.geo.top < 30.0 { its.top - VIEW_GAP } else { line_y(at, page) - 4.0 }
+    let target = scroll_for(s.top.to_f64().to_f32(), s.follow, above * z, (line_y(at, page) + at.h + 4.0) * z, room, most)
+    // What is drawn glides to where the view is going. Another zoom starts afresh.
+    let scroll = clamped(v.spring("scroll${s.zoom}", target, motion.SNAP), most)
+    let middle = page_at(s.view.leaves, page, (scroll + room * 0.5) / z)
+    s.seen_page = if middle < pages { middle } else { pages - 1 }
+    let caret_x = exact_x(mut v, s.ed.paragraphs, s.view.inks, at, s.ed.caret.off, s.view.widths)
+
+    let scales: Vec<f32> = []
+    let shown: Vec<u64> = []
+    for i in 0..count {
+        let line = s.view.lines[i]
+        let y = line_y(line, page)
+        if (y + line.h) * z < scroll || y * z > scroll + room { continue }
+        let table = pen_at(s.ed.paragraphs, s.view.inks, line.para, line.start, line.end, line.indent, line.tabs, s.view.widths) - line.indent
+        let drawn = exact_pen(mut v, s.ed.paragraphs, s.view.inks, line, line.end, s.view.widths) - line.indent
+        scales.push(if table > 0.0 { drawn / table } else { 1.0 })
+        shown.push(i)
+    }
+    let visible = if scales.is_empty() { 1 } else { scales.len() }
+    // Typing near an edge of a wide page brings the caret across.
+    let left = clamped(s.left.to_f64().to_f32(), widest)
+    if s.follow && widest > 0.0 {
+        let caret = VIEW_GAP + (page.left + caret_x) * z
+        if caret > left + width - 30.0 { left = clamped(caret - width + 60.0, widest) }
+        if caret < left + 30.0 { left = clamped(caret - 60.0, widest) }
+    }
+    s.left = whole(left)
+    let lead = if widest > 0.0 { VIEW_GAP - left } else { (width - sheet_w) * 0.5 }
+    // As Word does by default, a field is shaded while the caret is in it.
+    let inside = s.ed.caret.para
+    let contents: Option<(u64, u64)> = match s.ed.toc_range() {
+        .Some((first, last)) => if inside >= first && inside <= last { .Some((first, last)) } else { .None },
+        .None => .None,
+    }
+    let frame = Frame {
+        bar: bar,
+        field: s.ed.caret_field(),
+        contents: contents,
+        shown: move shown,
+        scales: move scales,
+        top: whole(target),
+        scroll: scroll,
+        room: room,
+        most: most,
+        lead: lead,
+        zoom: z,
+        left: left,
+        widest: widest,
+        visible: visible,
+        caret_line: caret_line,
+        caret_x: caret_x,
+    }
+
+    let paper = v.style(ui.Style {
+        bg: .Some(if s.dark_page { ui.Color.srgb(38u8, 38u8, 38u8, 1.0) } else { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }),
+        border: .Some(ui.Color.srgb(110u8, 110u8, 110u8, 1.0)),
+        border_w: 1.0,
+    })
+    let wide = ui.Sizing.Fixed { pt: sheet_w }
+    let inside = ui.Sizing.Fixed { pt: room + scroll }
+    let clipped = v.style(ui.Style { clip_children: true })
+    let grabbed = s.grabbed
+    let thumb_h = if most > 0.0 { if room * room / tall > 30.0 { room * room / tall } else { 30.0 } } else { room }
+    let travel = room - thumb_h
+    let thumb_y = if most > 0.0 { scroll / most * travel } else { 0.0 }
+    let top = frame.top
+    let track = v.style(ui.Style { bg: .Some(ui.Color.srgb(38u8, 38u8, 38u8, 1.0)) })
+    let thumb = v.style(ui.Style { bg: .Some(if grabbed is .Some(_) { ui.Color.srgb(150u8, 150u8, 150u8, 1.0) } else { ui.Color.srgb(94u8, 94u8, 94u8, 1.0) }), hover_bg: .Some(ui.Color.srgb(125u8, 125u8, 125u8, 1.0)), radius: 4.0 })
+    let flat: f32 = if widest > 0.0 { SCROLLBAR_W } else { 0.0 }
+    let held = s.panning
+
+    v.col("doc", ui.Box { w: ui.Sizing.Fixed { pt: across }, h: ui.Sizing.Fixed { pt: tall_room } }) { mut v =>
+    if s.ruler { draw_top_ruler(s, mut v, side, width, lead, z) }
+    v.row("mid", ui.Box { h: ui.Sizing.Fixed { pt: room } }) { mut v =>
+    if s.ruler { draw_side_ruler(s, mut v, room, scroll, z) }
+    // A taller box held at its bottom edge starts above the view, and a wider one held
+    // at its right edge starts left of it: that is the scrolling.
+    v.col("page", ui.Box { w: ui.Sizing.Fixed { pt: width }, h: ui.Sizing.Fixed { pt: room }, justify: ui.Justify.End, align: ui.Align.End, style: clipped }) { mut v =>
+      v.stack("content", ui.Box { w: ui.Sizing.Fixed { pt: if width - lead > 0.0 { width - lead } else { 0.0 } }, h: inside }) { mut v =>
+        // The sheets that are at least partly on screen.
+        v.stack("sheets", ui.Box { w: wide, h: inside }) { mut v =>
+            for p in 0..pages {
+                let leaf = leaf_at(s.view.leaves, page, p)
+                let sheet = leaf.top * z
+                if sheet + leaf.geo.height * z >= scroll && sheet <= scroll + room {
+                    v.col_ix(p, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: sheet } })
+                        v.row("paper", ui.Box { h: ui.Sizing.Fixed { pt: leaf.geo.height * z } }) { mut v =>
+                            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: leaf.x * z }, h: ui.Sizing.Fixed { pt: 1.0 } })
+                            v.rect("sheet", ui.Box { w: ui.Sizing.Fixed { pt: leaf.geo.width * z }, h: ui.Sizing.Fixed { pt: leaf.geo.height * z }, style: paper })
+                        }
+                    }
+                }
+            }
+        }
+        v.stack("floats_behind", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, true, wide) }
+        v.stack("shades", ui.Box { w: wide, h: inside }) { mut v =>
+            for row in 0..frame.shown.len() {
+                let at = frame.shown[row]
+                let line = s.view.lines[at]
+                v.col_ix(at, ui.Box {}) { mut v =>
+                    v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) * z } })
+                    draw_shade(s, mut v, frame, line)
+                }
+            }
+        }
+        v.stack("fills", ui.Box { w: wide, h: inside }) { mut v => draw_fills(s, mut v, frame, pages) }
+        // The borders of the table cells, under the text.
+        v.stack("borders", ui.Box { w: wide, h: inside }) { mut v =>
+            for b in 0..s.view.boxes.len() {
+                let cell = s.view.boxes[b]
+                let top = (VIEW_GAP + cell.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + cell.y) * z
+                let cell_h = cell.h * z
+                if top + cell_h < scroll || top > scroll + room { continue }
+                let left = onto(page.left + cell.x) * z
+                // Left, right, bottom and top edges as thin rectangles, two for a double line.
+                for part in 0..8u64 {
+                    let side = part % 4
+                    if side == 3 && !cell.top { continue }
+                    let edge = if side == 0 { cell.left } else if side == 1 { cell.right } else if side == 2 { cell.bottom } else { cell.over }
+                    if edge.width == 0.0 || (part >= 4 && !edge.twin) { continue }
+                    let thick = if edge.width * z > 1.0 { edge.width * z } else { 1.0 }
+                    let shift = if part >= 4 { thick * 2.0 } else { 0.0 }
+                    let x = (if side == 1 { left + cell.w * z } else { left }) + (if side < 2 { shift } else { 0.0 })
+                    let y = (if side == 2 { top + cell_h } else { top }) + (if side < 2 { 0.0 } else { shift })
+                    let w = if side < 2 { thick } else { cell.w * z + 1.0 }
+                    let h = if side < 2 { cell_h } else { thick }
+                    let ruled = v.style(ui.Style { bg: .Some(ink_color(edge.color, s.dark_page)) })
+                    v.col_ix(b * 8 + part, ui.Box {}) { mut v =>
+                        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: y } })
+                        v.row("edge", ui.Box { h: ui.Sizing.Fixed { pt: h } }) { mut v =>
+                            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: x }, h: ui.Sizing.Fixed { pt: h } })
+                            v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: h }, style: ruled })
+                        }
+                    }
+                }
+            }
+        }
+        v.stack("stories", ui.Box { w: wide, h: inside }) { mut v => draw_stories(s, mut v, frame, pages, wide) }
+        if s.part != 0 {
+            v.stack("behind", ui.Box { w: wide, h: inside }) { mut v => draw_behind(s, mut v, frame, wide) }
+            v.stack("edges", ui.Box { w: wide, h: inside }) { mut v => draw_edges(s, mut v, frame, pages) }
+        }
+        let edited = leaf_at(s.view.leaves, page, s.part_page)
+        let style = if edited.section < s.view.sections.len() { s.view.sections[edited.section].number_style.clone() } else { "" }
+        let label = number_text(edited.number, style)
+        let total = "${pages}"
+        for row in 0..frame.shown.len() {
+            let at = frame.shown[row]
+            let line = s.view.lines[at]
+            // Keyed by the line, so that scrolling moves it rather than rewriting it.
+            v.col_ix(at, ui.Box {}) { mut v =>
+                v.rect("above", ui.Box { w: wide, h: ui.Sizing.Fixed { pt: line_y(line, page) * z } })
+                v.row("line", ui.Box { h: ui.Sizing.Fixed { pt: line.h * z } }) { mut v =>
+                    draw_line(s, mut v, frame, at, label, total)
+                }
+            }
+        }
+        v.stack("floats", ui.Box { w: wide, h: inside }) { mut v => draw_floats(s, mut v, frame, false, wide) }
+        v.stack("handles", ui.Box { w: wide, h: inside }) { mut v => draw_handles(s, mut v, frame) }
+        // Where a ruler marker being dragged would put its indent.
+        if s.mark != 0u8 {
+            let edge = v.style(ui.Style { bg: .Some(ui.Color.srgb(110u8, 170u8, 240u8, 1.0)) })
+            v.col("guide", ui.Box {}) { mut v =>
+                v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: scroll } })
+                v.row("at", ui.Box {}) { mut v =>
+                    v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: onto(mark_x(s, s.mark, s.mark_at)) * z }, h: ui.Sizing.Fixed { pt: room } })
+                    v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: room }, style: edge })
+                }
+            }
+        }
+      }
+    }
+    v.on_input({ move e => on_page(s, frame, e) })
+
+    v.col("scrollbar", ui.Box { w: ui.Sizing.Fixed { pt: SCROLLBAR_W }, h: ui.Sizing.Fixed { pt: room }, align: ui.Align.Center, style: track }) { mut v =>
+        v.rect("above", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: thumb_y } })
+        if most > 0.0 { v.rect("thumb", ui.Box { w: ui.Sizing.Fixed { pt: 8.0 }, h: ui.Sizing.Fixed { pt: thumb_h }, style: thumb }) }
+    }
+    v.on_input({ move e => on_scrollbar(top, grabbed, thumb_y, thumb_h, travel, most, e) })
+    }
+    if flat > 0.0 {
+        let long = if width * width / (width + widest) > 30.0 { width * width / (width + widest) } else { 30.0 }
+        let way = width - long
+        let from = if widest > 0.0 { left / widest * way } else { 0.0 }
+        v.row("across", ui.Box { h: ui.Sizing.Fixed { pt: flat }, align: ui.Align.Center, style: track }) { mut v =>
+            v.rect("before", ui.Box { w: ui.Sizing.Fixed { pt: side + from }, h: ui.Sizing.Fixed { pt: 1.0 } })
+            v.rect("thumb", ui.Box { w: ui.Sizing.Fixed { pt: long }, h: ui.Sizing.Fixed { pt: 8.0 }, style: thumb })
+        }
+        // Press or drag anywhere on the bar: the thumb's middle goes under the pointer.
+        v.on_input({ move e => on_across(held, side + long * 0.5, way, widest, e) })
+    }
+    }
+}

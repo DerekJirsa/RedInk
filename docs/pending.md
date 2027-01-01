@@ -19,28 +19,21 @@ Background and measurements are in [word-analysis.md](word-analysis.md) (section
 
 ## Code audit (2027-01-01)
 
-Done: undo no longer copies its history past 200 steps; RedInk's stylesheet is no longer parsed to
-answer for ids and names; reading a link keeps its notes, comments and fields.
+Done: the code is in folders (app/AGENTS.md), the largest files and functions are split, screen,
+PDF and table of contents share one layout pipeline, repeated helpers are in one place, and
+`blood bench` times the work. Undo keeps only what changed.
 
-Speed:
+Left over:
 
-- [ ] A way to measure that repeats: timed tests of load, one keystroke and one frame (processor time
-  of the real window varies too much)
-- [ ] `modified()` and recovery: a revision number instead of copying and comparing the document
-- [ ] Spelling list updated in place; search and the navigation pane redone only when something changed
-- [ ] Recovery copy written once where it can be, then off the UI thread
-- [ ] Edit rows in place, group erasing into one undo step, undo by changed range
-- [ ] Keep unchanged paragraphs' layout between keystrokes; borrow headers and footers when drawing
-- [ ] Comment cards: one pass over the text, not one for each line and comment
-
-Structure:
-
-- [ ] `Format` copied with `clone` and one field changed (about 25 places list every field; check the
-  new-file writer, which leaves out `math`)
-- [ ] One XML helper file and one package-parts file for the repeated code
-- [ ] One layout pipeline for screen, PDF and table of contents
-- [ ] Folders (`model`, `docx`, `edit`, `layout`, `pdf`, `ui`, `app`); the namespace stays the same
-- [ ] Split `scan_body`, `State` with its `update`, `chrome.blood` and `editor_view.blood`
+- [ ] Keep unchanged paragraphs' layout between keystrokes (left out on purpose; the biggest cost
+  of typing in a long file)
+- [ ] A revision number, so that asking "is there anything to save?" need not copy the document
+- [ ] Recovery copy off the UI thread: 18 ms every 5 s at about 300 pages, not worth a thread yet
+- [ ] Enter and paste still rebuild the list of paragraphs
+- [ ] Group a run of Backspaces into one undo step, once checked against Word
+- [ ] Comment cards and the page thumbnails are still made afresh at each relayout or frame
+- [ ] `draw_page`, `on_page`, `paint` and `draw_words` are long functions
+- [ ] A link's notes and comments are read now; saving them back is not tested
 
 ## Queue
 

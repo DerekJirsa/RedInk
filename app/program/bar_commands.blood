@@ -1,0 +1,149 @@
+namespace redink
+
+// What the bars under the ribbon do: margins, tab stops and links.
+
+/// Puts the body on `page`, unless nothing would be left for text.
+pub fn change_page(mut s: State, page: PageSetup) {
+    if !page.fits() {
+        s.status = "Those margins leave no room for text"
+        return
+    }
+    leave_story(mut s)
+    // As in Word, the change is for the section the caret is in.
+    if s.ed.section_end(s.ed.caret.para) is .Some(p) { s.ed.set_section_page(p, page) } else { s.ed.set_page(page) }
+    s.follow = true
+}
+
+pub fn open_margins_bar(mut s: State) {
+    let p = s.caret_page()
+    s.margins.text = [inches_text(p.top), inches_text(p.bottom), inches_text(p.left), inches_text(p.right), inches_text(p.header_at), inches_text(p.footer_at)]
+    s.margins.open = true
+    s.stops.open = false
+    s.link.open = false
+    s.comment.mode = 0u8
+}
+
+/// Takes what is typed into the margins bar. The bar stays when it cannot be used.
+pub fn apply_margins(mut s: State) {
+    let was = s.caret_page()
+    let next = was
+    let shown: Vec<str> = [inches_text(was.top), inches_text(was.bottom), inches_text(was.left), inches_text(was.right), inches_text(was.header_at), inches_text(was.footer_at)]
+    for i in 0..s.margins.text.len() {
+        // A box left as it was keeps the file's exact length.
+        if s.margins.text[i] == shown[i] { continue }
+        let .Some(length) = parse_inches(s.margins.text[i]) else {
+            s.status = "Type each length in inches, such as 1 or 0.75"
+            return
+        }
+        if i == 0 {
+            next.top = length
+            next.top_fixed = false
+        } else if i == 1 {
+            next.bottom = length
+            next.bottom_fixed = false
+        } else if i == 2 {
+            next.left = length
+        } else if i == 3 {
+            next.right = length
+        } else if i == 4 {
+            next.header_at = length
+        } else {
+            next.footer_at = length
+        }
+    }
+    if !next.fits() {
+        s.status = "Those margins leave no room for text"
+        return
+    }
+    change_page(mut s, next)
+    s.margins.open = false
+}
+
+// ---------- the Tabs bar
+
+pub const TABS_OPEN: u8 = 0
+
+/// One more than a kind of stop: 1 to 5. A leader is ten more than its number.
+pub const TABS_KIND: u8 = 1
+
+pub const TABS_LEAD: u8 = 10
+
+pub const TABS_SET: u8 = 20
+
+pub const TABS_CLEAR: u8 = 21
+
+pub const TABS_CLEAR_ALL: u8 = 22
+
+pub const TABS_CLOSE: u8 = 23
+
+pub fn kind_text(kind: u8) -> str {
+    let name = if kind == STOP_CENTER { "Center" } else if kind == STOP_RIGHT { "Right" } else if kind == STOP_DECIMAL { "Decimal" } else if kind == STOP_BAR { "Bar" } else { "Left" }
+    "${name} tab: click the ruler to set one"
+}
+
+/// What the Tabs bar's buttons do.
+pub fn tabs_command(mut s: State, what: u8) {
+    if what == TABS_OPEN {
+        s.menu = 0u8
+        s.stops.open = true
+        s.link.open = false
+        s.margins.open = false
+        s.comment.mode = 0u8
+    } else if what >= TABS_KIND && what < TABS_KIND + 5u8 {
+        s.stops.kind = what - TABS_KIND
+    } else if what >= TABS_LEAD && what < TABS_LEAD + 6u8 {
+        s.stops.lead = what - TABS_LEAD
+    } else if what == TABS_CLOSE {
+        s.stops.open = false
+    } else if what == TABS_CLEAR_ALL {
+        s.ed.clear_stops()
+        s.stale = true
+    } else {
+        let .Some(length) = parse_inches(s.stops.text) else {
+            s.status = "Type where the stop is in inches, such as 1.5"
+            return
+        }
+        let at = length.to_u32().to_i64()
+        if what == TABS_SET { s.ed.put_stop(at, s.stops.kind, s.stops.lead) } else { s.ed.take_stop(at) }
+        s.stale = true
+    }
+}
+
+/// Fills the Link bar from the link at the caret, or from the selected text.
+fn open_link_bar(mut s: State) {
+    let (n, lo, hi) = s.ed.link_around()
+    if n != 0 && !s.ed.has_selection() {
+        let p = s.ed.caret.para
+        s.link.url = s.ed.address(n)
+        s.link.text = s.ed.paragraphs[p][lo..hi].clone()
+    } else {
+        let selected = if s.ed.has_selection() { s.ed.selected_text().replace("\r", "").replace("\n", " ") } else { "" }
+        s.link.url = address_of_word(selected)
+        s.link.text = move selected
+    }
+    s.link.open = true
+    s.margins.open = false
+    s.stops.open = false
+    s.comment.mode = 0u8
+}
+
+/// Goes where a link points: to a bookmark, or out to the web browser or the mail program.
+fn follow_link(mut s: State, url: str) needs { ui.desktop.Host } {
+    if url.starts_with("#") {
+        leave_story(mut s)
+        if s.ed.bookmark_para(url[1..url.len()].clone()) is .Some(p) {
+            go_to(mut s, Pos { para: p, off: 0 }, Pos { para: p, off: 0 }, true)
+        } else {
+            s.status = "The document has no bookmark ${url}"
+        }
+        return
+    }
+    if !opens_outside(url) {
+        s.status = "RedInk only opens web and mail links: ${url}"
+        return
+    }
+    s.status = match try ui.desktop.open_url(url) {
+        .Ok(_) => "Opened ${url}",
+        .Err(_) => "Could not open ${url}",
+    }
+}

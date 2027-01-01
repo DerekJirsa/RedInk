@@ -1,0 +1,105 @@
+namespace redink
+
+// The bar at the foot of the window: where the caret is, and the zoom.
+
+fn status_bar(s: State, mut v: ui.View<Msg>, hint: str, page: ui.Id) {
+    let bar = v.style(ui.Style { bg: .Some(grey(31u8)) })
+    let at = s.seen_page
+    let pages = s.page_count()
+    let words = s.view.words
+    let mark = if s.view.modified { "(not saved)  " } else { "" }
+    let text = if hint.is_empty() { "${mark}${s.status}" } else { hint.clone() }
+    let left = v.vp().w - 608.0
+    v.row("status", ui.Box { h: ui.Sizing.Fixed { pt: STATUS_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: bar }) { mut v =>
+        let quiet = v.style(ui.Style { color: .Some(grey(200u8)), font: ui.Font.sized(12.0, VIEW_FACE) })
+        v.text_box("page", "Page ${at + 1} of ${pages}", ui.Sizing.Fixed { pt: 90.0 }, ui.Sizing.Fixed { pt: 16.0 }, quiet)
+        // As in Word, the page number opens the navigation pane.
+        v.on_click(Msg.Nav { tab: if s.nav == 0u8 { NAV_HEADINGS } else { 0u8 }, page: page })
+        v.text_box("words", if words == 1 { "1 word" } else { "${words} words" }, ui.Sizing.Fixed { pt: 90.0 }, ui.Sizing.Fixed { pt: 16.0 }, quiet)
+        v.text_box("note", text, ui.Sizing.Fixed { pt: if left > 50.0 { left } else { 50.0 } }, ui.Sizing.Fixed { pt: 16.0 }, quiet)
+        let look = pressable(mut v, false)
+        v.col("modes", ui.Box { w: ui.Sizing.Fixed { pt: 100.0 }, h: ui.Sizing.Fixed { pt: 20.0 }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+            label(mut v, "text", "Switch Modes", 96.0, 16.0, grey(200u8), ui.Font.sized(12.0, VIEW_FACE))
+        }
+        v.on_click(Msg.SwitchModes { page: page })
+        zoom_bar(s, mut v, page)
+    }
+}
+
+/// The slider's length. Its middle is 100%: below it goes down to 10%, above it to 500%.
+const SLIDER_W: f32 = 100.0
+
+fn zoom_at(x: f32) -> u16 {
+    let along = if x < 0.0 { 0.0 } else if x > SLIDER_W { SLIDER_W } else { x }
+    let half = SLIDER_W * 0.5
+    let percent = if along > half - 4.0 && along < half + 4.0 {
+        100.0
+    } else if along < half {
+        10.0 + along / half * 90.0
+    } else {
+        100.0 + (along - half) / half * 400.0
+    }
+    (percent + 0.5).to_f64().to_u64().to_u32().to_u16()
+}
+
+fn slider_x(zoom: u16) -> f32 {
+    let z = zoom.to_u64().to_f64().to_f32()
+    let half = SLIDER_W * 0.5
+    if z < 100.0 { (z - 10.0) / 90.0 * half } else { half + (z - 100.0) / 400.0 * half }
+}
+
+fn zoom_step(zoom: u16, up: bool) -> u16 {
+    if up {
+        zoom / 10 * 10 + 10
+    } else if zoom % 10 != 0 {
+        zoom / 10 * 10
+    } else if zoom > ZOOM_MIN {
+        zoom - 10
+    } else {
+        ZOOM_MIN
+    }
+}
+
+priv fn zoom_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let hint = ""
+    worded(mut v, mut hint, "less", "Zoom out", "-", 20.0, false, ui.Font.sized(16.0, VIEW_FACE), Msg.Zoom { to: zoom_step(s.zoom, false), page: page })
+    let rail = v.style(ui.Style { bg: .Some(grey(120u8)) })
+    let knob = v.style(ui.Style { bg: .Some(grey(225u8)), radius: 2.0 })
+    let x = slider_x(s.zoom)
+    v.stack("slider", ui.Box { w: ui.Sizing.Fixed { pt: SLIDER_W }, h: ui.Sizing.Fixed { pt: 18.0 } }) { mut v =>
+        v.col("rail", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("line", ui.Box { w: ui.Sizing.Fixed { pt: SLIDER_W }, h: ui.Sizing.Fixed { pt: 2.0 }, style: rail })
+        }
+        v.row("middle", ui.Box { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("before", sized_box(SLIDER_W * 0.5 - 0.5, 10.0))
+            v.rect("tick", ui.Box { w: ui.Sizing.Fixed { pt: 1.0 }, h: ui.Sizing.Fixed { pt: 10.0 }, style: rail })
+        }
+        v.row("knob", ui.Box { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("before", sized_box(if x > 3.0 { x - 3.0 } else { 0.0 }, 14.0))
+            v.rect("it", ui.Box { w: ui.Sizing.Fixed { pt: 6.0 }, h: ui.Sizing.Fixed { pt: 14.0 }, style: knob })
+        }
+    }
+    let held = s.sliding
+    v.on_input({ move e => on_slider(held, page, e) })
+    worded(mut v, mut hint, "more", "Zoom in", "+", 20.0, false, ui.Font.sized(15.0, VIEW_FACE), Msg.Zoom { to: zoom_step(s.zoom, true), page: page })
+    worded(mut v, mut hint, "percent", "Choose a zoom", "${s.zoom}%", 46.0, false, ui.Font.sized(12.0, VIEW_FACE), Msg.Menu { which: MENU_ZOOM, page: page })
+}
+
+priv fn on_slider(held: bool, page: ui.Id, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let to = zoom_at(e.x)
+    match e.kind {
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            .Send(Msg.Slide { to: to, held: true, page: page })
+        }
+        .Move => {
+            if !held { return .Pass }
+            .Send(Msg.Slide { to: to, held: true, page: page })
+        }
+        .Up | .Cancel => {
+            if !held { return .Pass }
+            .Send(Msg.Slide { to: to, held: false, page: page })
+        }
+        _ => .Pass,
+    }
+}

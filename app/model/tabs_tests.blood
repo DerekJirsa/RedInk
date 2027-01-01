@@ -1,0 +1,128 @@
+namespace redink
+
+// Tab stops, against the places Word 16.0 put the text (docs/evidence/experiment_tabs.ps1
+// and experiment_tabs2.ps1). Points there are four thirds of a pixel here.
+
+priv fn with_stops(text: str, stops: str, ind: str) -> Rich {
+    let lines: Vec<str> = [text.clone()]
+    let e = Editor.open(lines)
+    let rest = "<w:tabs>${stops}</w:tabs>${ind}"
+    e.keep(0, move rest)
+    e.rich()
+}
+
+priv fn stop_xml(kind: str, twips: u64) -> str { "<w:tab w:val=\"${kind}\" w:pos=\"${twips}\"/>" }
+
+/// Where the character at byte `off` of the first line is, in points from the margin.
+priv fn point_of(text: Rich, off: u64) -> f32 {
+    let (looks, inks) = rich_looks(text)
+    let w = helvetica_widths()
+    let lines = wrap(text.paragraphs, inks, looks, 624.0, w)
+    let pen = pen_at(text.paragraphs, inks, 0, 0, off, lines[0].indent, lines[0].tabs, w)
+    drawn_x(lines[0], text.paragraphs[0], pen, off) * 0.75
+}
+
+priv fn about(got: f32, want: f32) -> bool { got - want < 1.0 && want - got < 1.0 }
+
+test "left, centre, right and decimal stops put text where Word does" {
+    let stops = "${stop_xml("left", 1440)}${stop_xml("center", 3600)}${stop_xml("right", 5760)}${stop_xml("decimal", 7200)}"
+    let text = with_stops("\tab\tcd\tef\t12.5", stops, "")
+    assert about(point_of(text, 1), 72.0)
+    assert about(point_of(text, 4), 174.0)
+    assert about(point_of(text, 7), 279.0)
+    // The point of the number is on the decimal stop.
+    assert about(point_of(text, 12), 360.0)
+}
+
+test "a decimal stop aligns at the first period or after the first number" {
+    let stop = stop_xml("decimal", 4000)
+    let cases: Vec<(str, f32)> = [("\t12.5", 187.5), ("\t100", 181.5), ("\t1,234.50", 172.5), ("\tabc", 182.2), ("\tv1.2.3", 188.2), ("\t12,5", 178.5), ("\tMr. 5.5", 187.5), ("\t12 a.m.", 187.5), ("\t(12.5)", 183.8)]
+    for case in cases {
+        let (words, want) = case
+        assert about(point_of(with_stops(words, stop, ""), 1), want)
+    }
+}
+
+test "custom stops take the default ones before them, and indents do not move them" {
+    let text = with_stops("a\tb\tc\td", stop_xml("left", 2000), "")
+    assert about(point_of(text, 2), 100.0)
+    assert about(point_of(text, 4), 108.0)
+    assert about(point_of(text, 6), 144.0)
+    // A left indent past a stop leaves it behind.
+    let indented = with_stops("\ty", stop_xml("left", 720), "<w:ind w:left=\"1080\"/>")
+    assert about(point_of(indented, 1), 72.0)
+    // The hanging indent is a stop, and the custom one comes after it.
+    let hanging = with_stops("1.\titem\ttwo", stop_xml("left", 4000), "<w:ind w:left=\"1080\" w:hanging=\"720\"/>")
+    assert about(point_of(hanging, 3), 54.0)
+    assert about(point_of(hanging, 8), 200.0)
+}
+
+test "a right stop past the margin ends at it, and one with no room moves nothing" {
+    let far = with_stops("\tfar", stop_xml("right", 10400), "")
+    assert about(point_of(far, 1), 455.2)
+    let tight = with_stops("aaaaaaaaaa\tbbbbbbbbbbbbbbbb", stop_xml("right", 3000), "")
+    assert about(point_of(tight, 11), 61.5)
+    // A left stop past the margin takes the text to the next line.
+    let left = with_stops("\tfar", stop_xml("left", 10400), "")
+    let (looks, inks) = rich_looks(left)
+    assert wrap(left.paragraphs, inks, looks, 624.0, helvetica_widths()).len() == 2
+}
+
+test "leaders and bar stops are drawn" {
+    let stops = "<w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9000\"/>${stop_xml("bar", 2000)}"
+    let text = with_stops("Chapter\t7", stops, "")
+    let (looks, inks) = rich_looks(text)
+    let w = helvetica_widths()
+    let lines = wrap(text.paragraphs, inks, looks, 624.0, w)
+    let marks = tab_marks(looks, text.paragraphs, inks, lines, w)
+    assert marks.len() == 2
+    assert marks[0].every <= 0.0 && marks[0].w < 1.0
+    assert marks[1].every > 0.0 && marks[1].x + marks[1].w < 601.0 && marks[1].w > 400.0
+}
+
+test "a style's stop can be cleared, and stops are read from and written to files" {
+    let tabs = Tabs {}
+    add_stop(mut tabs, Stop { at: 200.0 })
+    add_stop(mut tabs, Stop { at: 100.0, kind: STOP_RIGHT })
+    add_stop(mut tabs, Stop { at: 200.0, kind: STOP_CENTER })
+    assert tabs.count == 2 && tabs.stops[0].at == 100.0 && tabs.stops[1].kind == STOP_CENTER
+    remove_stop(mut tabs, 100.0)
+    assert tabs.count == 1 && tabs.stops[0].at == 200.0
+}
+
+test "stops are set, moved and taken out, and stay through a save" {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert("a\tb")
+    e.put_stop(3000, STOP_RIGHT, LEAD_DOT)
+    e.put_stop(1440, STOP_LEFT, LEAD_NONE)
+    assert e.stops().count == 2 && e.stops().stops[1].kind == STOP_RIGHT && e.stops().stops[1].leader == LEAD_DOT
+    e.move_stop(3000, 4320)
+    assert e.stops().stops[1].at == 288.0 && e.stops().stops[1].kind == STOP_RIGHT && e.stops().stops[1].leader == LEAD_DOT
+    e.take_stop(1440)
+    assert e.stops().count == 1
+    let back = read_docx(new_docx(e.rich())?.view_of())?
+    let opened_again = Editor.open_rich(back.rich())
+    assert opened_again.stops().count == 1 && opened_again.stops().stops[0].leader == LEAD_DOT
+    e.clear_stops()
+    assert e.stops().count == 0
+    e.undo()
+    assert e.stops().count == 1
+}
+
+test "the ruler and the Tabs bar set stops" {
+    let s = blank()
+    s.ed.insert("a\tb")
+    tabs_command(mut s, TABS_OPEN)
+    tabs_command(mut s, TABS_KIND + STOP_DECIMAL)
+    tabs_command(mut s, TABS_LEAD + LEAD_HYPHEN)
+    s.stops.text = "2.5"
+    tabs_command(mut s, TABS_SET)
+    assert s.ed.stops().count == 1 && s.ed.stops().stops[0].at == 240.0
+    assert s.ed.stops().stops[0].kind == STOP_DECIMAL && s.ed.stops().stops[0].leader == LEAD_HYPHEN
+    tabs_command(mut s, TABS_CLEAR)
+    assert s.ed.stops().count == 0
+    s.stops.text = "x"
+    tabs_command(mut s, TABS_SET)
+    assert s.status.starts_with("Type where") && s.ed.stops().count == 0
+}

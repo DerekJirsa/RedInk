@@ -1,0 +1,676 @@
+namespace redink
+
+// Changing a table's shape: rows, columns, merged and split cells, column widths and row
+// heights. The table is read into a list of cells, the list is changed, and the table is
+// laid down again under new numbers, so that undo finds the old ones untouched. What Word
+// writes for each is in docs/evidence/experiment_table_edit.ps1.
+
+/// The narrowest a column is made, in twentieths of a point.
+priv const LEAST_COLUMN: u64 = 240
+priv const MOST_COLUMNS: u64 = 63
+
+priv const MERGE_NONE: u8 = 0
+priv const MERGE_RESTART: u8 = 1
+priv const MERGE_GOES_ON: u8 = 2
+
+priv struct TableSlot {
+    row: u64,
+    col: u64,
+    span: u64,
+    merge: u8,
+    /// The `w:tcPr` it had.
+    pr: str,
+    /// The paragraphs of the old document that are now its text.
+    paras: Vec<u64> = [],
+    /// A paragraph whose settings an empty cell takes.
+    like: u64,
+}
+
+priv fn copy_table_slot(s: TableSlot) -> TableSlot {
+    TableSlot { row: s.row, col: s.col, span: s.span, merge: s.merge, pr: s.pr.clone(), paras: s.paras.clone(), like: s.like }
+}
+
+/// The table around a paragraph, opened up.
+priv struct OpenTable {
+    from: u64,
+    to: u64,
+    grid: Vec<u64>,
+    pr: str,
+    slots: Vec<TableSlot>,
+    /// The slot the paragraph is in.
+    here: u64,
+    /// The cells keep their own properties, wanted widths and all.
+    held: bool = false,
+}
+
+priv fn merge_of(pr: str) -> u8 {
+    let merge = child(pr, "vMerge")
+    if merge.is_empty() { return MERGE_NONE }
+    if (attr_of(merge, "val") ?? "continue") == "restart" { MERGE_RESTART } else { MERGE_GOES_ON }
+}
+
+/// A `w:tcPr` with the given width, columns and vertical merge, and what else it had.
+priv fn shaped_pr(old: str, width: u64, span: u64, merge: u8) -> str {
+    let how = if merge == MERGE_RESTART { "<w:vMerge w:val=\"restart\"/>" } else if merge == MERGE_GOES_ON { "<w:vMerge/>" } else { "" }
+    let plain = cell_pr(width, span, how)
+    let kids = children(old)
+    let first = ""
+    let rest = ""
+    for i in 0..kids.len() {
+        let name = kids[i].name.clone()
+        if name == "tcW" || name == "gridSpan" || name == "vMerge" || name == "hMerge" { continue }
+        let element = old[kids[i].start..kids[i].end].clone()
+        if name == "cnfStyle" { first.push(element) } else { rest.push(element) }
+    }
+    if first.is_empty() && rest.is_empty() { return plain }
+    let inside = plain["<w:tcPr>".len()..plain.len() - "</w:tcPr>".len()].clone()
+    "<w:tcPr>${first}${inside}${rest}</w:tcPr>"
+}
+
+priv fn Editor.open_table(e: Editor, p: u64) -> Option<OpenTable> {
+    let .Some(table) = e.table_at(p) else { return .None }
+    let (from, to) = e.table_range(p)
+    let slots: Vec<TableSlot> = []
+    let here: u64 = 0
+    let done: u64 = 0
+    for i in from..to {
+        let number = e.cell(i)
+        if number != done {
+            done = number
+            let cell = number - 1
+            let pr = e.sheet.tables.cells[cell].pr.clone()
+            slots.push(TableSlot { row: e.sheet.tables.cells[cell].row, col: e.sheet.tables.cells[cell].col, span: e.sheet.tables.cells[cell].span, merge: merge_of(pr), pr: move pr, like: i })
+        }
+        slots[slots.len() - 1].paras.push(i)
+        if i == p { here = slots.len() - 1 }
+    }
+    .Some(OpenTable { from: from, to: to, grid: e.sheet.tables.list[table].grid.clone(), pr: e.sheet.tables.list[table].pr.clone(), slots: move slots, here: here })
+}
+
+/// Puts the table of `open` in place of the old one and leaves the caret at the start of
+/// slot `caret`, or on the paragraph it was on when `keep` is one of them.
+priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Option<u64>) {
+    let table = e.sheet.tables.list.len()
+    e.sheet.tables.list.push(Table { grid: open.grid.clone(), pr: open.pr.clone() })
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..open.from {
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    let at: u64 = open.from
+    let kept = false
+    for k in 0..open.slots.len() {
+        let slot = copy_table_slot(open.slots[k])
+        let width = span_of(open.grid, slot.col, slot.span)
+        let cell = e.sheet.tables.add_cell(Cell { table: table, row: slot.row, col: slot.col, span: slot.span, pr: if open.held { slot.pr.clone() } else { shaped_pr(slot.pr, width, slot.span, slot.merge) } })
+        if k == caret && !kept { at = paragraphs.len() }
+        let blank = slot.paras.is_empty()
+        let count = if blank { 1 } else { slot.paras.len() }
+        for n in 0..count {
+            let old = if blank { slot.like } else { slot.paras[n] }
+            let next = ParaFormat { style: e.style_of(old), rest: e.paras[e.props[old].to_u64()].rest.clone(), cell: cell, control: e.control(old) }
+            let prop = intern_para(mut e.paras, move next)
+            if blank {
+                paragraphs.push("")
+                let marks: Vec<u32> = []
+                marks.push(0u32)
+                styles.push(move marks)
+            } else {
+                if keep is .Some(wanted) && wanted == old {
+                    at = paragraphs.len()
+                    kept = true
+                }
+                paragraphs.push(e.paragraphs[old].clone())
+                styles.push(e.styles[old].clone())
+            }
+            props.push(prop)
+        }
+    }
+    // A table with no cell left is gone; a document keeps at least one paragraph.
+    if open.slots.is_empty() && open.to - open.from == e.paragraphs.len() {
+        paragraphs.push("")
+        let marks: Vec<u32> = []
+        marks.push(0u32)
+        styles.push(move marks)
+        props.push(0u32)
+    }
+    for i in open.to..e.paragraphs.len() {
+        paragraphs.push(e.paragraphs[i].clone())
+        styles.push(e.styles[i].clone())
+        props.push(e.props[i])
+    }
+    if at >= paragraphs.len() { at = paragraphs.len() - 1 }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    let off = if kept && e.caret.off <= e.paragraphs[at].len() { e.caret.off } else { 0 }
+    e.go(e.uncovered(Pos { para: at, off: off }, true))
+}
+
+// ---------- rows of slots
+
+/// The first slot of each row, and one past the last.
+priv fn row_starts(slots: Vec<TableSlot>) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    for i in 0..slots.len() {
+        if i == 0 || slots[i - 1].row != slots[i].row { starts.push(i) }
+    }
+    starts.push(slots.len())
+    move starts
+}
+
+priv fn row_index(starts: Vec<u64>, slot: u64) -> u64 {
+    let r: u64 = 0
+    while r + 2 < starts.len() && starts[r + 1] <= slot { r += 1 }
+    r
+}
+
+/// The slot of row `r` that starts in column `col`.
+priv fn slot_at(slots: Vec<TableSlot>, starts: Vec<u64>, r: u64, col: u64) -> Option<u64> {
+    for i in starts[r]..starts[r + 1] {
+        if slots[i].col == col { return .Some(i) }
+    }
+    .None
+}
+
+/// The first row of the merged cell that slot `i` is part of, and one past its last.
+priv fn tall_cell(slots: Vec<TableSlot>, starts: Vec<u64>, i: u64) -> (u64, u64) {
+    let r = row_index(starts, i)
+    let col = slots[i].col
+    let top = r
+    let on = i
+    while top > 0 && slots[on].merge == MERGE_GOES_ON {
+        let .Some(above) = slot_at(slots, starts, top - 1, col) else { break }
+        if slots[above].merge == MERGE_NONE { break }
+        on = above
+        top -= 1
+    }
+    let end = r + 1
+    if slots[i].merge != MERGE_NONE {
+        while end + 1 < starts.len() {
+            let .Some(below) = slot_at(slots, starts, end, col) else { break }
+            if slots[below].merge != MERGE_GOES_ON { break }
+            end += 1
+        }
+    }
+    (top, end)
+}
+
+// ---------- rows
+
+/// A new row above or below the caret's, with the same cells.
+pub fn Editor.add_row(mut e: Editor, above: bool) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint(false)
+    let starts = row_starts(open.slots)
+    let r = row_index(starts, open.here)
+    let id = e.sheet.tables.rows.len()
+    e.sheet.tables.rows.push(e.sheet.tables.rows[open.slots[open.here].row].clone())
+    let fresh: Vec<TableSlot> = []
+    for i in starts[r]..starts[r + 1] {
+        let col = open.slots[i].col
+        // Inside a merged cell the new row is merged into it too.
+        let goes_on = if above {
+            open.slots[i].merge == MERGE_GOES_ON
+        } else {
+            r + 2 < starts.len() && slot_at(open.slots, starts, r + 1, col) is .Some(below) && open.slots[below].merge == MERGE_GOES_ON
+        }
+        fresh.push(TableSlot { row: id, col: col, span: open.slots[i].span, merge: if goes_on { MERGE_GOES_ON } else { MERGE_NONE }, pr: open.slots[i].pr.clone(), like: open.slots[i].like })
+    }
+    let before = if above { starts[r] } else { starts[r + 1] }
+    let slots: Vec<TableSlot> = []
+    for i in 0..open.slots.len() + 1 {
+        if i == before {
+            for k in 0..fresh.len() { slots.push(copy_table_slot(fresh[k])) }
+        }
+        if i < open.slots.len() { slots.push(copy_table_slot(open.slots[i])) }
+    }
+    open.slots = move slots
+    e.lay_table(open, before, .None)
+}
+
+// ---------- columns
+
+/// The widths scaled to take `total` together.
+priv fn fitted(grid: Vec<u64>, total: u64) -> Vec<u64> {
+    let all = span_of(grid, 0, grid.len())
+    let out: Vec<u64> = []
+    let seen: u64 = 0
+    let used: u64 = 0
+    for i in 0..grid.len() {
+        seen += grid[i]
+        let end = if all == 0 { 0 } else { seen * total / all }
+        out.push(end - used)
+        used = end
+    }
+    move out
+}
+
+/// A new column left or right of the caret's cell. The table keeps its width.
+pub fn Editor.add_column(mut e: Editor, left: bool) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    if open.grid.len() >= MOST_COLUMNS { return }
+    e.checkpoint(false)
+    let col = open.slots[open.here].col
+    let b = if left { col } else { col + open.slots[open.here].span }
+    let total = span_of(open.grid, 0, open.grid.len())
+    let grid: Vec<u64> = []
+    for i in 0..open.grid.len() + 1 {
+        if i == b { grid.push(open.grid[col]) }
+        if i < open.grid.len() { grid.push(open.grid[i]) }
+    }
+    open.grid = fitted(grid, total)
+    let starts = row_starts(open.slots)
+    let slots: Vec<TableSlot> = []
+    let keep = open.slots[open.here].paras[0]
+    for r in 0..starts.len() - 1 {
+        // A cell that reaches over the new column's place grows over it.
+        let placed = false
+        for i in starts[r]..starts[r + 1] {
+            let slot = copy_table_slot(open.slots[i])
+            if slot.col < b && b < slot.col + slot.span {
+                slot.span += 1
+                placed = true
+            } else if slot.col >= b {
+                if !placed {
+                    slots.push(TableSlot { row: slot.row, col: b, span: 1, merge: MERGE_NONE, pr: "", like: slot.like })
+                    placed = true
+                }
+                slot.col += 1
+            }
+            slots.push(move slot)
+        }
+        if !placed {
+            let last = starts[r + 1] - 1
+            if open.slots[last].col + open.slots[last].span == b {
+                slots.push(TableSlot { row: open.slots[last].row, col: b, span: 1, merge: MERGE_NONE, pr: "", like: open.slots[last].paras[open.slots[last].paras.len() - 1] })
+            }
+        }
+    }
+    open.slots = move slots
+    e.lay_table(open, 0, .Some(keep))
+}
+
+/// Removes the columns of the caret's cell. A wider merged cell keeps its text and shrinks.
+pub fn Editor.remove_column(mut e: Editor) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint(false)
+    let c0 = open.slots[open.here].col
+    let c1 = c0 + open.slots[open.here].span
+    let total = span_of(open.grid, 0, open.grid.len())
+    let grid: Vec<u64> = []
+    for i in 0..open.grid.len() {
+        if i < c0 || i >= c1 { grid.push(open.grid[i]) }
+    }
+    let slots: Vec<TableSlot> = []
+    for i in 0..open.slots.len() {
+        let slot = copy_table_slot(open.slots[i])
+        let end = slot.col + slot.span
+        let low = if slot.col > c0 { slot.col } else { c0 }
+        let high = if end < c1 { end } else { c1 }
+        if high > low { slot.span -= high - low }
+        if slot.span == 0 { continue }
+        if slot.col >= c1 { slot.col -= c1 - c0 } else if slot.col > c0 { slot.col = c0 }
+        slots.push(move slot)
+    }
+    open.grid = fitted(grid, total)
+    open.slots = move slots
+    // The caret goes to the table's first cell.
+    e.lay_table(open, 0, .None)
+}
+
+// ---------- merging and splitting
+
+/// True when the selection runs from one cell of a table into another.
+pub fn Editor.can_merge(e: Editor) -> bool {
+    let a = e.anchor.para
+    let b = e.caret.para
+    e.table_at(a) is .Some(x) && e.table_at(b) is .Some(y) && x == y && e.cell(a) != e.cell(b)
+}
+
+/// Makes one cell of the rectangle of cells the selection spans, with all their text.
+pub fn Editor.merge_cells(mut e: Editor) {
+    if !e.can_merge() { return }
+    let other = e.cell(e.anchor.para)
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let starts = row_starts(open.slots)
+    let there: u64 = open.here
+    for i in 0..open.slots.len() {
+        if e.cell(open.slots[i].paras[0]) == other { there = i }
+    }
+    let ra = row_index(starts, open.here)
+    let rb = row_index(starts, there)
+    let r0 = if ra < rb { ra } else { rb }
+    let r1 = (if ra < rb { rb } else { ra }) + 1
+    let lo = open.slots[open.here].col
+    let hi = lo + open.slots[open.here].span
+    if open.slots[there].col < lo { lo = open.slots[there].col }
+    if open.slots[there].col + open.slots[there].span > hi { hi = open.slots[there].col + open.slots[there].span }
+    // Grow until no cell sticks out of the rectangle.
+    let grew = true
+    while grew {
+        grew = false
+        for i in 0..open.slots.len() {
+            let (top, end) = tall_cell(open.slots, starts, i)
+            let left = open.slots[i].col
+            let right = left + open.slots[i].span
+            if end <= r0 || top >= r1 || right <= lo || left >= hi { continue }
+            if top < r0 || end > r1 || left < lo || right > hi { grew = true }
+            if top < r0 { r0 = top }
+            if end > r1 { r1 = end }
+            if left < lo { lo = left }
+            if right > hi { hi = right }
+        }
+    }
+    let .Some(first) = slot_at(open.slots, starts, r0, lo) else { return }
+    e.checkpoint(false)
+    let text: Vec<u64> = []
+    for i in starts[r0]..starts[r1] {
+        if open.slots[i].col < lo || open.slots[i].col >= hi { continue }
+        for n in 0..open.slots[i].paras.len() {
+            let p = open.slots[i].paras[n]
+            if !e.paragraphs[p].is_empty() { text.push(p) }
+        }
+    }
+    let slots: Vec<TableSlot> = []
+    let caret: u64 = 0
+    for i in 0..open.slots.len() {
+        let slot = copy_table_slot(open.slots[i])
+        let r = row_index(starts, i)
+        if r < r0 || r >= r1 || slot.col < lo || slot.col >= hi {
+            slots.push(move slot)
+        } else if slot.col == lo {
+            slot.span = hi - lo
+            if r == r0 {
+                slot.merge = if r1 - r0 > 1 { MERGE_RESTART } else { MERGE_NONE }
+                if !text.is_empty() { slot.paras = text.clone() }
+                caret = slots.len()
+            } else {
+                slot.merge = MERGE_GOES_ON
+                let none: Vec<u64> = []
+                slot.paras = move none
+            }
+            slots.push(move slot)
+        }
+    }
+    let _ = first
+    open.slots = move slots
+    e.lay_table(open, caret, .None)
+}
+
+/// Splits the caret's cell: a merged one back into the cells it was made of, any other
+/// into two side by side.
+pub fn Editor.split_cell(mut e: Editor) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let starts = row_starts(open.slots)
+    let (top, end) = tall_cell(open.slots, starts, open.here)
+    let col = open.slots[open.here].col
+    let span = open.slots[open.here].span
+    let merged = span > 1 || end - top > 1
+    if !merged && open.grid.len() >= MOST_COLUMNS { return }
+    e.checkpoint(false)
+    let slots: Vec<TableSlot> = []
+    let caret: u64 = 0
+    if merged {
+        let .Some(first) = slot_at(open.slots, starts, top, col) else { return }
+        // A paragraph for each cell, and the rest in the last.
+        let text = open.slots[first].paras.clone()
+        let cells = (end - top) * span
+        let next: u64 = 0
+        let made: u64 = 0
+        for i in 0..open.slots.len() {
+            let r = row_index(starts, i)
+            if r < top || r >= end || open.slots[i].col != col {
+                slots.push(copy_table_slot(open.slots[i]))
+                continue
+            }
+            for c in 0..span {
+                let slot = TableSlot { row: open.slots[i].row, col: col + c, span: 1, merge: MERGE_NONE, pr: open.slots[i].pr.clone(), like: open.slots[first].like }
+                made += 1
+                while next < text.len() {
+                    slot.paras.push(text[next])
+                    next += 1
+                    if made < cells { break }
+                }
+                if r == top && c == 0 { caret = slots.len() }
+                slots.push(move slot)
+            }
+        }
+    } else {
+        let half = open.grid[col] / 2
+        let grid: Vec<u64> = []
+        for i in 0..open.grid.len() {
+            if i == col {
+                grid.push(half)
+                grid.push(open.grid[i] - half)
+            } else {
+                grid.push(open.grid[i])
+            }
+        }
+        open.grid = move grid
+        for i in 0..open.slots.len() {
+            let slot = copy_table_slot(open.slots[i])
+            if i == open.here {
+                caret = slots.len()
+                let row = slot.row
+                let like = slot.like
+                let pr = slot.pr.clone()
+                slots.push(move slot)
+                slots.push(TableSlot { row: row, col: col + 1, span: 1, merge: MERGE_NONE, pr: move pr, like: like })
+                continue
+            }
+            if slot.col > col {
+                slot.col += 1
+            } else if slot.col + slot.span > col {
+                slot.span += 1
+            }
+            slots.push(move slot)
+        }
+    }
+    open.slots = move slots
+    e.lay_table(open, caret, .None)
+}
+
+// ---------- sizes
+
+/// Moves the border after `boundary` columns of the table at paragraph `p` by `delta`.
+/// Between two columns the one grows as the other shrinks; the last border changes the
+/// table's width, as dragging it in Word does.
+pub fn Editor.move_column_border(mut e: Editor, p: u64, boundary: u64, delta: i64) {
+    let .Some(open) = e.open_table(p) else { return }
+    if boundary == 0 || boundary > open.grid.len() { return }
+    let left = open.grid[boundary - 1].to_i64()
+    let least = LEAST_COLUMN.to_i64()
+    let by = delta
+    if left + by < least { by = least - left }
+    if boundary < open.grid.len() && open.grid[boundary].to_i64() - by < least { by = open.grid[boundary].to_i64() - least }
+    if by == 0 { return }
+    e.checkpoint(false)
+    open.grid[boundary - 1] = (left + by).to_u64()
+    if boundary < open.grid.len() { open.grid[boundary] = (open.grid[boundary].to_i64() - by).to_u64() }
+    let caret = e.caret
+    let keep: Option<u64> = if caret.para >= open.from && caret.para < open.to { .Some(caret.para) } else { .None }
+    e.lay_table(open, 0, keep)
+}
+
+/// The height a row's properties ask for, in twentieths of a point (0 for none), and
+/// whether the row is to be exactly that.
+pub fn row_height(row: str) -> (u64, bool) {
+    let found: Option<u64> = try row.find("trHeight")
+    let .Some(at) = found else { return (0, false) }
+    let from = at
+    while from > 0 && row.byte(from) != '<' { from -= 1 }
+    let to = at
+    while to + 1 < row.len() && row.byte(to) != '>' { to += 1 }
+    let element = row[from..to + 1].clone()
+    let value: Option<u64> = try std.num.parse_u64(attr_of(element, "val") ?? "0")
+    (value ?? 0, (attr_of(element, "hRule") ?? "") == "exact")
+}
+
+/// A row's `w:tblPrEx` and `w:trPr` with its height set.
+priv fn with_height(row: str, height: u64) -> str {
+    let (_, exact) = row_height(row)
+    let rule = if exact { " w:hRule=\"exact\"" } else { "" }
+    let element = "<w:trHeight w:val=\"${height}\"${rule}/>"
+    let out = ""
+    let done = false
+    let parts = children("<w:tr>${row}</w:tr>")
+    let whole = "<w:tr>${row}</w:tr>"
+    for i in 0..parts.len() {
+        let part = whole[parts[i].start..parts[i].end].clone()
+        if parts[i].name != "trPr" {
+            out.push(part)
+            continue
+        }
+        let inside = children(part)
+        let body = ""
+        for k in 0..inside.len() {
+            if inside[k].name != "trHeight" { body.push(part[inside[k].start..inside[k].end]) }
+        }
+        out.push("<w:trPr>${body}${element}</w:trPr>")
+        done = true
+    }
+    if !done { out.push("<w:trPr>${element}</w:trPr>") }
+    out
+}
+
+/// Makes the row of paragraph `p` at least `height` high (exactly, if it was exact).
+pub fn Editor.set_row_height(mut e: Editor, p: u64, height: u64) {
+    let .Some(open) = e.open_table(p) else { return }
+    e.checkpoint(false)
+    let old = open.slots[open.here].row
+    let id = e.sheet.tables.rows.len()
+    e.sheet.tables.rows.push(with_height(e.sheet.tables.rows[old], height))
+    for i in 0..open.slots.len() {
+        if open.slots[i].row == old { open.slots[i].row = id }
+    }
+    let caret = e.caret
+    let keep: Option<u64> = if caret.para >= open.from && caret.para < open.to { .Some(caret.para) } else { .None }
+    e.lay_table(open, open.here, keep)
+}
+
+// ---------- fitting the page (docs/evidence/experiment_table_refit.ps1)
+
+/// What Word leaves an empty cell when it shrinks a table, in twentieths of a point.
+priv const LEAST_FITTED: u64 = 222
+
+/// The columns `wanted` in `room`: as they are when they fit, otherwise each gives up a
+/// share of the excess by how much it is above the least.
+pub fn squeezed(wanted: Vec<u64>, room: u64) -> Vec<u64> {
+    let all = span_of(wanted, 0, wanted.len())
+    if all <= room { return wanted.clone() }
+    let slack: u64 = 0
+    for i in 0..wanted.len() {
+        if wanted[i] > LEAST_FITTED { slack += wanted[i] - LEAST_FITTED }
+    }
+    let excess = if all - room < slack { all - room } else { slack }
+    let out: Vec<u64> = []
+    let seen: u64 = 0
+    let taken: u64 = 0
+    for i in 0..wanted.len() {
+        if wanted[i] > LEAST_FITTED { seen += wanted[i] - LEAST_FITTED }
+        let upto = if slack == 0 { 0 } else { excess * seen / slack }
+        out.push(wanted[i] - (upto - taken))
+        taken = upto
+    }
+    move out
+}
+
+/// The widths the cells ask for, and the grid's where no single cell says.
+priv fn wanted_widths(open: OpenTable) -> Vec<u64> {
+    let out = open.grid.clone()
+    for i in 0..open.slots.len() {
+        let col = open.slots[i].col
+        if open.slots[i].span != 1 || col >= out.len() { continue }
+        let width = child(open.slots[i].pr, "tcW")
+        if (attr_of(width, "type") ?? "dxa") == "dxa" && (attr_u64(width, "w") ?? 0) > 0 { out[col] = (attr_u64(width, "w") ?? 0) }
+    }
+    move out
+}
+
+/// Fits the table at paragraph `p` to text that had `before` room and now has `room`. As
+/// in Word, a fixed layout and a width in points stay, a percentage follows the text, and
+/// an automatic width shrinks to the text and grows back to what its cells ask for.
+priv fn Editor.fit_table(mut e: Editor, p: u64, before: u64, room: u64) {
+    let .Some(open) = e.open_table(p) else { return }
+    if (attr_of(child(open.pr, "tblLayout"), "type") ?? "") == "fixed" { return }
+    let width = child(open.pr, "tblW")
+    let kind = if width.is_empty() { "auto" } else { attr_of(width, "type") ?? "dxa" }
+    let have = span_of(open.grid, 0, open.grid.len())
+    let grid: Vec<u64> = []
+    if kind == "pct" && (attr_u64(width, "w") ?? 0) > 0 {
+        // In fiftieths of a percent.
+        grid = fitted(open.grid, room * (attr_u64(width, "w") ?? 0) / 5000)
+    } else if kind == "auto" || kind == "nil" {
+        let indent = (attr_u64(child(open.pr, "tblInd"), "w") ?? 0)
+        if indent >= room || indent >= before { return }
+        let line = room - indent
+        // A table that neither sticks out nor filled the line stays as it is.
+        if have <= line && have + 20 < before - indent { return }
+        grid = squeezed(wanted_widths(open), line)
+        if have <= line && span_of(grid, 0, grid.len()) < have { return }
+    } else {
+        return
+    }
+    if span_of(grid, 0, grid.len()) == have { return }
+    open.grid = move grid
+    open.held = true
+    let caret = e.caret
+    let anchor = e.anchor
+    e.lay_table(open, 0, .None)
+    e.caret = caret
+    e.anchor = anchor
+}
+
+/// Fits the tables among the paragraphs `from..to`. The caller has made the undo step.
+pub fn Editor.fit_tables(mut e: Editor, from: u64, to: u64, before: u64, room: u64) {
+    if before == room { return }
+    let p = from
+    while p < to {
+        if e.table_at(p) is .None {
+            p += 1
+            continue
+        }
+        let (_, end) = e.table_range(p)
+        e.fit_table(p, before, room)
+        p = end
+    }
+}
+
+// ---------- the caret and merged cells (docs/evidence/experiment_merged_caret.ps1)
+
+/// True when paragraph `p` is in a cell merged from above, which Word never puts the caret in.
+pub fn Editor.covered(e: Editor, p: u64) -> bool {
+    let number = e.cell(p)
+    number != 0 && merge_of(e.sheet.tables.cells[number - 1].pr) == MERGE_GOES_ON
+}
+
+/// The last paragraph of the cell that the covered paragraph `p` is merged into.
+pub fn Editor.merged_head(e: Editor, p: u64) -> u64 {
+    if !e.covered(p) { return p }
+    let cell = e.cell(p) - 1
+    let table = e.sheet.tables.cells[cell].table
+    let col = e.sheet.tables.cells[cell].col
+    let q = p
+    while q > 0 && e.table_at(q - 1) is .Some(t) && t == table {
+        q -= 1
+        if e.sheet.tables.cells[e.cell(q) - 1].col == col && !e.covered(q) { return q }
+    }
+    p
+}
+
+/// `at`, or when it is in a covered cell the next place on, or back, that is not.
+pub fn Editor.uncovered(e: Editor, at: Pos, forward: bool) -> Pos {
+    if !e.covered(at.para) { return at }
+    let p = at.para
+    if forward {
+        while p + 1 < e.paragraphs.len() && e.covered(p) { p += 1 }
+        if !e.covered(p) { return Pos { para: p, off: 0 } }
+    }
+    while p > 0 && e.covered(p) { p -= 1 }
+    if e.covered(p) { return at }
+    Pos { para: p, off: e.paragraphs[p].len() }
+}

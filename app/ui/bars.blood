@@ -1,0 +1,82 @@
+namespace redink
+
+// The bars under the ribbon that ask for something: tab stops, margins, a link, a comment.
+
+/// Word's Tabs dialog as a bar above the pages.
+fn tabs_bar(s: State, mut v: ui.View<Msg>, mut hint: str, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let font = ui.Font.sized(12.0, VIEW_FACE)
+    v.row("tabbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 3.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("l", "Stop at:", ui.Sizing.Fixed { pt: 50.0 }, ui.Sizing.Hug, ink)
+        v.field("at", "inches", s.stops.text.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 48.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.TabText { text: text } })
+        let kinds: [str; 5] = ["Left", "Center", "Right", "Decimal", "Bar"]
+        let kind_keys: [str; 5] = ["k0", "k1", "k2", "k3", "k4"]
+        v.rect("gap1", sized_box(8.0, 1.0))
+        for i in 0..5u64 {
+            let n = i.to_u32().to_u8()
+            worded(mut v, mut hint, kind_keys[i].clone(), "Alignment", kinds[i].clone(), if i == 3 { 58.0 } else { 46.0 }, s.stops.kind == n, font, Msg.Tabs { what: TABS_KIND + n, page: page })
+        }
+        v.text_box("le", "Leader:", ui.Sizing.Fixed { pt: 52.0 }, ui.Sizing.Hug, ink)
+        let leads: [str; 6] = ["None", "....", "----", "____", "Heavy", "\u{b7}\u{b7}\u{b7}"]
+        let lead_keys: [str; 6] = ["e0", "e1", "e2", "e3", "e4", "e5"]
+        for i in 0..6u64 {
+            let n = i.to_u32().to_u8()
+            worded(mut v, mut hint, lead_keys[i].clone(), "Leader", leads[i].clone(), if i == 4 { 46.0 } else { 38.0 }, s.stops.lead == n, font, Msg.Tabs { what: TABS_LEAD + n, page: page })
+        }
+        v.rect("gap2", sized_box(8.0, 1.0))
+        v.button("set", "Set", Msg.Tabs { what: TABS_SET, page: page })
+        v.button("clear", "Clear", Msg.Tabs { what: TABS_CLEAR, page: page })
+        v.button("all", "Clear All", Msg.Tabs { what: TABS_CLEAR_ALL, page: page })
+        v.button("close", "Close", Msg.Tabs { what: TABS_CLOSE, page: page })
+    }
+}
+
+/// Word's Page Setup margins as a bar above the pages.
+fn margins_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let names: [str; 6] = ["Top:", "Bottom:", "Left:", "Right:", "Header:", "Footer:"]
+    let keys: [str; 6] = ["m0", "m1", "m2", "m3", "m4", "m5"]
+    let labels: [str; 6] = ["l0", "l1", "l2", "l3", "l4", "l5"]
+    v.row("marginbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..s.margins.text.len() {
+            v.text_box(labels[i].clone(), names[i].clone(), ui.Sizing.Fixed { pt: 52.0 }, ui.Sizing.Hug, ink)
+            v.field(keys[i].clone(), names[i].clone(), s.margins.text[i].clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 56.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.MarginText { which: i, text: text } })
+        }
+        v.button("ok", "OK", Msg.MarginsOk { page: page })
+        v.button("cancel", "Cancel", Msg.MarginsCancel { page: page })
+    }
+}
+
+/// Word's Insert Hyperlink dialog as a bar above the pages.
+fn link_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    v.row("linkbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("a", "Address:", ui.Sizing.Fixed { pt: 56.0 }, ui.Sizing.Hug, ink)
+        v.field("address", "Address", s.link.url.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 300.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.LinkUrl { text: text } })
+        v.text_box("t", "Text:", ui.Sizing.Fixed { pt: 36.0 }, ui.Sizing.Hug, ink)
+        v.field("text", "Text to show", s.link.text.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 220.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.LinkText { text: text } })
+        v.button("ok", "OK", Msg.LinkOk { page: page })
+        v.button("remove", "Remove Link", Msg.LinkRemove { page: page })
+        v.button("cancel", "Cancel", Msg.LinkCancel { page: page })
+    }
+}
+
+/// Where a comment or a note is typed, above the pages.
+fn comment_bar(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let ink = v.style(ui.Style { color: .Some(grey(230u8)), font: ui.Font.sized(13.0, VIEW_FACE) })
+    let name: str = match s.comment.mode {
+        2u8 => "Edit comment:",
+        3u8 => "Reply:",
+        4u8 => "Footnote:",
+        5u8 => "Endnote:",
+        6u8 => "Edit note:",
+        _ => "New comment:",
+    }
+    let hint_text: str = if s.comment.mode >= FOOTNOTE_NEW { "Note" } else { "Comment" }
+    v.row("commentbar", ui.Box { h: ui.Sizing.Fixed { pt: ASK_H }, gap: 8.0, align: ui.Align.Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("l", name, ui.Sizing.Fixed { pt: 100.0 }, ui.Sizing.Hug, ink)
+        v.field("comment", hint_text, s.comment.draft.clone(), ui.FieldSpec { w: ui.Sizing.Fixed { pt: 520.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }, { move text => Msg.CommentTyped { text: text } })
+        v.button("ok", "OK", Msg.CommentOk { page: page })
+        v.button("cancel", "Cancel", Msg.CommentCancel { page: page })
+    }
+}

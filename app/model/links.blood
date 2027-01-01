@@ -1,0 +1,251 @@
+namespace redink
+
+// Hyperlinks (ECMA-376 17.16.22). A document keeps its links in a list, and the format of
+// each linked byte says which one it belongs to, so that editing, copying and Undo carry
+// links without rules of their own.
+
+pub struct Link {
+    /// Where it goes: an address, or "#name" for a bookmark of this document.
+    pub url: str = "",
+    /// The `w:hyperlink` start tag, as read or as RedInk makes it.
+    pub open: str = "",
+    /// The relationship that holds the address, empty for a bookmark.
+    pub rid: str = "",
+}
+
+/// A bookmark and the paragraph it was in when the file was opened.
+pub struct Bookmark {
+    pub name: str = "",
+    pub para: u64 = 0,
+}
+
+/// What tells link number `n` apart, empty for none.
+pub fn link_key(links: Vec<Link>, n: u64) -> str {
+    if n == 0 || n > links.len() { return "" }
+    links[n - 1].open.clone()
+}
+
+pub const LINK_STYLE_ID: str = "Hyperlink"
+
+/// A number made from the address, so that the same address gets the same relationship.
+priv fn hashed(text: str) -> u64 {
+    let out: u64 = 1469598103
+    for i in 0..text.len() { out = (out * 131 + text.byte(i).to_u64()) % 1000000007 }
+    out
+}
+
+/// A new link to `url`, which is an address or "#name".
+pub fn new_link(url: str) -> Link {
+    if url.starts_with("#") {
+        let name = xml_escape(url[1..url.len()].clone())
+        return Link { url: url.clone(), open: "<w:hyperlink w:anchor=\"${name}\" w:history=\"1\">" }
+    }
+    let number = hashed(url)
+    let rid = "rIdLink${number}"
+    Link { url: url.clone(), open: "<w:hyperlink r:id=\"${rid}\" w:history=\"1\">", rid: rid.clone() }
+}
+
+/// The number of the link to `url` in the list, adding it when it is new.
+pub fn link_number(mut links: Vec<Link>, url: str) -> u64 {
+    for i in 0..links.len() {
+        if links[i].url == url { return i + 1 }
+    }
+    links.push(new_link(url))
+    links.len()
+}
+
+/// The address a person typed, as a link stores it; empty when there is none.
+pub fn typed_address(text: str) -> str {
+    let url = text.trim().clone()
+    if url.is_empty() { return "" }
+    if url.starts_with("#") || url.contains("://") || url.starts_with("mailto:") { return move url }
+    if url.contains("@") && !url.contains("/") { return "mailto:${url}" }
+    "http://${url}"
+}
+
+/// True when `url` starts with `scheme`, whatever its capitals.
+pub fn has_scheme(url: str, scheme: str) -> bool {
+    url.len() >= scheme.len() && url.is_char_boundary(scheme.len()) && std.text.eq_ignore_ascii_case(url[0..scheme.len()], scheme)
+}
+
+/// True for an address RedInk asks the system to open.
+pub fn opens_outside(url: str) -> bool { has_scheme(url, "http://") || has_scheme(url, "https://") || has_scheme(url, "mailto:") }
+
+/// `value` of an XML attribute with its entities written out.
+pub fn unescaped(value: str) -> str {
+    let data = std.bytes.of_str(value)
+    xml.decode(data.view_of())
+}
+
+/// The link of the character at `off` in paragraph `p`, 0 for none.
+pub fn Editor.link_at(e: Editor, p: u64, off: u64) -> u64 {
+    if p >= e.paragraphs.len() || off >= e.paragraphs[p].len() { return 0 }
+    e.formats[e.styles[p][off].to_u64()].link
+}
+
+/// The address of link number `n`, empty for none.
+pub fn Editor.address(e: Editor, n: u64) -> str {
+    if n == 0 || n > e.sheet.links.len() { return "" }
+    e.sheet.links[n - 1].url.clone()
+}
+
+/// The link the caret is in or beside, and the bytes of the paragraph it covers.
+pub fn Editor.link_around(e: Editor) -> (u64, u64, u64) {
+    let p = e.caret.para
+    let at = e.caret.off
+    let n = e.link_at(p, at)
+    if n == 0 && at > 0 {
+        at = prev_off(e.paragraphs[p], at)
+        n = e.link_at(p, at)
+    }
+    if n == 0 { return (0, 0, 0) }
+    let lo = at
+    while lo > 0 && e.link_at(p, lo - 1) == n { lo -= 1 }
+    let hi = at
+    while hi < e.paragraphs[p].len() && e.link_at(p, hi) == n { hi += 1 }
+    (n, lo, hi)
+}
+
+/// `format` pointing to link `n`, with the look of a link, or with 0 without either.
+priv fn Editor.linked_format(mut e: Editor, format: u32, n: u64) -> u32 {
+    let old = format.to_u64()
+    let next = e.formats[old].clone()
+    next.rpr = with_link_style(e.formats[old].rpr, n != 0)
+    next.link = n
+    intern(mut e.formats, move next)
+}
+
+/// What is typed at either end of a link is not part of it; inside it, it is.
+pub fn Editor.outside_links(mut e: Editor, format: u32) -> u32 {
+    let link = e.formats[format.to_u64()].link
+    if link == 0 || e.has_selection() { return format }
+    let p = e.caret.para
+    let off = e.caret.off
+    if off > 0 && e.link_at(p, off - 1) == link && e.link_at(p, off) == link { return format }
+    e.linked_format(format, 0)
+}
+
+priv fn Editor.link_range(mut e: Editor, p: u64, lo: u64, hi: u64, n: u64) {
+    let row = e.styles[p].clone()
+    for k in lo..hi { row[k] = e.linked_format(row[k], n) }
+    e.styles[p] = move row
+}
+
+priv fn Editor.with_link_look(mut e: Editor) {
+    if e.sheet.find(LINK_STYLE_ID) is .Some(_) { return }
+    let ours = builtin_sheet()
+    if ours.find(LINK_STYLE_ID) is .Some(at) { e.sheet.list.push(ours.list[at].clone()) }
+}
+
+/// Makes the selection, or the link the caret is in, go to `url`. `label` is the text to
+/// show: what is there when it is empty, or the address itself with nothing selected.
+pub fn Editor.set_link(mut e: Editor, url: str, label: str) {
+    if url.is_empty() { return }
+    e.with_link_look()
+    if !e.has_selection() {
+        let (old, lo, hi) = e.link_around()
+        if old != 0 {
+            e.anchor = Pos { para: e.caret.para, off: lo }
+            e.caret = Pos { para: e.caret.para, off: hi }
+        }
+    }
+    let shown = if e.has_selection() { e.selected_text() } else { "" }
+    let wanted = if !label.is_empty() { label.clone() } else if !shown.is_empty() { shown.clone() } else { url.clone() }
+    let number = link_number(mut e.sheet.links, url)
+    if wanted != shown {
+        // New text takes the formatting of what it replaces, as one step to undo.
+        let text = clean_line(wanted)
+        e.insert(text)
+        let at = e.caret
+        e.link_range(at.para, at.off - text.len(), at.off, number)
+        return
+    }
+    e.checkpoint(false)
+    let (from, to) = e.ordered()
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        e.link_range(p, lo, hi, number)
+    }
+}
+
+/// An address or a label on one line.
+priv fn clean_line(text: str) -> str { text.replace("\r", "").replace("\n", " ").replace("\t", " ") }
+
+/// Takes the links out of the selection, or the one the caret is in.
+pub fn Editor.remove_link(mut e: Editor) {
+    if !e.has_selection() {
+        let (n, lo, hi) = e.link_around()
+        if n == 0 { return }
+        e.checkpoint(false)
+        e.link_range(e.caret.para, lo, hi, 0)
+        return
+    }
+    e.checkpoint(false)
+    let (from, to) = e.ordered()
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        e.link_range(p, lo, hi, 0)
+    }
+}
+
+/// The address Word's AutoFormat would give a typed word, empty for plain text.
+pub fn address_of_word(word: str) -> str {
+    for scheme in ["http://", "https://", "ftp://", "file://"] {
+        if has_scheme(word, scheme) { return if word.len() > scheme.len() { word.clone() } else { "" } }
+    }
+    if has_scheme(word, "mailto:") { return if word.len() > 7 { word.clone() } else { "" } }
+    if has_scheme(word, "www.") {
+        return if word.len() > 4 && word[4..word.len()].contains(".") { "http://${word}" } else { "" }
+    }
+    let parts = word.split("@")
+    if parts.len() != 2 || parts[0].is_empty() { return "" }
+    let host = parts[1].clone()
+    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("/") { return "" }
+    "mailto:${word}"
+}
+
+/// Turns the address that ends at byte `end` of the caret's paragraph into a link, as
+/// Word does when a space or Enter follows it. It is one step to undo.
+pub fn Editor.autolink(mut e: Editor, end: u64) {
+    let p = e.caret.para
+    let text = e.paragraphs[p].clone()
+    if end > text.len() || !text.is_char_boundary(end) { return }
+    let lo = end
+    while lo > 0 {
+        let before = prev_off(text, lo)
+        let piece = text[before..lo]
+        if piece == " " || piece == "\t" || piece == "\n" || piece == PAGE_BREAK || piece == COLUMN_BREAK || piece == PICTURE { break }
+        lo = before
+    }
+    let hi = end
+    // Brackets, quotes and punctuation around the address are not part of it.
+    let opening: Vec<str> = ["(", "[", "{", "<", "\"", "'", "\u{201c}", "\u{2018}"]
+    let closing: Vec<str> = [".", ",", ";", ":", "!", "?", ")", "]", "}", ">", "\"", "'", "\u{201d}", "\u{2019}"]
+    while lo < hi && opening.contains(text[lo..next_off(text, lo)].clone()) { lo = next_off(text, lo) }
+    while hi > lo && closing.contains(text[prev_off(text, hi)..hi].clone()) { hi = prev_off(text, hi) }
+    let url = address_of_word(text[lo..hi].clone())
+    if url.is_empty() { return }
+    for k in lo..hi {
+        if e.link_at(p, k) != 0 { return }
+    }
+    e.with_link_look()
+    let number = link_number(mut e.sheet.links, url)
+    e.checkpoint(false)
+    e.link_range(p, lo, hi, number)
+}
+
+/// The paragraph a bookmark is in.
+pub fn Editor.bookmark_para(e: Editor, name: str) -> Option<u64> {
+    let mark = "w:name=\"${name}\""
+    for p in 0..e.paragraphs.len() {
+        if e.anchors_of(p).contains(mark) { return .Some(p) }
+    }
+    for i in 0..e.sheet.bookmarks.len() {
+        if e.sheet.bookmarks[i].name != name { continue }
+        let p = e.sheet.bookmarks[i].para
+        return .Some(if p < e.paragraphs.len() { p } else { e.paragraphs.len() - 1 })
+    }
+    .None
+}

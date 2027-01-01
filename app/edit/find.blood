@@ -1,0 +1,354 @@
+namespace redink
+
+// Find and replace. The rules are what Word 16.0 did in docs/evidence/experiment_find.ps1.
+
+@derive(Copy)
+pub struct FindOptions {
+    pub match_case: bool = false,
+    /// Only whole words. Word offers this for a single word only.
+    pub whole: bool = false,
+}
+
+/// One place the text was found, as a selection from `from` to `to`.
+@derive(Copy)
+pub struct Hit {
+    pub from: Pos,
+    pub to: Pos,
+}
+
+/// A paragraph mark while searching and replacing.
+priv const MARK_CODE: u32 = 13
+
+priv const ANY_DIGIT: u32 = 0x110001
+priv const ANY_LETTER: u32 = 0x110002
+priv const ANY_SPACE: u32 = 0x110003
+
+priv fn lower_of(c: u32) -> u32 {
+    if (c >= 65u32 && c <= 90u32) || (c >= 0xC0u32 && c <= 0xDEu32 && c != 0xD7u32) { c + 32u32 } else { c }
+}
+
+priv fn upper_of(c: u32) -> u32 {
+    if (c >= 97u32 && c <= 122u32) || (c >= 0xE0u32 && c <= 0xFEu32 && c != 0xF7u32) { c - 32u32 } else { c }
+}
+
+priv fn is_letter(c: u32) -> bool {
+    let low = lower_of(c)
+    (low >= 97u32 && low <= 122u32)
+        || (c >= 0xC0u32 && c < 0x2000u32 && c != 0xD7u32 && c != 0xF7u32)
+        || (c >= 0x3040u32 && c < 0xFFF0u32)
+}
+
+priv fn is_digit(c: u32) -> bool { c >= 48u32 && c <= 57u32 }
+
+priv fn is_space(c: u32) -> bool { c == 32u32 || c == 9u32 || c == 0xA0u32 }
+
+/// The code a `^` sequence stands for in what is searched, or 0 for none.
+priv fn code_of(c: u32) -> u32 {
+    if c == 't' { 9u32 }
+    else if c == 'p' { MARK_CODE }
+    else if c == 'l' { 10u32 }
+    else if c == 'm' { 12u32 }
+    else if c == '^' { 94u32 }
+    else if c == '#' { ANY_DIGIT }
+    else if c == '$' { ANY_LETTER }
+    else if c == 'w' { ANY_SPACE }
+    else { 0u32 }
+}
+
+priv fn codes(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let code: u32 = c
+        out.push(code)
+    }
+    out
+}
+
+priv fn pattern_of(query: str) -> Vec<u32> {
+    let all = codes(query)
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i] == 94u32 && i + 1 < all.len() && code_of(all[i + 1]) != 0u32 {
+            out.push(code_of(all[i + 1]))
+            i += 2
+        } else {
+            out.push(all[i])
+            i += 1
+        }
+    }
+    out
+}
+
+/// Whether the typed `wanted` finds the text's `got`. As in Word, a typed straight
+/// quote also finds curly ones, a space a no-break space, and a hyphen a no-break one.
+priv fn fits(wanted: u32, got: u32, match_case: bool) -> bool {
+    if wanted == got { return true }
+    if wanted == ANY_DIGIT { return is_digit(got) }
+    if wanted == ANY_LETTER { return is_letter(got) }
+    if wanted == 39u32 { return got == 0x2018u32 || got == 0x2019u32 }
+    if wanted == 34u32 { return got == 0x201Cu32 || got == 0x201Du32 }
+    if wanted == 32u32 { return got == 0xA0u32 }
+    if wanted == 45u32 { return got == 0x2011u32 }
+    !match_case && lower_of(wanted) == lower_of(got)
+}
+
+/// One character of the document, paragraph marks included.
+@derive(Copy)
+priv struct Letter {
+    code: u32,
+    para: u64,
+    off: u64,
+    len: u64,
+}
+
+priv fn letters(paragraphs: Vec<str>) -> Vec<Letter> {
+    let out: Vec<Letter> = []
+    for p in 0..paragraphs.len() {
+        let off: u64 = 0
+        for c in paragraphs[p].chars() {
+            let code: u32 = c
+            let len = std.text.from_scalar(code).len()
+            out.push(Letter { code: code, para: p, off: off, len: len })
+            off += len
+        }
+        out.push(Letter { code: MARK_CODE, para: p, off: off, len: 0 })
+    }
+    out
+}
+
+/// Where the match that starts at letter `at` ends (one past it), or `at` for none.
+priv fn match_end(all: Vec<Letter>, at: u64, pattern: Vec<u32>, match_case: bool) -> u64 {
+    let i = at
+    for k in 0..pattern.len() {
+        // An optional hyphen in the text is as good as not there.
+        while i > at && i < all.len() && all[i].code == 0xADu32 && pattern[k] != 0xADu32 { i += 1 }
+        if i >= all.len() { return at }
+        if pattern[k] == ANY_SPACE {
+            if !is_space(all[i].code) { return at }
+            while i < all.len() && is_space(all[i].code) { i += 1 }
+        } else {
+            if !fits(pattern[k], all[i].code, match_case) { return at }
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn in_word(all: Vec<Letter>, i: u64) -> bool { i < all.len() && (is_letter(all[i].code) || is_digit(all[i].code)) }
+
+/// Every place `query` is found, in order and without overlap. A match that would take
+/// the last paragraph mark is left out.
+pub fn search(paragraphs: Vec<str>, query: str, options: FindOptions) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let pattern = pattern_of(query)
+    if pattern.is_empty() { return out }
+    let one_word = true
+    for k in 0..pattern.len() {
+        if pattern[k] == 32u32 || pattern[k] == ANY_SPACE || pattern[k] == MARK_CODE { one_word = false }
+    }
+    let whole = options.whole && one_word
+    let all = letters(paragraphs)
+    let at: u64 = 0
+    while at < all.len() {
+        let end = match_end(all, at, pattern, options.match_case)
+        if end == at || end >= all.len() || (whole && ((at > 0 && in_word(all, at - 1)) || in_word(all, end))) {
+            at += 1
+            continue
+        }
+        let first = all[at]
+        let last = all[end - 1]
+        let to = if last.code == MARK_CODE { Pos { para: last.para + 1, off: 0 } } else { Pos { para: last.para, off: last.off + last.len } }
+        out.push(Hit { from: Pos { para: first.para, off: first.off }, to: to })
+        at = end
+    }
+    out
+}
+
+/// `search` in the editor's document. A match across table cells is left out, since
+/// replacing it would join them.
+pub fn Editor.find_all(e: Editor, query: str, options: FindOptions) -> Vec<Hit> {
+    let found = search(e.paragraphs, query, options)
+    let out: Vec<Hit> = []
+    for i in 0..found.len() {
+        let hit = found[i]
+        if e.holds_equation(hit.from, hit.to) || e.control(hit.from.para) != e.control(hit.to.para) { continue }
+        let cell = e.cell(hit.from.para)
+        let across = false
+        for p in hit.from.para..hit.to.para + 1 {
+            if e.cell(p) != cell { across = true }
+        }
+        if !across { out.push(hit) }
+    }
+    out
+}
+
+/// The hit at or after `at`, or with `forward` false the one before it, going round at
+/// the ends.
+pub fn hit_from(hits: Vec<Hit>, at: Pos, forward: bool) -> Option<u64> {
+    if hits.is_empty() { return .None }
+    if forward {
+        for i in 0..hits.len() {
+            if !before(hits[i].from, at) { return .Some(i) }
+        }
+        return .Some(0)
+    }
+    let found = hits.len() - 1
+    for i in 0..hits.len() {
+        if before(hits[i].from, at) { found = i }
+    }
+    .Some(found)
+}
+
+/// How the found text was capitalised: 2 all capitals, 1 starting with one, else 0.
+priv fn case_of(found: Vec<u32>) -> u8 {
+    let any = false
+    let all = true
+    for i in 0..found.len() {
+        let c = found[i]
+        if upper_of(c) == lower_of(c) { continue }
+        any = true
+        if c != upper_of(c) { all = false }
+    }
+    if any && all { return 2u8 }
+    if !found.is_empty() && upper_of(found[0]) != lower_of(found[0]) && found[0] == upper_of(found[0]) { 1u8 } else { 0u8 }
+}
+
+/// What goes in for one match. `^&` is the found text; `^p` a new paragraph, returned
+/// as "\r". Unless case had to match, the typed words take the found text's capitals.
+pub fn replacement(with: str, found: str, match_case: bool) -> str {
+    let style = if match_case { 0u8 } else { case_of(codes(found)) }
+    let all = codes(with)
+    let out = ""
+    let first = true
+    let i: u64 = 0
+    while i < all.len() {
+        let c = all[i]
+        i += 1
+        if c == 94u32 && i < all.len() {
+            let next = all[i]
+            let code = if next == 't' { 9u32 } else if next == 'p' { MARK_CODE } else if next == 'l' { 10u32 } else if next == '^' { 94u32 } else { 0u32 }
+            if code != 0u32 {
+                out.push(std.text.from_scalar(code))
+                i += 1
+                continue
+            }
+            if next == '&' {
+                out.push(found)
+                i += 1
+                first = false
+                continue
+            }
+        }
+        let shown = if style == 2u8 || (style == 1u8 && first) { upper_of(c) } else { c }
+        out.push(std.text.from_scalar(shown))
+        first = false
+    }
+    out
+}
+
+/// Puts `text` over the hit, in the formatting of its first character, as Word does.
+/// A paragraph mark that ends the hit goes, and what follows it keeps its own settings.
+priv fn Editor.put_over(mut e: Editor, hit: Hit, text: str) {
+    if e.sheet.tracking {
+        // The match stays as deleted text, and the new text goes after it.
+        e.anchor = hit.from
+        e.caret = hit.to
+        e.drop_selection()
+        let start = e.caret
+        let format = e.typing_format()
+        e.splice(text.replace("\r", " "), format)
+        e.track_new(start, e.caret)
+        return
+    }
+    let from = hit.from
+    let to = hit.to
+    let head = e.paragraphs[from.para][0..from.off].clone()
+    let tail = e.paragraphs[to.para][to.off..e.paragraphs[to.para].len()].clone()
+    let format = bare(mut e.formats, e.styles[from.para][from.off])
+    let lines = text.split("\r")
+    let next: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    let caret = from
+    for i in 0..e.paragraphs.len() {
+        if i < from.para || i > to.para {
+            next.push(e.paragraphs[i].clone())
+            styles.push(e.styles[i].clone())
+            props.push(e.props[i])
+            continue
+        }
+        if i != from.para { continue }
+        for k in 0..lines.len() {
+            let last = k + 1 == lines.len()
+            let row: Vec<u32> = []
+            let line = ""
+            if k == 0 {
+                line.push(head)
+                for n in 0..from.off { row.push(e.styles[from.para][n]) }
+            }
+            line.push(lines[k])
+            for _ in 0..lines[k].len() { row.push(format) }
+            if last {
+                caret = Pos { para: next.len(), off: line.len() }
+                line.push(tail)
+                for n in to.off..e.styles[to.para].len() { row.push(e.styles[to.para][n]) }
+            } else {
+                row.push(format)
+            }
+            next.push(move line)
+            styles.push(move row)
+            props.push(if last { e.props[to.para] } else { e.props[from.para] })
+        }
+    }
+    e.paragraphs = move next
+    e.styles = move styles
+    e.props = move props
+    e.caret = caret
+    e.anchor = caret
+}
+
+priv fn Editor.text_of(e: Editor, hit: Hit) -> str {
+    if hit.from.para == hit.to.para { return e.paragraphs[hit.from.para][hit.from.off..hit.to.off].clone() }
+    let out = e.paragraphs[hit.from.para][hit.from.off..e.paragraphs[hit.from.para].len()].clone()
+    for p in hit.from.para + 1..hit.to.para + 1 {
+        out.push("\r")
+        out.push(if p == hit.to.para { e.paragraphs[p][0..hit.to.off].clone() } else { e.paragraphs[p].clone() })
+    }
+    out
+}
+
+/// The Replace button: when a match is selected it is replaced, and true comes back.
+pub fn Editor.replace_selected(mut e: Editor, query: str, with: str, options: FindOptions) -> bool {
+    let (from, to) = e.ordered()
+    let hits = e.find_all(query, options)
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        if hit.from.para != from.para || hit.from.off != from.off || hit.to.para != to.para || hit.to.off != to.off { continue }
+        let text = replacement(with, e.text_of(hit), options.match_case)
+        e.checkpoint(false)
+        e.pending = .None
+        e.put_over(hit, text)
+        return true
+    }
+    false
+}
+
+/// Replace All, as one step to undo. Returns how many were replaced.
+pub fn Editor.replace_all(mut e: Editor, query: str, with: str, options: FindOptions) -> u64 {
+    let hits = e.find_all(query, options)
+    if hits.is_empty() { return 0 }
+    let caret = e.caret
+    e.checkpoint(false)
+    e.pending = .None
+    // From the end, so that the places still to do stay where they are.
+    for k in 0..hits.len() {
+        let hit = hits[hits.len() - 1 - k]
+        e.put_over(hit, replacement(with, e.text_of(hit), options.match_case))
+    }
+    let para = if caret.para < e.paragraphs.len() { caret.para } else { e.paragraphs.len() - 1 }
+    let off = if caret.off < e.paragraphs[para].len() { e.paragraphs[para].floor_char_boundary(caret.off) } else { e.paragraphs[para].len() }
+    e.caret = Pos { para: para, off: off }
+    e.anchor = e.caret
+    hits.len()
+}

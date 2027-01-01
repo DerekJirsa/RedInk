@@ -1,0 +1,333 @@
+namespace redink
+
+// Track Changes: recording insertions and deletions, and accepting and rejecting them.
+// What Word 16.0 writes is in docs/evidence/experiment_tracking.ps1.
+//
+// A character's change is in its format. A paragraph end's is a `w:ins` or `w:del` inside
+// its run properties, which is where the file keeps it too.
+
+pub const UNCHANGED: u8 = 0
+pub const INSERTED: u8 = 1
+pub const DELETED: u8 = 2
+
+// ---------- the change of a paragraph end
+
+/// `rpr` without what says its paragraph end was inserted or deleted.
+pub fn without_mark_change(rpr: str) -> str {
+    if !rpr.contains(":ins ") && !rpr.contains(":del ") { return rpr.clone() }
+    let kids = children(rpr)
+    let out = rpr.clone()
+    for i in 0..kids.len() {
+        if kids[i].name == "ins" || kids[i].name == "del" { out = out.replace(rpr[kids[i].start..kids[i].end].clone(), "") }
+    }
+    out
+}
+
+/// `rpr` saying `element` of its paragraph end; it goes first among the properties.
+priv fn with_mark_change(rpr: str, element: str) -> str {
+    let bare_rpr = without_mark_change(rpr)
+    if bare_rpr.is_empty() || bare_rpr.ends_with("/>") && children(bare_rpr).len() == 0 { return "<w:rPr>${element}</w:rPr>" }
+    let .Ok(open) = try bare_rpr.find(">") else { return bare_rpr.clone() }
+    "${bare_rpr[0..open + 1]}${element}${bare_rpr[open + 1..bare_rpr.len()]}"
+}
+
+priv fn mark_element(rpr: str) -> (u8, str) {
+    if !rpr.contains(":ins ") && !rpr.contains(":del ") { return (UNCHANGED, "") }
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        if kids[i].name == "ins" { return (INSERTED, rpr[kids[i].start..kids[i].end].clone()) }
+        if kids[i].name == "del" { return (DELETED, rpr[kids[i].start..kids[i].end].clone()) }
+    }
+    (UNCHANGED, "")
+}
+
+/// What happened to byte `k` of paragraph `p`; the paragraph end is the one past the text.
+pub fn Editor.kind_at(e: Editor, p: u64, k: u64) -> u8 {
+    let n = e.styles[p][k].to_u64()
+    if k < e.paragraphs[p].len() { return change_kind(e.sheet, e.formats[n].change) }
+    let (kind, _) = mark_element(e.formats[n].rpr)
+    kind
+}
+
+/// `format` with another change of its text and other run properties.
+priv fn Editor.changed_format(mut e: Editor, format: u32, change: u64, move rpr: str) -> u32 {
+    let old = format.to_u64()
+    let next = e.formats[old].clone()
+    next.rpr = move rpr
+    next.change = change
+    intern(mut e.formats, move next)
+}
+
+// ---------- recording
+
+priv fn Editor.is_mine(e: Editor, element: str) -> bool { (attr_of(element, "author") ?? "") == e.sheet.reviser }
+
+/// True when byte `k` of paragraph `p` was inserted by the person editing, whose deleting
+/// it leaves nothing behind.
+priv fn Editor.own_insertion(e: Editor, p: u64, k: u64) -> bool {
+    let n = e.styles[p][k].to_u64()
+    if k < e.paragraphs[p].len() {
+        let change = e.formats[n].change
+        return change_kind(e.sheet, change) == INSERTED && e.is_mine(e.sheet.changes[change - 1].open)
+    }
+    let (kind, element) = mark_element(e.formats[n].rpr)
+    kind == INSERTED && e.is_mine(element)
+}
+
+priv fn Editor.start_tag(e: Editor, deleted: bool) -> str {
+    let author = e.sheet.reviser.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+    let name = if deleted { "del" } else { "ins" }
+    "<w:${name} w:id=\"${900000 + e.sheet.changes.len()}\" w:author=\"${author}\">"
+}
+
+/// The change that new work at `at` belongs to: the one just before it when that is the
+/// same person's and of the same kind, else a new one.
+priv fn Editor.change_for(mut e: Editor, p: u64, k: u64, deleted: bool) -> u64 {
+    let kind = if deleted { DELETED } else { INSERTED }
+    if k > 0 {
+        let change = e.formats[e.styles[p][k - 1].to_u64()].change
+        if change_kind(e.sheet, change) == kind && e.is_mine(e.sheet.changes[change - 1].open) { return change }
+    }
+    let open = e.start_tag(deleted)
+    e.sheet.changes.push(Change { deleted: deleted, open: move open })
+    e.sheet.changes.len()
+}
+
+priv fn Editor.mark_tag(e: Editor, deleted: bool) -> str {
+    let open = e.start_tag(deleted)
+    "${open[0..open.len() - 1]}/>"
+}
+
+/// Records what is between `from` and `to` as inserted. Nothing while tracking is off.
+pub fn Editor.track_new(mut e: Editor, from: Pos, to: Pos) {
+    if !e.sheet.tracking { return }
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        let row = e.styles[p].clone()
+        if lo < hi {
+            let change = e.change_for(p, lo, false)
+            for k in lo..hi {
+                let n = row[k].to_u64()
+                row[k] = e.changed_format(row[k], change, e.formats[n].rpr.clone())
+            }
+        }
+        if p < to.para {
+            let end = e.paragraphs[p].len()
+            let n = row[end].to_u64()
+            let rpr = with_mark_change(e.formats[n].rpr, e.mark_tag(false))
+            row[end] = e.changed_format(row[end], e.formats[n].change, move rpr)
+        }
+        e.styles[p] = move row
+    }
+}
+
+/// True when paragraphs `p` and the next may become one.
+priv fn Editor.may_join(e: Editor, p: u64) -> bool {
+    p + 1 < e.paragraphs.len() && e.cell(p) == e.cell(p + 1) && e.control(p) == e.control(p + 1) && e.break_of(p).is_empty()
+}
+
+/// Goes through `from..to`, paragraph ends among it, and removes the bytes and joins the
+/// paragraphs that `gone` names by their kind or their author; the rest is marked by
+/// `record` as deleted, or by accepting and rejecting has its mark taken away. Returns
+/// where `to` is afterwards.
+priv fn Editor.sweep(mut e: Editor, from: Pos, to: Pos, record: bool, accept: bool) -> Pos {
+    let paragraphs: Vec<str> = []
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    // The start of a paragraph whose end is gone, to go before the next.
+    let held = ""
+    let held_row: Vec<u32> = []
+    let held_props: u32 = 0
+    let joining = false
+    let end = to
+    for p in 0..e.paragraphs.len() {
+        let len = e.paragraphs[p].len()
+        let text = held.clone()
+        let row = held_row.clone()
+        let inside = p >= from.para && p <= to.para
+        let off: u64 = 0
+        while off < len {
+            let after = next_off(e.paragraphs[p], off)
+            if p == to.para && off == to.off { end = Pos { para: paragraphs.len(), off: text.len() } }
+            let touched = inside && (p > from.para || off >= from.off) && (p < to.para || off < to.off)
+            let kind = e.kind_at(p, off)
+            let remove = touched && if record { e.own_insertion(p, off) } else { (accept && kind == DELETED) || (!accept && kind == INSERTED) }
+            if !remove {
+                let change = e.formats[e.styles[p][off].to_u64()].change
+                if touched && record && kind != DELETED {
+                    change = e.change_for(paragraphs.len(), 0, true)
+                    // One deletion for each stretch.
+                    if !row.is_empty() {
+                        let before = e.formats[row[row.len() - 1].to_u64()].change
+                        if change_kind(e.sheet, before) == DELETED && e.is_mine(e.sheet.changes[before - 1].open) {
+                            let _ = try e.sheet.changes.pop()
+                            change = before
+                        }
+                    }
+                } else if touched && !record {
+                    change = 0
+                }
+                text.push(e.paragraphs[p][off..after])
+                for b in off..after {
+                    let n = e.styles[p][b].to_u64()
+                    row.push(if change == e.formats[n].change { e.styles[p][b] } else { e.changed_format(e.styles[p][b], change, e.formats[n].rpr.clone()) })
+                }
+            }
+            off = after
+        }
+        if p == to.para && to.off >= len { end = Pos { para: paragraphs.len(), off: text.len() } }
+        let mark = e.styles[p][len]
+        let kind = e.kind_at(p, len)
+        let touched = p >= from.para && (p < to.para || (p == to.para && to.off > len))
+        let remove = touched && e.may_join(p) && if record { e.own_insertion(p, len) } else { (accept && kind == DELETED) || (!accept && kind == INSERTED) }
+        if remove {
+            // The first paragraph's settings stay, unless it is an empty line.
+            let settings = if joining { held_props } else if text.is_empty() { e.props[p + 1] } else { e.props[p] }
+            held_props = settings
+            held = move text
+            held_row = move row
+            joining = true
+            let anchors = e.anchors_of(p)
+            if !anchors.is_empty() {
+                let next = p + 1
+                let both = joined_anchors(anchors, e.anchors_of(next))
+                e.set_anchors(next, both)
+            }
+            continue
+        }
+        if touched && record && kind == UNCHANGED && e.cell(p) == e.cell(p + 1) {
+            let n = mark.to_u64()
+            let rpr = with_mark_change(e.formats[n].rpr, e.mark_tag(true))
+            mark = e.changed_format(mark, e.formats[n].change, move rpr)
+        } else if touched && !record && kind != UNCHANGED {
+            let n = mark.to_u64()
+            mark = e.changed_format(mark, e.formats[n].change, without_mark_change(e.formats[n].rpr))
+        }
+        row.push(mark)
+        paragraphs.push(move text)
+        styles.push(move row)
+        props.push(if joining && !paragraphs[paragraphs.len() - 1].is_empty() { held_props } else { e.props[p] })
+        held = ""
+        let none: Vec<u32> = []
+        held_row = move none
+        joining = false
+    }
+    e.paragraphs = move paragraphs
+    e.styles = move styles
+    e.props = move props
+    e.pending = .None
+    end
+}
+
+/// Deletes between `from` and `to` while tracking: what the person inserted goes, the rest
+/// stays and is marked. Returns where `to` is afterwards; the caret is left at `from`.
+pub fn Editor.strike(mut e: Editor, from: Pos, to: Pos) -> Pos {
+    let end = e.sweep(from, to, true, false)
+    e.caret = from
+    e.anchor = from
+    end
+}
+
+/// True when the selection touches a field, whose deletion cannot be recorded.
+pub fn Editor.holds_field(e: Editor, from: Pos, to: Pos) -> bool {
+    for p in from.para..to.para + 1 {
+        let lo = if p == from.para { from.off } else { 0 }
+        let hi = if p == to.para { to.off } else { e.paragraphs[p].len() }
+        for k in lo..hi {
+            if e.formats[e.styles[p][k].to_u64()].field != 0 { return true }
+        }
+    }
+    false
+}
+
+// ---------- moving between changes, accepting and rejecting
+
+priv fn Editor.after_of(e: Editor, at: Pos) -> Pos {
+    if at.off < e.paragraphs[at.para].len() { return Pos { para: at.para, off: next_off(e.paragraphs[at.para], at.off) } }
+    Pos { para: at.para + 1, off: 0 }
+}
+
+/// Every stretch of one kind of change, from its first position to past its last.
+pub fn Editor.change_spans(e: Editor) -> Vec<(Pos, Pos)> {
+    let out: Vec<(Pos, Pos)> = []
+    let open = UNCHANGED
+    let from = Pos { para: 0, off: 0 }
+    let upto = from
+    for p in 0..e.paragraphs.len() {
+        let len = e.paragraphs[p].len()
+        let k: u64 = 0
+        while k <= len {
+            let kind = e.kind_at(p, k)
+            let here = Pos { para: p, off: k }
+            if kind != open {
+                if open != UNCHANGED { out.push((from, upto)) }
+                from = here
+                open = kind
+            }
+            upto = e.after_of(here)
+            k = if k < len { next_off(e.paragraphs[p], k) } else { len + 1 }
+        }
+    }
+    if open != UNCHANGED { out.push((from, upto)) }
+    out
+}
+
+/// A position past the last paragraph's end is that end.
+priv fn Editor.held_in(e: Editor, at: Pos) -> Pos {
+    if at.para < e.paragraphs.len() { return at }
+    let last = e.paragraphs.len() - 1
+    Pos { para: last, off: e.paragraphs[last].len() }
+}
+
+/// Selects the next change, or with `forward` false the one before, going round. False
+/// when there is none.
+pub fn Editor.go_change(mut e: Editor, forward: bool) -> bool {
+    let spans = e.change_spans()
+    if spans.is_empty() { return false }
+    let (from, to) = e.ordered()
+    let pick: u64 = if forward { 0 } else { spans.len() - 1 }
+    for i in 0..spans.len() {
+        let k = if forward { i } else { spans.len() - 1 - i }
+        let (start, _) = spans[k]
+        let beyond = if !forward { before(start, from) } else if e.has_selection() { !before(start, to) } else { !before(start, from) }
+        if beyond {
+            pick = k
+            break
+        }
+    }
+    let (start, stop) = spans[pick]
+    e.place(e.held_in(start), false)
+    e.place(e.held_in(stop), true)
+    true
+}
+
+/// Accepts, or with `accept` false rejects, the changes that the selection or the caret
+/// touches, or with `all` every one. False when there is none there.
+pub fn Editor.resolve_changes(mut e: Editor, accept: bool, all: bool) -> bool {
+    let spans = e.change_spans()
+    let (from, to) = e.ordered()
+    let found = false
+    let low = Pos { para: 0, off: 0 }
+    let high = low
+    for i in 0..spans.len() {
+        let (start, stop) = spans[i]
+        let meets = if e.has_selection() { before(start, to) && before(from, stop) } else { !before(from, start) && !before(stop, from) }
+        if !(all || meets) { continue }
+        if !found { low = start }
+        high = stop
+        found = true
+        // At a caret between two changes, the first.
+        if !all && !e.has_selection() { break }
+    }
+    if !found { return false }
+    e.checkpoint(false)
+    let upto = e.held_in(high)
+    // The last paragraph's end has no paragraph after it, and only loses its mark.
+    if high.para >= e.paragraphs.len() { upto = Pos { para: e.paragraphs.len() - 1, off: e.paragraphs[e.paragraphs.len() - 1].len() + 1 } }
+    let _ = e.sweep(low, upto, false, accept)
+    e.caret = e.held_in(low)
+    if e.caret.off > e.paragraphs[e.caret.para].len() { e.caret = Pos { para: e.caret.para, off: e.paragraphs[e.caret.para].len() } }
+    e.anchor = e.caret
+    true
+}

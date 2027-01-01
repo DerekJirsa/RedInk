@@ -1,0 +1,249 @@
+namespace redink
+
+// Everything the window holds: the document open in it, and what the ribbon, bars and panes show.
+
+/// The command waiting for an answer about unsaved changes.
+@derive(Copy)
+pub enum Pending { Nothing, New, Open, Close }
+
+/// Spelling: what was last checked, and the menu about one word.
+pub struct SpellUi {
+    pub checked: Vec<Checked> = [],
+    /// True while some paragraphs still wait for the spelling checker.
+    pub left: bool = false,
+    pub off: bool = false,
+    /// The word the spelling menu is about, where the menu opens, and what it offers.
+    pub word: str = "",
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub doubled: bool = false,
+    pub offers: Vec<str> = [],
+    /// What the window loop is to ask the checker for: suggestions for a word, or to
+    /// accept one, for good when `learn_forever`.
+    pub ask: str = "",
+    pub learn: str = "",
+    pub forever: bool = false,
+}
+
+/// The Link bar, and what is typed into it.
+pub struct LinkBar {
+    /// The Link bar, and what is typed into it.
+    pub open: bool = false,
+    pub url: str = "",
+    pub text: str = "",
+}
+
+/// The bar for comments and notes, and which comment is chosen.
+pub struct CommentBar {
+    /// What the bar for comments and notes is for, 0 while it is closed, and what is typed into it.
+    pub mode: u8 = 0,
+    pub draft: str = "",
+    /// The comment last clicked, or the one the bar is about.
+    pub chosen: str = "",
+    /// Show Comments switched off.
+    pub hidden: bool = false,
+}
+
+/// The Custom Margins bar: top, bottom, left, right, header and footer, in inches.
+pub struct MarginsBar {
+    /// The Custom Margins bar: top, bottom, left, right, header and footer, in inches.
+    pub open: bool = false,
+    pub text: Vec<str> = [],
+}
+
+/// The Tabs bar: whether it is open, and what is chosen in it.
+pub struct TabsBar {
+    pub kind: u8 = 0u8,
+    /// The Tabs bar: whether it is open, and what is chosen in it.
+    pub open: bool = false,
+    pub text: str = "",
+    pub lead: u8 = 0u8,
+}
+
+/// What is searched for and put in its place, and where it was found.
+pub struct Search {
+    pub query: str = "",
+    /// What Replace puts in, and how to search.
+    pub with: str = "",
+    pub match_case: bool = false,
+    pub whole_words: bool = false,
+    /// Where the text searched for is, while the pane shows results.
+    pub found: Vec<Hit> = [],
+    /// What `found` was searched with.
+    pub found_for: str = "",
+}
+
+pub struct State {
+    pub status: str = "New document. Click the page and type.",
+    pub ed: Editor = Editor {},
+    /// The document as it is on disk.
+    pub saved: Rich,
+    /// The bytes of the .docx behind this document, empty for a new one.
+    pub original: Vec<u8> = [],
+    /// The paper and margins of the document.
+    /// The page setup on disk, and in the recovery copy.
+    pub saved_page: PageSetup = PageSetup {},
+    /// The page the document had when it was opened.
+    pub opened_page: PageSetup = PageSetup {},
+    pub kept_page: PageSetup = PageSetup {},
+    /// The misspelled words of each paragraph, as last checked.
+    /// The time now, for the date fields; the window sets it before each message.
+    pub clock: Moment = Moment {},
+    pub spell: SpellUi = SpellUi {},
+    pub margins: MarginsBar = MarginsBar {},
+    /// The file, empty when there is none yet.
+    pub path: str = "",
+    /// True when the file holds content a PDF export would leave out.
+    pub partial: bool = false,
+    /// The first line on screen, and whether it should follow the caret.
+    pub top: u64 = 0,
+    pub follow: bool = true,
+    /// The x that Up and Down try to keep.
+    pub goal: Option<f32> = .None,
+    pub dragging: bool = false,
+    pub pending: Pending = Pending.Nothing,
+    /// Where this window keeps its recovery copy (no ending), empty to keep none.
+    pub recovery: str = "",
+    /// What the recovery copy holds, without paragraphs when there is no copy.
+    pub kept: Rich,
+    /// True while the copy's `.original` and `.source` are those of this document.
+    pub kept_original: bool = false,
+    /// The window's copy of each picture, in registry order, and which file each is of.
+    pub textures: Vec<ui.ImageId> = [],
+    pub texture_keys: Vec<str> = [],
+    /// The last Cut or Copy, with its formatting.
+    pub copied: Fragment = Fragment {},
+    /// The fonts loaded so far, and how many the window has been given.
+    pub fonts: Vec<Family> = [],
+    pub fonts_shown: u64 = 0,
+    /// Where font files are; empty until the window says.
+    pub font_folder: str = "",
+    pub cloud_folder: str = "",
+    /// The ribbon tab showing, and the open drop-down list.
+    pub tab: u8 = 1u8,
+    pub menu: u8 = 0u8,
+    pub dark_page: bool = false,
+    /// Where the scroll bar's thumb is held, while it is.
+    pub grabbed: Option<f32> = .None,
+    /// The layout of the pages, and whether the text has changed since it was made.
+    pub view: PageView,
+    pub stale: bool = true,
+    /// The page in the middle of the view, counted from 0, as the status bar names it.
+    pub seen_page: u64 = 0,
+    /// The zoom in percent, and how far sideways a wide page is scrolled, in pixels.
+    pub zoom: u16 = 100,
+    pub left: u64 = 0,
+    /// The size of the page view, for fitting the page to it.
+    pub view_w: f32 = 800.0,
+    pub view_h: f32 = 600.0,
+    /// The zoom slider is held.
+    pub sliding: bool = false,
+    /// The sideways scroll bar is held.
+    pub panning: bool = false,
+    pub ruler: bool = true,
+    /// The ruler marker being dragged (0 for none) and where it is, in twentieths of a point.
+    pub mark: u8 = 0u8,
+    pub mark_at: i64 = 0,
+    /// Where the tab stop being dragged was, and the kind the next one gets.
+    pub tab_from: i64 = 0,
+    pub stops: TabsBar = TabsBar {},
+    /// The floating picture that is picked, from 1, and the square or body being dragged
+    /// with where that started and is now.
+    pub picked: u64 = 0,
+    pub shaping: u8 = 0u8,
+    pub shape_from: Area = Area {},
+    pub shape_to: Area = Area {},
+    /// The table border being dragged: the grid column it follows, or the cell's box, and
+    /// a paragraph of the table.
+    pub sized: u64 = 0,
+    pub sized_at: Pos = Pos { para: 0, off: 0 },
+    /// The navigation pane's tab, 0 while it is closed, and what is searched for.
+    pub nav: u8 = 0u8,
+    pub search: Search = Search {},
+    /// Headers, footers and page numbers, and those on disk.
+    pub heads: Heads,
+    pub saved_heads: Heads,
+    /// The story being edited: 0 for the body, else one more than its number. While it
+    /// is not 0, `ed` holds the header or footer and `body` the body.
+    pub part: u64 = 0,
+    pub body: Editor = Editor {},
+    /// The page on which it is being edited.
+    pub part_page: u64 = 0,
+    /// The body laid out, to show behind what is edited.
+    pub behind: PageView,
+    /// The headers and footers that the recovery copy holds.
+    pub kept_heads: Heads,
+    /// The colour and the highlight the two buttons put on, as last chosen.
+    pub font_color: str = "FF0000",
+    pub marker: str = "yellow",
+    /// What the Shading and Borders buttons apply: the last choice.
+    pub shading: str = "D9D9D9",
+    pub border: u8 = 0,
+    pub link: LinkBar = LinkBar {},
+    /// The address of the link under the pointer.
+    pub over: str = "",
+    pub comment: CommentBar = CommentBar {},
+    /// Whose name new comments carry.
+    pub author: str = "Author",
+}
+
+pub fn blank() -> State {
+    let paragraphs: Vec<str> = [""]
+    let none: Vec<str> = []
+    State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
+}
+
+pub fn State.modified(s: State) -> bool {
+    // The cheap answers first; the body is copied once for the rest.
+    if s.page() != s.saved_page { return true }
+    let body = s.body_rich()
+    if body.sheet.tracking != s.saved.sheet.tracking || body.sheet.last_section != s.saved.sheet.last_section { return true }
+    !same_rich(body, s.saved) || !s.heads_now().same_for(s.saved_heads, sections_of(body))
+}
+
+/// The paper and margins of the body, whatever is being edited.
+/// The paper and margins of the section the caret is in.
+pub fn State.caret_page(s: State) -> PageSetup {
+    if s.part == 0 && s.ed.section_end(s.ed.caret.para) is .Some(p) { return setup_of(s.ed.break_of(p), s.page()) }
+    s.page()
+}
+
+pub fn State.page(s: State) -> PageSetup { if s.part == 0 { s.ed.page } else { s.body.page } }
+
+fn State.show(mut s: State, text: Rich) {
+    s.part = 0
+    s.comment.mode = 0u8
+    s.comment.chosen = ""
+    s.body = Editor {}
+    s.heads = no_heads()
+    s.saved_heads = no_heads()
+    s.ed = Editor.open_rich(text)
+    s.saved = s.ed.rich()
+    s.saved_page = PageSetup {}
+    s.opened_page = PageSetup {}
+    s.margins.open = false
+    s.stops.open = false
+    s.top = 0
+    s.stale = true
+    s.follow = true
+    s.goal = .None
+    s.dragging = false
+}
+
+/// Shows the pages at `to` percent, keeping what is at the top of the view there.
+pub fn set_zoom(mut s: State, to: u16) {
+    let next = if to < ZOOM_MIN { ZOOM_MIN } else if to > ZOOM_MAX { ZOOM_MAX } else { to }
+    s.top = s.top * next.to_u64() / s.zoom.to_u64()
+    s.left = s.left * next.to_u64() / s.zoom.to_u64()
+    s.zoom = next
+    s.follow = false
+}
+
+/// Selects from `at` to `end`, and with `head` brings that line to the top of the view.
+pub fn go_to(mut s: State, at: Pos, end: Pos, head: bool) {
+    s.ed.place(at, false)
+    s.ed.place(end, true)
+    s.goal = .None
+    s.follow = !head
+    if head { s.top = top_of(s.view, at, s.zoom.to_u64().to_f64().to_f32() / 100.0) }
+}

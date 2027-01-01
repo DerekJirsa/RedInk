@@ -1,0 +1,257 @@
+namespace redink
+
+// What the window and the page tell the program, and the page as laid out for drawing.
+
+/// What the table buttons do.
+pub enum TableAct {
+    Insert,
+    AddRow,
+    AddColumn,
+    RemoveRow,
+    RemoveColumn,
+    RowAbove,
+    ColumnLeft,
+    Merge,
+    Split,
+}
+
+/// The dark space above each page.
+pub const VIEW_GAP: f32 = 14.0
+
+pub const VIEW_TEXT_PT: f32 = 14.667
+
+pub const SCROLLBAR_W: f32 = 14.0
+
+/// The first of the four font slots: regular, bold, italic, bold italic.
+pub const VIEW_FACE: u8 = 16
+
+/// Something the user did on the page.
+pub enum Act {
+    Type { text: str },
+    Enter,
+    LineBreak,
+    ColumnBreak,
+    PageBreak,
+    /// End a section here; what follows starts as `kind` says (`w:type`).
+    SectionBreak { kind: str },
+    Erase { forward: bool, word: bool },
+    Arrow { forward: bool, word: bool, extend: bool },
+    /// Up, Down, Page Up, Page Down: `goal` is the x the caret tries to keep.
+    Vertical { at: Pos, extend: bool, goal: f32 },
+    Jump { at: Pos, extend: bool },
+    Press { at: Pos, extend: bool },
+    Drag { at: Pos },
+    Release,
+    SelectWord { at: Pos },
+    SelectPara { para: u64 },
+    SelectAll,
+    Undo,
+    Redo,
+    /// Scroll to `to` pixels from the top of the document.
+    Scroll { to: u64 },
+    /// Take hold of the scroll bar's thumb, `at` pixels below its top, or let go.
+    Grab { at: Option<f32> },
+    /// The second half of Cut: the text is already on the clipboard.
+    Cut,
+    Paste { text: str },
+    /// Paste what was copied in this window, formatting and all.
+    PasteCopied,
+    /// Switch bold, italic or underline.
+    Toggle { bit: u8 },
+    /// Switch strikethrough, superscript or subscript.
+    Emphasize { what: u8 },
+    /// One of the Borders menu's choices.
+    Border { what: u8 },
+    /// Shade with six hex digits, or with "" stop.
+    Shade { fill: str },
+    /// Grow or shrink the font, by one point or along Word's list.
+    Size { grow: bool, one: bool },
+    /// Set the size, in half-points.
+    SizeTo { half: u16 },
+    /// Apply a paragraph style.
+    Style { name: str },
+    /// Set the font.
+    Font { name: str },
+    /// Align the paragraphs.
+    Align { to: u8 },
+    /// Increase or decrease their indent.
+    Indent { more: bool },
+    /// Move the lines after the first.
+    Hang { more: bool },
+    /// Back to the style's alignment and indents.
+    ResetParagraph,
+    /// The Bullets and Numbering buttons.
+    List { kind: u8 },
+    /// Tab, and Shift+Tab when `back`.
+    Tab { back: bool },
+    /// The table buttons.
+    Table { what: TableAct },
+    /// Show the pages at `to` percent.
+    Zoom { to: u16 },
+    /// Scroll sideways to `to` pixels, when the page is wider than the view.
+    Pan { to: u64 },
+    /// Edit the header, or with `FOOTER` the footer, that a page shows.
+    Story { kind: u64, page: u64 },
+    LinkHeader,
+    Contents { update: bool },
+    UpdateFields,
+    InsertDate { picture: str },
+    /// Go back from a header or footer to the body.
+    Body,
+    /// Add page numbers at the top or bottom of every page, `total` with their count.
+    PageNumbers { kind: u64, total: bool },
+    NoPageNumbers,
+    /// Put the page number, or with `total` the number of pages, at the caret.
+    PageField { total: bool },
+    /// Switch "Different first page", or with `even` odd and even pages.
+    DifferentPages { even: bool },
+    /// Colour the text: six hex digits, or "auto".
+    Color { color: str },
+    /// Highlight it, or with "" stop.
+    Highlight { name: str },
+    Unlink,
+    /// Change the paper, its orientation or the margins.
+    Setup { page: PageSetup },
+}
+
+@derive(Copy)
+pub enum ClipKind { Cut, Copy, Paste }
+
+/// What to do about unsaved changes.
+@derive(Copy)
+pub enum Choice { Save, Discard, Cancel }
+
+pub enum Msg {
+    /// `top` is how far the view was scrolled, in pixels, when the action happened.
+    Edit { top: u64, act: Act },
+    New { page: ui.Id },
+    Open { page: ui.Id },
+    Save { page: ui.Id },
+    SaveAs { page: ui.Id },
+    Export { page: ui.Id },
+    /// The formatting buttons.
+    Command { act: Act, page: ui.Id },
+    /// Needs the system clipboard, so the window loop handles it.
+    Clip { what: ClipKind, top: u64, page: Option<ui.Id> },
+    /// The answer to "save changes?".
+    Answer { choice: Choice, page: ui.Id },
+    /// The "Picture..." button: needs the Open dialog.
+    Picture { page: ui.Id },
+    /// Show a ribbon tab.
+    Ribbon { tab: u8, page: ui.Id },
+    /// Open or close a drop-down list.
+    Menu { which: u8, page: ui.Id },
+    /// Switch between a white and a dark page, like Word's Switch Modes.
+    SwitchModes { page: ui.Id },
+    /// Zoom from the status bar or the ribbon.
+    Zoom { to: u16, page: ui.Id },
+    /// Page width, whole page or text width.
+    Fit { how: u8, page: ui.Id },
+    /// The zoom slider, held or let go at `to` percent.
+    Slide { to: u16, held: bool, page: ui.Id },
+    ShowRuler { page: ui.Id },
+    /// Open the navigation pane on one of its tabs, or close it (0).
+    Nav { tab: u8, page: ui.Id },
+    /// The text typed in the pane's search box.
+    Query { text: str },
+    /// The sideways scroll bar, held or let go at `to` pixels.
+    PanBar { to: u64, held: bool },
+    /// Ctrl+F: open the pane on its results and put the keyboard in its search box.
+    Find { page: ui.Id, field: ui.Id },
+    /// The text typed in the "Replace with" box.
+    With { text: str },
+    /// Switch Match case, or with `whole` Whole words.
+    FindSwitch { whole: bool, page: ui.Id },
+    /// Find Next, or with `forward` false Previous.
+    FindStep { forward: bool, page: ui.Id },
+    ReplaceOne { page: ui.Id },
+    ReplaceEvery { page: ui.Id },
+    /// Select from `at` to `end`; with `head`, bring `at` to the top of the view.
+    Go { at: Pos, end: Pos, head: bool, page: ui.Id },
+    /// A ruler marker picked up or moved to `at`, or with `mark` 0 let go.
+    Ruler { mark: u8, at: i64, page: ui.Id },
+    /// The window's close button.
+    CloseAsked,
+    /// Open the Link bar and put the keyboard in its address box.
+    LinkOpen { field: ui.Id },
+    LinkUrl { text: str },
+    LinkText { text: str },
+    LinkOk { page: ui.Id },
+    LinkRemove { page: ui.Id },
+    LinkCancel { page: ui.Id },
+    /// Open the comment bar and put the keyboard in its box; see `COMMENT_NEW`.
+    CommentOpen { mode: u8, field: ui.Id },
+    CommentTyped { text: str },
+    CommentOk { page: ui.Id },
+    CommentCancel { page: ui.Id },
+    CommentResolve { page: ui.Id },
+    CommentDelete { page: ui.Id },
+    /// A click on a comment's card.
+    PickComment { id: str },
+    /// Open the bar for a footnote or endnote; see `FOOTNOTE_NEW`.
+    NoteOpen { mode: u8, field: ui.Id },
+    /// A click on a note at the foot of a page or after the text.
+    PickNote { key: str, field: ui.Id },
+    NextFootnote { page: ui.Id },
+    /// A button of the Review tab; see `REVIEW_TRACK`.
+    Review { what: u8, page: ui.Id },
+    /// Ctrl+click on a link.
+    Follow { url: str },
+    /// Open the Custom Margins bar and put the keyboard in its first box.
+    MarginsOpen { field: ui.Id },
+    MarginText { which: u64, text: str },
+    MarginsOk { page: ui.Id },
+    MarginsCancel { page: ui.Id },
+    /// The pointer on a picture; see `shape_pointer`.
+    Shape { grab: u8, stage: u8, x: f32, y: f32, float: u64, at: Pos },
+    /// The Tabs bar: what is typed into it, and its buttons; see `TABS_OPEN`.
+    TabText { text: str },
+    Tabs { what: u8, page: ui.Id },
+    /// Right-click on a misspelled word: where on the window, and the word's bytes.
+    SpellMenu { x: f32, y: f32, from: Pos, to: Pos, doubled: bool },
+    /// Put a suggestion in place of the word.
+    Correct { word: str, page: ui.Id },
+    DeleteRepeat { page: ui.Id },
+    /// Ignore the word, or with `forever` add it to the dictionary.
+    Learn { forever: bool, page: ui.Id },
+    ShowSpelling { page: ui.Id },
+    /// The pointer went onto a link, or with "" off one.
+    Over { url: str },
+    /// Time to update the recovery copy.
+    Tick,
+    /// Time to check more of a long document's spelling.
+    SpellMore,
+}
+
+/// The document laid out. Laying out is slow, so it is kept until the text changes.
+pub struct PageView {
+    pub lines: Vec<Line>,
+    pub inks: Vec<Vec<Ink>>,
+    pub marks: Vec<Mark>,
+    pub boxes: Vec<CellBox>,
+    /// Shading and border lines of the paragraphs.
+    pub fills: Vec<Patch>,
+    pub widths: Widths,
+    pub page: Geometry,
+    /// Each page; empty where they are all like `page`.
+    pub leaves: Vec<Leaf> = [],
+    pub words: u64,
+    pub modified: bool,
+    /// The headers and footers, laid out: six for each section.
+    pub stories: Vec<Laid>,
+    /// What each section shows.
+    pub sections: Vec<Shown> = [],
+    /// The floating pictures and text boxes, where they are drawn.
+    pub floats: Vec<Drawn>,
+}
+
+pub fn empty_view() -> PageView {
+    let lines: Vec<Line> = []
+    let inks: Vec<Vec<Ink>> = []
+    let marks: Vec<Mark> = []
+    let boxes: Vec<CellBox> = []
+    let stories: Vec<Laid> = []
+    let fills: Vec<Patch> = []
+    let floats: Vec<Drawn> = []
+    PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: helvetica_widths(), page: geometry(PageSetup {}), words: 0, modified: false, stories: move stories }
+}

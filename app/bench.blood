@@ -1,0 +1,118 @@
+namespace redink
+
+// Speed tests, run with `blood bench`. They time the work itself, without the window, so
+// that two builds can be compared. The document has about the text of 40 pages.
+
+priv const BENCH_PARAGRAPHS: u64 = 500
+
+/// A long document: a heading every ten paragraphs, plain text between.
+priv fn long_text() -> Rich {
+    let paragraphs: Vec<str> = []
+    for i in 0..BENCH_PARAGRAPHS {
+        if i % 10 == 0 {
+            paragraphs.push("Chapter ${i / 10 + 1}")
+        } else {
+            paragraphs.push("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.")
+        }
+    }
+    let e = Editor.open(paragraphs)
+    for i in 0..BENCH_PARAGRAPHS / 10 {
+        let at = Pos { para: i * 10, off: 0 }
+        e.caret = at
+        e.anchor = at
+        e.set_style("Heading1")
+    }
+    e.rich()
+}
+
+/// The long document open, with the caret in the middle of it.
+priv fn long_state() -> State {
+    let text = long_text()
+    let s = blank()
+    s.ed = Editor.open_rich(text)
+    s.saved = s.ed.rich()
+    let at = Pos { para: BENCH_PARAGRAPHS / 2 + 1, off: 12 }
+    s.ed.caret = at
+    s.ed.anchor = at
+    s
+}
+
+/// Reading the file from its bytes.
+pub fn bench_load(mut b: std.perf.Bencher) -> u64 {
+    let data = new_docx(long_text()) catch { _ => [] }
+    let seen: u64 = 0
+    while b.step() {
+        let doc = read_docx(data.view_of()) catch { _ => return 0 }
+        seen += doc.paragraphs.len()
+    }
+    seen
+}
+
+/// A character typed: the edit, then the lines and pages made again.
+pub fn bench_keystroke(mut b: std.perf.Bencher) -> u64 {
+    let s = long_state()
+    let none: Vec<Family> = []
+    let page = geometry(PageSetup {})
+    let seen: u64 = 0
+    while b.step() {
+        s.ed.insert("a")
+        let text = s.body_rich()
+        let (looks, inks) = rich_looks_in(text, none)
+        let widths = helvetica_widths()
+        let lines = wrap(text.paragraphs, inks, looks, page.text_w, widths)
+        paginate(mut lines, looks, page.text_h)
+        seen += lines.len()
+    }
+    seen
+}
+
+/// Asking whether there is anything to save, as every command does.
+pub fn bench_modified(mut b: std.perf.Bencher) -> u64 {
+    let s = long_state()
+    s.ed.insert("a")
+    let seen: u64 = 0
+    while b.step() {
+        if s.modified() { seen += 1 }
+    }
+    seen
+}
+
+/// A key that ends an undo step: a character rubbed out.
+pub fn bench_erase(mut b: std.perf.Bencher) -> u64 {
+    let s = long_state()
+    let seen: u64 = 0
+    while b.step() {
+        s.ed.insert("ab")
+        s.ed.erase(false, false)
+        seen += s.ed.caret.off
+    }
+    seen
+}
+
+/// What the Home tab asks about the caret on every frame.
+pub fn bench_frame_queries(mut b: std.perf.Bencher) -> u64 {
+    let s = long_state()
+    let seen: u64 = 0
+    while b.step() {
+        seen += s.ed.current_style().len()
+        let flags = s.ed.shown_flags()
+        let size = s.ed.shown_size()
+        seen += s.ed.shown_font().len() + s.ed.current_align().to_u64() + s.ed.list_kind(s.ed.caret.para).to_u64()
+        seen += flags.to_u64() + size.to_u64()
+    }
+    seen
+}
+
+/// Making the recovery copy of a file that was opened.
+pub fn bench_recovery(mut b: std.perf.Bencher) -> u64 {
+    let s = long_state()
+    s.original = new_docx(s.body_rich()) catch { _ => [] }
+    s.ed.insert("a")
+    let seen: u64 = 0
+    while b.step() {
+        let body = s.body_rich()
+        let heads = s.heads_now()
+        if recovery_copy(s, body, heads) is .Some(made) { seen += made.len() }
+    }
+    seen
+}

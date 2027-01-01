@@ -1,0 +1,87 @@
+namespace redink
+
+// Keeping the misspelled words up to date, and the menu about one.
+
+/// Removes the selected second writing of a word, with the space before it.
+pub fn delete_repeat(mut s: State) {
+    if !s.ed.has_selection() { return }
+    let (from, to) = s.ed.ordered()
+    if from.off > 0 && s.ed.paragraphs[from.para].byte(from.off - 1) == ' ' {
+        apply(mut s, s.top, Act.Press { at: Pos { para: from.para, off: from.off - 1 }, extend: false })
+        apply(mut s, s.top, Act.Press { at: to, extend: true })
+        apply(mut s, s.top, Act.Release)
+    }
+    apply(mut s, s.top, Act.Erase { forward: false, word: false })
+}
+
+/// The misspelled words to mark in paragraph `p`. As in Word, the word still being
+/// typed is not one of them.
+pub fn State.misses_in(s: State, p: u64) -> Vec<Miss> {
+    let out: Vec<Miss> = []
+    if s.spell.off || p >= s.spell.checked.len() || s.spell.checked[p].text != s.ed.paragraphs[p] { return out }
+    for i in 0..s.spell.checked[p].misses.len() {
+        let miss = s.spell.checked[p].misses[i]
+        if !s.ed.has_selection() && s.ed.caret.para == p && s.ed.caret.off == miss.end { continue }
+        out.push(miss)
+    }
+    out
+}
+
+/// How long the checker works before the page is drawn again.
+priv const SPELL_SLICE_NS: u64 = 12000000
+
+/// Beyond this many paragraphs added or removed at once, the list is made afresh.
+priv const MOST_MOVED: u64 = 64
+
+/// Does what the menu asked of the checker, then checks the paragraphs that changed.
+pub fn refresh_spelling(mut s: State, speller: Speller) needs { std.Unsafe, WinCom } {
+    if !s.spell.learn.is_empty() {
+        speller.learn(s.spell.learn, s.spell.forever)
+        s.spell.learn = ""
+        s.spell.checked = []
+    }
+    if !s.spell.ask.is_empty() {
+        s.spell.offers = speller.suggestions(s.spell.ask, 5)
+        s.spell.ask = ""
+    }
+    if s.spell.off { return }
+    let count = s.ed.paragraphs.len()
+    let same = count == s.spell.checked.len() && !s.spell.left
+    for i in 0..count {
+        if !same { break }
+        same = s.spell.checked[i].text == s.ed.paragraphs[i]
+    }
+    if same || count == 0 { return }
+    // A paragraph added or removed moves those after it: the list moves with them, so that
+    // only the ones that changed are asked about.
+    let first: u64 = 0
+    while first < count && first < s.spell.checked.len() && s.spell.checked[first].text == s.ed.paragraphs[first] { first += 1 }
+    if s.spell.checked.len() > count + MOST_MOVED { s.spell.checked.truncate(first) }
+    while s.spell.checked.len() > count {
+        let _ = try s.spell.checked.remove(first)
+    }
+    if count > s.spell.checked.len() && count <= s.spell.checked.len() + MOST_MOVED {
+        while s.spell.checked.len() < count {
+            let _ = try s.spell.checked.insert(first, Checked { text: "", misses: [], done: false })
+        }
+    }
+    while s.spell.checked.len() < count { s.spell.checked.push(Checked { text: "", misses: [], done: false }) }
+    // A long document is checked a slice at a time, so that it shows and takes typing at
+    // once. The caret's paragraph is first, then those after it.
+    let from = if s.ed.caret.para < count { s.ed.caret.para } else { 0 }
+    let until = std.perf.now_ns() + SPELL_SLICE_NS
+    let left = false
+    for n in 0..count {
+        let i = (from + n) % count
+        if s.spell.checked[i].done && s.spell.checked[i].text == s.ed.paragraphs[i] { continue }
+        let text = s.ed.paragraphs[i].clone()
+        if std.perf.now_ns() < until {
+            let misses = speller.misses(text)
+            s.spell.checked[i] = Checked { text: move text, misses: move misses, done: true }
+        } else {
+            s.spell.checked[i] = Checked { text: move text, misses: [], done: false }
+            left = true
+        }
+    }
+    s.spell.left = left
+}

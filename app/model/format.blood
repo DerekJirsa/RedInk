@@ -1,0 +1,460 @@
+namespace redink
+
+// Formatting that is set directly on text and paragraphs, on top of the style.
+// Every byte of text has a format number. A paragraph has one more, for its end mark,
+// which is what an empty line is formatted with. Each paragraph also has a number for
+// its own settings.
+
+pub const BOLD: u8 = 1
+pub const ITALIC: u8 = 2
+pub const UNDERLINE: u8 = 4
+
+/// Word's sizes for Grow and Shrink, in half-points.
+pub const SIZE_STEPS: [u16; 18] = [16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 52, 56, 72, 96, 144, 160, 192]
+
+/// The children of `w:rPr` in the order ECMA-376 requires.
+priv const ORDER: str = "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath"
+
+/// The formatting of a run. `set` says which of bold, italic and underline are stated,
+/// and `flags` how; the rest comes from the style.
+pub struct Format {
+    pub flags: u8 = 0,
+    pub set: u8 = 0,
+    /// In half-points, 0 when the style decides.
+    pub size: u16 = 0,
+    /// The `w:rPr` element this came from, empty for none. Kept for what RedInk
+    /// does not edit: font, colour, character style and so on.
+    pub rpr: str = "",
+    /// For the text of a picture: one more than its place in the registry, else 0.
+    pub pic: u64 = 0,
+    /// For linked text: one more than its place in the list of links, else 0.
+    pub link: u64 = 0,
+    /// For the result of a field: one more than its place in the list of fields, else 0.
+    pub field: u64 = 0,
+    /// For an end mark: the `w:sectPr` of the section it ends, empty for none.
+    pub section: str = "",
+    /// For an end mark: the runs of the floating objects the paragraph holds, `ANCHOR_GAP` between.
+    pub anchors: str = "",
+    /// For a note's number: the run that refers to the note, empty for other text.
+    pub note: str = "",
+    /// The ids of the comments that cover the character, a space between.
+    pub comments: str = "",
+    /// For text of a tracked change: one more than its place in the list of changes, else 0.
+    pub change: u64 = 0,
+    /// For the text of an equation: one more than its place in the list of equations, else 0.
+    pub math: u64 = 0,
+}
+
+/// The settings of a paragraph.
+pub struct ParaFormat {
+    /// The style id, empty for the default style.
+    pub style: str = "",
+    /// The other children of `w:pPr`, kept as they were read.
+    pub rest: str = "",
+    /// The table cell it is in: one more than its place in the registry, 0 for none.
+    pub cell: u64 = 0,
+    /// The content control it is in: twice its number in the document, plus one when it
+    /// holds a single paragraph only. 0 for none.
+    pub control: u64 = 0,
+}
+
+/// Text with its formatting.
+pub struct Rich {
+    pub paragraphs: Vec<str>,
+    /// For each paragraph, one format number per byte and one for the end mark.
+    pub styles: Vec<Vec<u32>>,
+    /// Number 0 is always plain text.
+    pub formats: Vec<Format>,
+    /// For each paragraph, the number of its settings.
+    pub props: Vec<u32>,
+    /// Number 0 is always the default style with nothing else.
+    pub paras: Vec<ParaFormat>,
+    pub sheet: Sheet,
+}
+
+pub fn plain_formats() -> Vec<Format> {
+    let formats: Vec<Format> = []
+    formats.push(Format {})
+    formats
+}
+
+pub fn plain_paras() -> Vec<ParaFormat> {
+    let paras: Vec<ParaFormat> = []
+    paras.push(ParaFormat {})
+    paras
+}
+
+pub fn Rich.plain(paragraphs: Vec<str>) -> Rich {
+    let styles: Vec<Vec<u32>> = []
+    let props: Vec<u32> = []
+    for i in 0..paragraphs.len() {
+        let row: Vec<u32> = []
+        for _ in 0..paragraphs[i].len() + 1 { row.push(0u32) }
+        styles.push(move row)
+        props.push(0u32)
+    }
+    Rich { paragraphs: paragraphs.clone(), styles: move styles, formats: plain_formats(), props: move props, paras: plain_paras(), sheet: builtin_sheet() }
+}
+
+/// The number of `f` in the table, adding it when it is new.
+pub fn intern(mut formats: Vec<Format>, move f: Format) -> u32 {
+    for i in 0..formats.len() {
+        if formats[i].flags == f.flags && formats[i].set == f.set && formats[i].size == f.size && formats[i].rpr == f.rpr && formats[i].pic == f.pic && formats[i].link == f.link && formats[i].field == f.field && formats[i].section == f.section && formats[i].anchors == f.anchors && formats[i].note == f.note && formats[i].comments == f.comments && formats[i].change == f.change && formats[i].math == f.math {
+            return i.to_u32()
+        }
+    }
+    formats.push(move f)
+    (formats.len() - 1).to_u32()
+}
+
+pub fn intern_para(mut paras: Vec<ParaFormat>, move p: ParaFormat) -> u32 {
+    for i in 0..paras.len() {
+        if paras[i].style == p.style && paras[i].rest == p.rest && paras[i].cell == p.cell && paras[i].control == p.control { return i.to_u32() }
+    }
+    paras.push(move p)
+    (paras.len() - 1).to_u32()
+}
+
+/// What a `w:rPr` element states.
+pub struct RunLook {
+    pub flags: u8 = 0,
+    pub set: u8 = 0,
+    pub size: u16 = 0,
+    pub color: Option<u32> = .None,
+    pub style: str = "",
+    /// The font's name, or "+major" or "+minor" for the theme's; empty when not stated.
+    pub font: str = "",
+    /// Kerning from this size up, in half-points; 0 for never.
+    pub kern: Option<u16> = .None,
+    /// The marking behind the text: 0 for none, else `MARKED` and its colour.
+    pub highlight: u32 = 0,
+}
+
+/// Set in a highlight, so that black marking differs from none.
+pub const MARKED: u32 = 0x1000000
+
+/// The names `w:highlight` takes and their colours, in the order of Word's own numbering.
+pub const HIGHLIGHT_NAMES: [str; 16] = ["black", "blue", "cyan", "green", "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen", "darkMagenta", "darkRed", "darkYellow", "darkGray", "lightGray"]
+pub const HIGHLIGHT_COLORS: [u32; 16] = [0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF, 0x000080, 0x008080, 0x008000, 0x800080, 0x800000, 0x808000, 0x808080, 0xC0C0C0]
+
+priv fn hex(value: str) -> Option<u32> {
+    if value.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        let c = value.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        out = out * 16u32 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+pub fn run_of(rpr: str) -> RunLook {
+    let look = RunLook {}
+    let kids = children(rpr)
+    for i in 0..kids.len() {
+        let element = rpr[kids[i].start..kids[i].end].clone()
+        let val = attr_of(element, "val")
+        let text = val ?? ""
+        let off = text == "0" || text == "false" || text == "off"
+        let bit = if kids[i].name == "b" { BOLD } else if kids[i].name == "i" { ITALIC } else if kids[i].name == "u" { UNDERLINE } else { 0u8 }
+        if bit != 0u8 {
+            look.set = look.set | bit
+            let on = if bit == UNDERLINE { !text.is_empty() && text != "none" } else { !off }
+            if on { look.flags = look.flags | bit }
+        }
+        if kids[i].name == "sz" {
+            let n = std.num.parse_u64(text) catch { _ => 0 }
+            // Word's limits: 1 to 1638 points.
+            if n >= 2 && n <= 3276 { look.size = (n % 65536).to_u32().to_u16() }
+        }
+        if kids[i].name == "color" { look.color = if text == "auto" { .Some(0u32) } else { hex(text) } }
+        if kids[i].name == "highlight" {
+            for k in 0..16u64 {
+                if text == HIGHLIGHT_NAMES[k] { look.highlight = MARKED | HIGHLIGHT_COLORS[k] }
+            }
+        }
+        if kids[i].name == "rStyle" { look.style = text.clone() }
+        if kids[i].name == "rFonts" {
+            // A theme font goes over a named one.
+            if attr_of(element, "asciiTheme") is .Some(theme) {
+                look.font = if theme.starts_with("major") { "+major" } else { "+minor" }
+            } else {
+                look.font = attr_of(element, "ascii") ?? ""
+            }
+        }
+        if kids[i].name == "kern" {
+            let n = std.num.parse_u64(text) catch { _ => 0 }
+            look.kern = .Some((n % 65536).to_u32().to_u16())
+        }
+    }
+    look
+}
+
+/// A format as `rpr` itself has it.
+pub fn format_of(move rpr: str) -> Format {
+    let look = run_of(rpr)
+    Format { flags: look.flags, set: look.set, size: look.size, rpr: move rpr }
+}
+
+priv fn rank(name: str) -> u64 {
+    let names = ORDER.split(" ")
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}
+
+priv fn element_for(f: Format, name: str, prefix: str) -> str {
+    if name == "sz" || name == "szCs" {
+        if f.size == 0u16 { return "" }
+        let size: u64 = f.size.to_u64()
+        return "<${prefix}:${name} ${prefix}:val=\"${size}\"/>"
+    }
+    let bit = if name == "b" { BOLD } else if name == "i" { ITALIC } else { UNDERLINE }
+    if (f.set & bit) == 0u8 { return "" }
+    if (f.flags & bit) != 0u8 {
+        return if bit == UNDERLINE { "<${prefix}:u ${prefix}:val=\"single\"/>" } else { "<${prefix}:${name}/>" }
+    }
+    // Said outright, so that the style does not switch it back on.
+    let no = if bit == UNDERLINE { "none" } else { "0" }
+    "<${prefix}:${name} ${prefix}:val=\"${no}\"/>"
+}
+
+/// The namespace prefix of a `w:rPr` element, "w" for none.
+priv fn prefix_of(rpr: str) -> str {
+    if rpr.starts_with("<") {
+        if (try rpr.find(":")) is .Ok(at) { return rpr[1..at].clone() }
+    }
+    "w"
+}
+
+/// `rpr` with its child `name` replaced by `element`, put where the schema wants it, or
+/// taken out when `element` is empty. The result is empty when nothing is left.
+pub fn with_element(rpr: str, name: str, element: str) -> str {
+    let prefix = prefix_of(rpr)
+    let kids = children(rpr)
+    let body = ""
+    let placed = element.is_empty()
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !placed && rank(kids[i].name) > rank(name) {
+            body.push(element)
+            placed = true
+        }
+        body.push(rpr[kids[i].start..kids[i].end])
+    }
+    if !placed { body.push(element) }
+    if body.is_empty() { return "" }
+    "<${prefix}:rPr>${body}</${prefix}:rPr>"
+}
+
+/// The `w:rPr` element `rpr` with its font set to `name`. An East Asian font stays.
+pub fn with_font(rpr: str, name: str) -> str {
+    let prefix = prefix_of(rpr)
+    let east = ""
+    if attr_of(child(rpr, "rFonts"), "eastAsia") is .Some(other) { east = " ${prefix}:eastAsia=\"${other}\"" }
+    with_element(rpr, "rFonts", "<${prefix}:rFonts ${prefix}:ascii=\"${name}\" ${prefix}:hAnsi=\"${name}\"${east} ${prefix}:cs=\"${name}\"/>")
+}
+
+/// `rpr` with the text colour `color`: six hex digits, or "auto".
+pub fn with_color(rpr: str, color: str) -> str {
+    let prefix = prefix_of(rpr)
+    with_element(rpr, "color", "<${prefix}:color ${prefix}:val=\"${color}\"/>")
+}
+
+/// `rpr` marked with the highlight `name`, or unmarked when it is empty.
+pub fn with_highlight(rpr: str, name: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if name.is_empty() { "" } else { "<${prefix}:highlight ${prefix}:val=\"${name}\"/>" }
+    with_element(rpr, "highlight", element)
+}
+
+/// `rpr` struck through, or with `val` "0" said not to be.
+pub fn with_strike(rpr: str, val: str) -> str {
+    let prefix = prefix_of(rpr)
+    let value = if val.is_empty() { "" } else { " ${prefix}:val=\"${val}\"" }
+    with_element(rpr, "strike", "<${prefix}:strike${value}/>")
+}
+
+/// `rpr` set as "superscript", "subscript" or on the "baseline".
+pub fn with_script(rpr: str, value: str) -> str {
+    let prefix = prefix_of(rpr)
+    with_element(rpr, "vertAlign", "<${prefix}:vertAlign ${prefix}:val=\"${value}\"/>")
+}
+
+/// `rpr` with a single line around the text, or with "" without one.
+pub fn with_box(rpr: str, kind: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if kind.is_empty() { "" } else { "<${prefix}:bdr ${prefix}:val=\"${kind}\" ${prefix}:sz=\"4\" ${prefix}:space=\"0\" ${prefix}:color=\"auto\"/>" }
+    with_element(rpr, "bdr", element)
+}
+
+/// `rpr` shaded with the colour `fill`, or with "" not shaded.
+pub fn with_shading(rpr: str, fill: str) -> str {
+    let prefix = prefix_of(rpr)
+    let element = if fill.is_empty() { "" } else { "<${prefix}:shd ${prefix}:val=\"clear\" ${prefix}:color=\"auto\" ${prefix}:fill=\"${fill}\"/>" }
+    with_element(rpr, "shd", element)
+}
+
+/// `rpr` with the look of a link, or without it.
+pub fn with_link_style(rpr: str, linked: bool) -> str {
+    let prefix = prefix_of(rpr)
+    let style = run_of(rpr).style
+    if linked { return with_element(rpr, "rStyle", "<${prefix}:rStyle ${prefix}:val=\"${LINK_STYLE_ID}\"/>") }
+    if style == LINK_STYLE_ID { with_element(rpr, "rStyle", "") } else { rpr.clone() }
+}
+
+/// The font `rpr` names itself; empty for none and for a theme's.
+pub fn named_font(rpr: str) -> str {
+    let font = run_of(rpr).font
+    if font.starts_with("+") { "" } else { font.clone() }
+}
+
+/// What a new file keeps of `rpr` besides bold, italic, underline and size: the font,
+/// the colour, the highlight and the look of a link.
+pub fn kept_font(rpr: str) -> str {
+    let font = named_font(rpr)
+    let out = if font.is_empty() { "" } else { with_font("", font) }
+    let color = child(rpr, "color")
+    if !color.is_empty() { out = with_element(out, "color", color) }
+    for name in ["caps", "smallCaps", "strike", "dstrike", "spacing", "position", "highlight", "bdr", "shd", "vertAlign"] {
+        let element = child(rpr, name)
+        if !element.is_empty() { out = with_element(out, name, element) }
+    }
+    if run_of(rpr).style == LINK_STYLE_ID { out = with_link_style(out, true) }
+    out
+}
+
+/// The `w:rPr` to write for `f`. Unchanged formatting comes back exactly as it was read,
+/// and other properties (font, colour...) are always kept.
+pub fn run_props(f: Format, prefix: str) -> str {
+    let own = run_of(f.rpr)
+    // The names of the elements to write anew, in schema order.
+    let changed: Vec<str> = []
+    if (f.set & BOLD) != (own.set & BOLD) || (f.flags & BOLD) != (own.flags & BOLD) { changed.push("b") }
+    if (f.set & ITALIC) != (own.set & ITALIC) || (f.flags & ITALIC) != (own.flags & ITALIC) { changed.push("i") }
+    if f.size != own.size {
+        changed.push("sz")
+        changed.push("szCs")
+    }
+    if (f.set & UNDERLINE) != (own.set & UNDERLINE) || (f.flags & UNDERLINE) != (own.flags & UNDERLINE) { changed.push("u") }
+    if changed.is_empty() { return f.rpr.clone() }
+
+    let body = ""
+    let next: u64 = 0
+    let kids = children(f.rpr)
+    for i in 0..kids.len() + 1 {
+        // New elements go before the first kept one that must come after them.
+        let here = if i < kids.len() { rank(kids[i].name) } else { 1000 }
+        while next < changed.len() && rank(changed[next]) <= here {
+            body.push(element_for(f, changed[next], prefix))
+            next += 1
+        }
+        if i == kids.len() { break }
+        if !changed.contains(kids[i].name) { body.push(f.rpr[kids[i].start..kids[i].end]) }
+    }
+    if body.is_empty() { return "" }
+    "<${prefix}:rPr>${body}</${prefix}:rPr>"
+}
+
+/// What each format would be written as.
+pub fn looks(formats: Vec<Format>, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..formats.len() { out.push(run_props(formats[i], prefix)) }
+    out
+}
+
+/// The inside of each `w:pPr`, without the end mark's formatting.
+pub fn para_looks(paras: Vec<ParaFormat>, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..paras.len() {
+        let style = if paras[i].style.is_empty() { "" } else { "<${prefix}:pStyle ${prefix}:val=\"${paras[i].style}\"/>" }
+        // What RedInk adds is written with "w"; follow a document that uses another prefix.
+        let rest = if prefix == "w" { paras[i].rest.clone() } else { paras[i].rest.replace("<w:", "<${prefix}:").replace(" w:", " ${prefix}:") }
+        out.push("${style}${rest}")
+    }
+    out
+}
+
+/// What a `Rich` would be written as, to compare paragraphs by.
+pub struct Written {
+    pub runs: Vec<str>,
+    pub paras: Vec<str>,
+    /// The starts and ends of comments in each paragraph.
+    pub edges: Vec<Vec<Marker>> = [],
+}
+
+pub fn written(r: Rich, prefix: str) -> Written {
+    Written { runs: looks(r.formats, prefix), paras: para_looks(r.paras, prefix), edges: comment_marks(r, prefix) }
+}
+
+priv fn edge_key(edges: Vec<Vec<Marker>>, p: u64) -> str {
+    let out = ""
+    if p >= edges.len() { return out }
+    for i in 0..edges[p].len() { out.push("${edges[p][i].at}:${edges[p][i].xml};") }
+    out
+}
+
+/// True when paragraph `i` of `a` would be written exactly like paragraph `j` of `b`.
+pub fn same_paragraph(a: Rich, aw: Written, i: u64, b: Rich, bw: Written, j: u64) -> bool {
+    if a.paragraphs[i] != b.paragraphs[j] { return false }
+    if aw.paras[a.props[i].to_u64()] != bw.paras[b.props[j].to_u64()] { return false }
+    if shape_of(a, i) != shape_of(b, j) { return false }
+    if edge_key(aw.edges, i) != edge_key(bw.edges, j) { return false }
+    for k in 0..a.styles[i].len() {
+        // Characters that share a format with the one before need no second look.
+        if k > 0 && a.styles[i][k] == a.styles[i][k - 1] && b.styles[j][k] == b.styles[j][k - 1] { continue }
+        if a.formats[a.styles[i][k].to_u64()].note != b.formats[b.styles[j][k].to_u64()].note { return false }
+        if aw.runs[a.styles[i][k].to_u64()] != bw.runs[b.styles[j][k].to_u64()] { return false }
+        if a.formats[a.styles[i][k].to_u64()].change != b.formats[b.styles[j][k].to_u64()].change { return false }
+        if a.formats[a.styles[i][k].to_u64()].math != b.formats[b.styles[j][k].to_u64()].math { return false }
+        if link_key(a.sheet.links, a.formats[a.styles[i][k].to_u64()].link) != link_key(b.sheet.links, b.formats[b.styles[j][k].to_u64()].link) { return false }
+        if field_key(a.sheet.fields, a.formats[a.styles[i][k].to_u64()].field) != field_key(b.sheet.fields, b.formats[b.styles[j][k].to_u64()].field) { return false }
+    }
+    let end = a.styles[i].len() - 1
+    if a.formats[a.styles[i][end].to_u64()].section != b.formats[b.styles[j][end].to_u64()].section { return false }
+    if a.formats[a.styles[i][end].to_u64()].anchors != b.formats[b.styles[j][end].to_u64()].anchors { return false }
+    let text = a.paragraphs[i]
+    for k in 0..text.len() {
+        if !is_picture_at(text, k) { continue }
+        let x = picture_key(a.sheet.pictures, a.formats[a.styles[i][k].to_u64()].pic)
+        if x != picture_key(b.sheet.pictures, b.formats[b.styles[j][k].to_u64()].pic) { return false }
+    }
+    true
+}
+
+/// True when both hold the same text with the same formatting.
+pub fn same_rich(a: Rich, b: Rich) -> bool {
+    if a.paragraphs.len() != b.paragraphs.len() { return false }
+    let aw = written(a, "w")
+    let bw = written(b, "w")
+    for i in 0..a.paragraphs.len() {
+        if !same_paragraph(a, aw, i, b, bw, i) { return false }
+    }
+    true
+}
+
+/// True when both state the same text, bold, italic, underline, size, font, colour,
+/// highlight, links, alignment and indents.
+pub fn same_shown(a: Rich, b: Rich) -> bool {
+    if a.paragraphs.len() != b.paragraphs.len() { return false }
+    for i in 0..a.paragraphs.len() {
+        if a.paragraphs[i] != b.paragraphs[i] { return false }
+        if (a.cell_of(i) == 0) != (b.cell_of(i) == 0) { return false }
+        let ends = a.paragraphs[i].len()
+        if a.formats[a.styles[i][ends].to_u64()].section.is_empty() != b.formats[b.styles[i][ends].to_u64()].section.is_empty() { return false }
+        if a.formats[a.styles[i][ends].to_u64()].anchors.is_empty() != b.formats[b.styles[i][ends].to_u64()].anchors.is_empty() { return false }
+        if kept_settings(a.paras[a.props[i].to_u64()].rest) != kept_settings(b.paras[b.props[i].to_u64()].rest) { return false }
+        for k in 0..a.paragraphs[i].len() {
+            let x = a.styles[i][k].to_u64()
+            let y = b.styles[i][k].to_u64()
+            if a.formats[x].note != b.formats[y].note || a.formats[x].comments != b.formats[y].comments { return false }
+            if change_kind(a.sheet, a.formats[x].change) != change_kind(b.sheet, b.formats[y].change) { return false }
+            if equation_xml(a.sheet, a.formats[x].math) != equation_xml(b.sheet, b.formats[y].math) { return false }
+            if a.formats[x].set != b.formats[y].set || a.formats[x].flags != b.formats[y].flags || a.formats[x].size != b.formats[y].size || kept_font(a.formats[x].rpr) != kept_font(b.formats[y].rpr) || link_key(a.sheet.links, a.formats[x].link) != link_key(b.sheet.links, b.formats[y].link) || field_key(a.sheet.fields, a.formats[x].field) != field_key(b.sheet.fields, b.formats[y].field) {
+                return false
+            }
+        }
+    }
+    true
+}
