@@ -248,7 +248,7 @@ opened file, not the undo history; pasted formatting is dropped.
 
 The app is named **RedInk**.
 Program: `app/redink.exe`, built with `app/build.ps1`, which adds the icon after compiling.
-Icon: a low-poly page with a red drop, drawn by `tools/make_icon.py` into `app/assets/`.
+Icon: a red fountain pen writing on a cream tile, cut from `app/assets/logo-source.png` by `tools/make_icon.py`.
 Recovery copies are in `%LOCALAPPDATA%\RedInk\recovery`; backups end in `.redink-backup`.
 
 ## 13. Formatting: bold, italic, underline (2026-12-31)

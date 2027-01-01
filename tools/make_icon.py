@@ -1,6 +1,9 @@
-"""Draws the RedInk icon: a low-poly page with a red drop.
+"""Makes the RedInk icon from app/assets/logo-source.png.
 
-Writes app/assets/redink.ico, redink.svg and redink-256.png. Standard library only.
+The source is a picture of a cream tile on a white background with a shadow. The tile is cut out, the rest
+is made transparent, and it is scaled to each size Windows asks for.
+
+Writes app/assets/redink.ico, redink-256.png and redink-1024.png. Standard library only.
 """
 
 import math
@@ -9,94 +12,136 @@ import zlib
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "app" / "assets"
-CANVAS = 256.0
+SOURCE = OUT / "logo-source.png"
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
-# The page, with its top right corner folded over.
-P = {
-    "tl": (42, 10), "t": (108, 10), "tf": (164, 10), "fr": (214, 60), "fc": (164, 60),
-    "r": (214, 142), "br": (214, 246), "b": (120, 246), "bl": (42, 246), "l": (42, 120),
-    "a": (110, 66), "c": (160, 118), "d": (96, 180), "e": (168, 200),
-}
-PAGE = [
-    ("tl t a", "#ffffff"), ("t tf fc", "#eef1f6"), ("t fc a", "#f8f9fc"),
-    ("tl a l", "#f1f3f8"), ("a fc c", "#e9edf4"), ("fc fr r", "#dde3ec"),
-    ("fc r c", "#e3e8f0"), ("l a d", "#fbfcfe"), ("a c d", "#f4f6fa"),
-    ("c r e", "#d8dee9"), ("d c e", "#eaeef4"), ("r br e", "#ced6e2"),
-    ("l d bl", "#e5e9f1"), ("bl d b", "#d5dce7"), ("d e b", "#e0e5ee"),
-    ("b e br", "#c6cfdd"),
-]
-FOLD = [("tf fr fc", "#aeb9ca")]
-
-# The drop: its outline clockwise from the tip, and the point the facets meet in.
-DROP = [
-    (128, 58), (152, 96), (171, 128), (180, 157), (173, 186), (154, 207),
-    (128, 215), (102, 207), (83, 186), (76, 157), (85, 128), (104, 96),
-]
-HEART = (116, 150)
-DROP_SHADES = [
-    "#e0242f", "#c81a27", "#ae121f", "#971019", "#850c15", "#7a0a12",
-    "#8c0e17", "#a8141f", "#c61c28", "#e83b41", "#f4565a", "#ee3f46",
-]
+# The tile is warm (red minus blue is about 28 for the cream, more for the ink); the white around it and its
+# shadow are grey (under 7).
+WARMTH = 17
+# Source pixels taken off the edge, where the tile is blended with the white behind it.
+TRIM = 2
+# Lines on each side that the outline is smoothed over.
+REACH = 12
 
 
-def shapes():
-    """Every facet as (points, colour), back to front."""
-    out = [([P[n] for n in names.split()], colour) for names, colour in PAGE + FOLD]
-    for i, colour in enumerate(DROP_SHADES):
-        out.append(([HEART, DROP[i], DROP[(i + 1) % len(DROP)]], colour))
-    # A glint, so the shape still reads as a drop when it is small.
-    out.append(([(99, 150), (110, 122), (112, 152)], "#ffb4b4"))
+def read_png(path):
+    """Width, height and RGB rows of an 8 bit RGB PNG that is not interlaced."""
+    data = path.read_bytes()
+    at, packed = 8, b""
+    while at < len(data):
+        length = struct.unpack(">I", data[at:at + 4])[0]
+        kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
+        if kind == b"IHDR":
+            wide, high, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if (depth, colour, interlace) != (8, 2, 0):
+                raise SystemExit("the logo must be an 8 bit RGB PNG, not interlaced")
+        elif kind == b"IDAT":
+            packed += body
+        at += 12 + length
+    raw = zlib.decompress(packed)
+    stride = wide * 3
+    rows, above = [], bytearray(stride)
+    for y in range(high):
+        start = y * (stride + 1)
+        method = raw[start]
+        line = bytearray(raw[start + 1:start + 1 + stride])
+        for x in range(stride):
+            left = line[x - 3] if x >= 3 else 0
+            up = above[x]
+            if method == 1:
+                line[x] = (line[x] + left) & 255
+            elif method == 2:
+                line[x] = (line[x] + up) & 255
+            elif method == 3:
+                line[x] = (line[x] + (left + up) // 2) & 255
+            elif method == 4:
+                corner = above[x - 3] if x >= 3 else 0
+                guess = left + up - corner
+                by_left, by_up, by_corner = abs(guess - left), abs(guess - up), abs(guess - corner)
+                near = left if by_left <= by_up and by_left <= by_corner else up if by_up <= by_corner else corner
+                line[x] = (line[x] + near) & 255
+        rows.append(line)
+        above = line
+    return wide, high, rows
+
+
+def span(warm):
+    """First and last index of the tile along one line, trimmed, or None. Three in a row, so a speck does not count."""
+    runs = [i for i in range(len(warm) - 2) if warm[i] and warm[i + 1] and warm[i + 2]]
+    if not runs:
+        return None
+    first, last = runs[0] + TRIM, runs[-1] + 2 - TRIM
+    return (first, last) if first <= last else None
+
+
+def smooth(spans):
+    """Each end replaced by the median of its neighbours: the shadow makes the raw outline ragged."""
+    out = []
+    for i, here in enumerate(spans):
+        near = [s for s in spans[max(0, i - REACH):i + REACH + 1] if s is not None]
+        if here is None:
+            out.append(None)
+            continue
+        firsts, lasts = sorted(s[0] for s in near), sorted(s[1] for s in near)
+        out.append((firsts[len(firsts) // 2], lasts[len(lasts) // 2]))
     return out
 
 
-def rgb(colour):
-    return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
+def cut_out():
+    """The tile as a square of premultiplied RGBA tuples, clear outside it."""
+    wide, high, rows = read_png(SOURCE)
+    warm = [[line[x * 3] - line[x * 3 + 2] >= WARMTH for x in range(wide)] for line in rows]
+    # The tile is convex, so a pixel is inside when it is inside both its row's and its column's span. The holes
+    # in the nib and the gap in the pen are cream, and stay.
+    across = smooth([span(line) for line in warm])
+    down = smooth([span(column) for column in zip(*warm)])
+    inside = [[across[y] is not None and down[x] is not None
+               and across[y][0] <= x <= across[y][1] and down[x][0] <= y <= down[x][1]
+               for x in range(wide)] for y in range(high)]
+    ys = [y for y in range(high) if any(inside[y])]
+    xs = [x for x in range(wide) if any(inside[y][x] for y in ys)]
+    side = max(xs[-1] - xs[0], ys[-1] - ys[0]) + 1
+    left = (xs[0] + xs[-1] + 1 - side) // 2
+    top = (ys[0] + ys[-1] + 1 - side) // 2
+    clear = (0, 0, 0, 0)
+    return [[(*rows[y][x * 3:x * 3 + 3], 255) if 0 <= y < high and 0 <= x < wide and inside[y][x] else clear
+             for x in range(left, left + side)] for y in range(top, top + side)]
 
 
-def render(size):
-    """RGBA rows, 4x4 samples per pixel."""
-    samples = 4
-    wide = size * samples
-    scale = wide / CANVAS
-    grid = [[None] * wide for _ in range(wide)]
-    for points, colour in shapes():
-        value = rgb(colour)
-        pts = [(x * scale, y * scale) for x, y in points]
-        top = max(0, int(min(y for _, y in pts)))
-        bottom = min(wide - 1, int(math.ceil(max(y for _, y in pts))))
-        for row in range(top, bottom + 1):
-            y = row + 0.5
-            crossings = []
-            for i, (x1, y1) in enumerate(pts):
-                x2, y2 = pts[(i + 1) % len(pts)]
-                if (y1 <= y < y2) or (y2 <= y < y1):
-                    crossings.append(x1 + (y - y1) / (y2 - y1) * (x2 - x1))
-            crossings.sort()
-            for start, end in zip(crossings[::2], crossings[1::2]):
-                for col in range(max(0, math.ceil(start - 0.5)), min(wide, math.ceil(end - 0.5))):
-                    grid[row][col] = value
+def shrink_rows(rows, size):
+    """Each row averaged down to `size` pixels, a source pixel counting by how much of it falls in each."""
+    length = len(rows[0])
+    step = length / size
+    weights = []
+    for i in range(size):
+        start, end = i * step, (i + 1) * step
+        weights.append([(j, (min(end, j + 1) - max(start, j)) / step)
+                        for j in range(int(start), min(length, math.ceil(end)))])
+    return [[tuple(sum(row[j][k] * w for j, w in cell) for k in range(4)) for cell in weights] for row in rows]
+
+
+def render(tile, size):
+    """RGBA rows at one size."""
+    across = shrink_rows(tile, size)
+    square = shrink_rows([list(column) for column in zip(*across)], size)
     rows = []
-    for y in range(size):
-        line = bytearray()
-        for x in range(size):
-            hit = [grid[y * samples + j][x * samples + i]
-                   for j in range(samples) for i in range(samples)]
-            hit = [h for h in hit if h is not None]
-            if hit:
-                line += bytes(round(sum(h[k] for h in hit) / len(hit)) for k in range(3))
-                line.append(round(255 * len(hit) / (samples * samples)))
+    for line in zip(*square):
+        out = bytearray()
+        for r, g, b, a in line:
+            if a < 0.5:
+                out += b"\0\0\0\0"
             else:
-                line += b"\0\0\0\0"
-        rows.append(bytes(line))
+                out += bytes(min(255, round(v * 255 / a)) for v in (r, g, b))
+                out.append(min(255, round(a)))
+        rows.append(bytes(out))
     return rows
 
 
-def png(size):
+def png(tile, size):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    raw = b"".join(b"\0" + row for row in render(size))
+    raw = b"".join(b"\0" + row for row in render(tile, size))
     header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
@@ -113,18 +158,10 @@ def ico(images):
     return head + entries + body
 
 
-def svg():
-    polygons = "\n".join(
-        '  <polygon points="{}" fill="{}" stroke="{}" stroke-width="0.6"/>'.format(
-            " ".join(f"{x},{y}" for x, y in points), colour, colour)
-        for points, colour in shapes())
-    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">\n{polygons}\n</svg>\n'
-
-
 if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
-    images = [(size, png(size)) for size in SIZES]
+    tile = cut_out()
+    images = [(size, png(tile, size)) for size in SIZES]
     (OUT / "redink.ico").write_bytes(ico(images))
     (OUT / "redink-256.png").write_bytes(images[-1][1])
-    (OUT / "redink.svg").write_text(svg(), encoding="utf-8")
+    (OUT / "redink-1024.png").write_bytes(png(tile, 1024))
     print("wrote", OUT)
