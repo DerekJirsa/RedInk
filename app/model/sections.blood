@@ -340,3 +340,42 @@ pub fn Editor.insert_section(mut e: Editor, kind: str) -> bool {
     e.go(Pos { para: at.para + 1, off: 0 })
     true
 }
+
+/// The `w:sectPr` of section `n`; the body's own is made from the page when the file
+/// has none.
+pub fn Editor.section_text(e: Editor, n: u64) -> str {
+    let seen: u64 = 0
+    for p in 0..e.paragraphs.len() {
+        if e.break_of(p).is_empty() { continue }
+        if seen == n { return e.break_of(p) }
+        seen += 1
+    }
+    if e.sheet.last_section.is_empty() { return "<w:sectPr>${page_elements(e.page)}${cols_element(e.page)}</w:sectPr>" }
+    e.sheet.last_section.clone()
+}
+
+/// How paragraph `p` is laid out.
+pub fn Editor.look_of(e: Editor, p: u64) -> ParaLook {
+    para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest)
+}
+
+/// Numbers the lines of the section the caret is in, restarting as `restart`, or stops.
+pub fn Editor.number_section_lines(mut e: Editor, restart: Option<u8>) {
+    let n = e.section_number(e.caret.para)
+    let had = e.section_text(n)
+    let made = with_line_numbering(had, restart)
+    if line_numbering_of(made).count_by == line_numbering_of(had).count_by && line_numbering_of(made).restart == line_numbering_of(had).restart { return }
+    e.set_section(n, made)
+}
+
+/// Puts a page border round every section, or with `here` round the caret's only.
+pub fn Editor.border_pages(mut e: Editor, style: str, eighths: u64, color: u32, shadow: bool, display: u8, here: bool) {
+    let sections = e.section_number(e.paragraphs.len()) + 1
+    let own = e.section_number(e.caret.para)
+    e.checkpoint(false)
+    for n in 0..sections {
+        if here && n != own { continue }
+        let made = with_page_borders(e.section_text(n), style, eighths, color, shadow, display)
+        e.put_section(n, made)
+    }
+}

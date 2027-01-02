@@ -16,6 +16,11 @@ pub struct Line {
     /// For a line in columns: how far right of the first column its column is.
     pub columned: bool = false,
     pub col_x: f32 = 0.0,
+    /// A hyphen is drawn after it, where a word was broken.
+    pub hyphen: bool = false,
+    /// The line's number, 0 for none, and where it starts, from the left margin.
+    pub number: u32 = 0u32,
+    pub number_x: f32 = 0.0,
     /// The largest size on the line, in half-points.
     pub size: u16 = 22,
     /// Where `paginate` put it: the page, the distance from the top of its text area,
@@ -25,6 +30,8 @@ pub struct Line {
     pub h: f32 = 16.866,
     /// For a line of a table, where its row ends, if that is on the line's page.
     pub foot: f32 = 0.0,
+    /// How far down its cell the line was moved to sit in the middle or at the bottom.
+    pub drop: f32 = 0.0,
     /// How far the line was moved across to its page, which `shift` includes, and the
     /// width of its section's text; 0 where pages are all alike.
     pub inset: f32 = 0.0,
@@ -207,6 +214,7 @@ priv fn aligned(mut line: Line, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look:
     let end = line.end
     while end > line.start && text.byte(end - 1) == ' ' { end -= 1 }
     let room = limit - pen_at(paragraphs, inks, line.para, line.start, end, line.indent, line.tabs, w)
+    if line.hyphen { room -= hyphen_width(ink_at(inks, line.para, end - 1)) }
     if room < 0.0 { return }
     if look.align == 1u8 { line.shift = room / 2.0 }
     if look.align == 2u8 { line.shift = room }
@@ -282,9 +290,48 @@ priv fn line_of_text(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, p: u64, start: u
 
 priv fn line_size(ink: Ink) -> u16 { if ink.full != 0u16 { ink.full } else { ink.size } }
 
+/// What `line_break` says of a line that ends in the middle of a word.
+priv const HYPHENED: u8 = 4
+
+/// The room a hyphen takes: a third of the size, as in Arial and about so in the others.
+priv fn hyphen_width(ink: Ink) -> f32 { size_px(ink.size) * 0.333 }
+
+priv fn lowered(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32u8 } else { c } }
+
+priv fn latin(c: u8) -> bool { lowered(c) >= 'a' && lowered(c) <= 'z' }
+
+/// Where the word that starts at `from` can be broken so that its first part and a hyphen
+/// fit before `room`, the furthest such place.
+priv fn hyphen_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, from: u64, room: f32, tabs: Tabs, w: Widths, table: Hyphenator) -> Option<u64> {
+    let text = paragraphs[p]
+    let first = from
+    while first < text.len() && !latin(text.byte(first)) && text.byte(first) != ' ' { first += 1 }
+    let last = first
+    while last < text.len() && latin(text.byte(last)) { last += 1 }
+    if last < first + 5 { return .None }
+    // Letters of another alphabet go on past these: leave the word whole.
+    if last < text.len() && text.byte(last) >= 128u8 && text.byte(last) < 192u8 { return .None }
+    let word = ""
+    let capitals = true
+    for i in first..last {
+        let c = text.byte(i)
+        if c >= 'a' { capitals = false }
+        word.push_byte(lowered(c))
+    }
+    if capitals && (look.hyphen / 2) % 2 == 1 { return .None }
+    let places = table.breaks(word)
+    for k in 0..places.len() {
+        let at = first + places[places.len() - 1 - k]
+        if at <= start { break }
+        let pen = pen_at(paragraphs, inks, p, start, at, indent_of(look, start), tabs, w)
+        if pen + hyphen_width(ink_at(inks, p, at - 1)) <= room + 0.01 { return .Some(at) }
+    }
+    .None
+}
+
 /// Where the line that starts at `start` ends, where the next one starts, and whether the
 /// paragraph makes it end there: 1 at a line break, 2 at a page break, 0 where it is full.
-priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, limit: f32, margin: f32, w: Widths) -> (u64, u64, u8) {
+priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p: u64, start: u64, limit: f32, margin: f32, w: Widths, table: Hyphenator, breaking: bool) -> (u64, u64, u8) {
     let text = paragraphs[p]
     let space: u64 = 0 // the last place this line may break
     let x = indent_of(look, start)
@@ -326,6 +373,10 @@ priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p:
         if next > room + 0.01 && off > start && piece != " " {
             // A picture that does not fit goes down alone, not with the word before it.
             let cut = if space > start && piece != PICTURE { space } else { off }
+            if breaking && piece != PICTURE && table.ready() {
+                let word = if space > start { space } else { start }
+                if hyphen_break(paragraphs, inks, look, p, start, word, room, line_tabs(look, start, margin), w, table) is .Some(at) { return (at, at, HYPHENED) }
+            }
             return (cut, cut, 0u8)
         }
         x = next
@@ -341,34 +392,42 @@ priv fn line_break(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, p:
 /// starts a new line.
 pub fn wrap(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, max: f32, w: Widths) -> Vec<Line> {
     let lines: Vec<Line> = []
-    for p in 0..paragraphs.len() { wrap_one(mut lines, paragraphs, inks, looks, p, max, w) }
+    let none = Hyphenator {}
+    for p in 0..paragraphs.len() { wrap_one(mut lines, paragraphs, inks, looks, p, max, w, none) }
     lines
 }
 
 /// Adds the lines of paragraph `p` to `lines`.
-pub fn wrap_one(mut lines: Vec<Line>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, p: u64, max: f32, w: Widths) {
+pub fn wrap_one(mut lines: Vec<Line>, paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook>, p: u64, max: f32, w: Widths, table: Hyphenator) {
     let length = paragraphs[p].len()
     let look = look_at(looks, p)
     let across = if look.cell_w > 0.0 { look.cell_w } else if look.area > 0.0 { look.area } else { max }
     let limit = across - look.right
     let start: u64 = 0
+    // How many lines in a row have ended in a hyphen, and the most that may.
+    let hyphens: u64 = 0
+    let most = look.hyphen / 4
     loop {
-        let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w)
-        let line = finished(paragraphs, inks, look, limit, across, w, p, start, end, hard >= 2u8)
+        let breaking = look.hyphen != 0 && (most == 0 || hyphens < most)
+        let (end, next, hard) = line_break(paragraphs, inks, look, p, start, limit, across, w, table, breaking)
+        let broken = hard == HYPHENED
+        let line = finished(paragraphs, inks, look, limit, across, w, p, start, end, hard == 2u8 || hard == 3u8, broken)
         line.column_break = hard == 3u8
+        hyphens = if broken { hyphens + 1 } else { 0 }
         lines.push(line)
         // A page break at the very end of a paragraph leaves nothing for another line.
-        if hard == 0u8 && next >= length { break }
+        if (hard == 0u8 || broken) && next >= length { break }
         start = next
         if hard == 2u8 && start == length { break }
     }
 }
 
-priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limit: f32, margin: f32, w: Widths, p: u64, start: u64, end: u64, breaks: bool) -> Line {
+priv fn finished(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, look: ParaLook, limit: f32, margin: f32, w: Widths, p: u64, start: u64, end: u64, breaks: bool, hyphen: bool) -> Line {
     let line = line_of_text(paragraphs, inks, p, start, end, breaks)
     line.indent = indent_of(look, start)
     line.tabs = line_tabs(look, start, margin)
     line.tabs.end = end
+    line.hyphen = hyphen
     aligned(mut line, paragraphs, inks, look, limit, w)
     line.cell_x = look.cell_x
     line.cell_w = look.cell_w
@@ -499,6 +558,16 @@ priv fn further(page: u64, col: u64, y: f32, than_page: u64, than_col: u64, than
     page > than_page || (page == than_page && (col > than_col || (col == than_col && y > than_y)))
 }
 
+/// One cell's lines, how far down its text reaches, and how much of the room under it
+/// goes above it.
+@derive(Copy)
+priv struct Sunk {
+    from: u64,
+    to: u64,
+    bottom: f32,
+    share: f32,
+}
+
 /// Places the lines `from..to`, which make one table row: each cell's text goes down
 /// from the row's top, over the page's end if need be. Leaves `page` and `y` under the
 /// tallest cell.
@@ -522,6 +591,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
             let count = paragraph_end(lines, k, to) - k
             let least: u64 = if !look.widow || count == 1 { 1 } else if count > 3 { 2 } else { count }
             let need: f32 = 0.0
+            need += look.pad_t + look.pad_b
             for n in 0..least { need += height_of(lines[k + n], look) }
             tallest = larger(tallest, need)
         }
@@ -543,14 +613,18 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
     let end_y = top
     let after: f32 = 0.0
     let i = from
+    // The cells whose text is to be moved down once the row's end is known.
+    let sunk: Vec<Sunk> = []
+    let begun = from
     while i < to {
         let p = lines[i].para
         let look = look_at(looks, p)
         if i == from || look_at(looks, lines[i - 1].para).cell_x != look.cell_x {
             on = page
             across = col
-            down = top
+            down = top + look.pad_t
             after = 0.0
+            begun = i
         } else {
             down += larger(after, look.before)
         }
@@ -571,6 +645,7 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
                 lines[k].page = on
                 put_column(mut lines[k], look, across)
                 lines[k].y = down
+                lines[k].drop = 0.0
                 lines[k].h = height_of(lines[k], look)
                 down += lines[k].h
             }
@@ -589,13 +664,16 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         let under = room_under(looks, p)
         down += under
         let last = j == to || look_at(looks, lines[j].para).cell_x != look.cell_x
+        // The room under the text is part of the cell.
+        let below = if last { look.pad_b } else { 0.0 }
+        if last && look.valign != 0u8 && look.merged == 0u8 && on == page && across == col { sunk.push(Sunk { from: begun, to: j, bottom: down + after + below, share: if look.valign == 1u8 { 0.5 } else { 1.0 } }) }
         // The text of a cell merged downwards makes its last row higher, not this one.
         if look.merged == 1u8 {
-            if last { owed.push(Owed { x: look.cell_x, page: on, col: across, y: down + after }) }
+            if last { owed.push(Owed { x: look.cell_x, page: on, col: across, y: down + after + below }) }
         } else {
             if under > 0.0 && on == end_page && across == end_col && down > end_y { end_y = down }
             // The space after a cell's last paragraph is part of the row.
-            if last && on == end_page && across == end_col && down + after > end_y { end_y = down + after }
+            if last && on == end_page && across == end_col && down + after + below > end_y { end_y = down + after + below }
         }
         if look.merged == 2u8 {
             let keep: Vec<Owed> = []
@@ -615,6 +693,17 @@ priv fn place_row(mut lines: Vec<Line>, looks: Vec<ParaLook>, from: u64, to: u64
         i = j
     }
     if high > 0.0 && end_page == page && end_col == col && (set.row_exact || top + high > end_y) { end_y = top + high }
+    // A row that ends where it began has room to move text down in.
+    if end_page == page && end_col == col {
+        for n in 0..sunk.len() {
+            let spare = (end_y - sunk[n].bottom) * sunk[n].share
+            if spare <= 0.0 { continue }
+            for k in sunk[n].from..sunk[n].to {
+                lines[k].y += spare
+                lines[k].drop = spare
+            }
+        }
+    }
     for k in from..to {
         // A cell that only goes on from above takes no room of its own.
         if look_at(looks, lines[k].para).merged >= 2u8 { lines[k].h = 0.0 }
@@ -877,13 +966,13 @@ priv fn flow(around: Around, look: ParaLook, p: u64, first: Line, end: u64, zone
                 narrowed.cell_w = b - a
             }
             let limit = if a <= lo + 0.01 { b } else { b - a }
-            let (to, next, hard) = line_break(around.paragraphs, around.inks, narrowed, p, start, limit, limit, around.widths)
+            let (to, next, hard) = line_break(around.paragraphs, around.inks, narrowed, p, start, limit, limit, around.widths, Hyphenator {}, false)
             // A word that does not fit beside an object goes further down.
             if hard == 0u8 && next < length && to > start && b - a < hi - lo - 0.5 {
                 let last = around.paragraphs[p].byte(to - 1)
                 if last != ' ' && last != '\t' { continue }
             }
-            let line = finished(around.paragraphs, around.inks, narrowed, limit, limit, around.widths, p, start, to, hard >= 2u8)
+            let line = finished(around.paragraphs, around.inks, narrowed, limit, limit, around.widths, p, start, to, hard >= 2u8, false)
             line.column_break = hard == 3u8
             line.page = page
             line.y = y
@@ -1156,6 +1245,20 @@ pub fn rich_looks_over(text: Rich, library: Vec<Family>, mut ready: Vec<Vec<Ink>
             filled = cells[cell - 1].fill != 0u32
             look = cell_text(look, style_runs(text.sheet, text.paras[text.props[p].to_u64()].style), cell_runs)
             look.cell_x += cells[cell - 1].shift
+            // The margins were taken to be the usual ones so far.
+            look.pad_l = cells[cell - 1].pad_l
+            look.pad_r = cells[cell - 1].pad_r
+            look.pad_t = cells[cell - 1].pad_t
+            look.pad_b = cells[cell - 1].pad_b
+            look.cell_x += look.pad_l - pad_px()
+            look.cell_w = larger(look.cell_w - (look.pad_l - pad_px()) - (look.pad_r - pad_px()), 1.333)
+            look.valign = cells[cell - 1].valign
+            let table = text.sheet.tables.cells[cell - 1].table
+            let jc = attr_of(child(text.sheet.tables.list[table].pr, "jc"), "val") ?? ""
+            if jc == "center" || jc == "right" || jc == "end" {
+                look.table_share = if jc == "center" { 0.5 } else { 1.0 }
+                look.table_w = span_of(text.sheet.tables.list[table].grid, 0, text.sheet.tables.list[table].grid.len()).to_f64().to_f32() / 15.0
+            }
             look.rule_over = line_room(cells[cell - 1].top)
             look.rule_under = line_room(cells[cell - 1].bottom)
             let (height, exact) = row_height(text.sheet.tables.rows[text.sheet.tables.cells[cell - 1].row])

@@ -339,6 +339,15 @@ priv fn BodyReader.take_object(mut r: BodyReader, data: [u8], end: u64, name: st
             // Another shape: kept, and not shown.
             r.other = true
         }
+    } else if inline_object(element) is .Some(found) {
+        let (cx, cy, rid) = found
+        let base = r.run.to_u64()
+        r.pictures.push(Picture { cx: cx, cy: cy, rid: rid.clone(), xml: element.clone(), look: pic_look(element) })
+        let format = r.formats[base].clone()
+        format.pic = r.pictures.len()
+        let id = intern(mut r.formats, move format)
+        r.current.push_str(PICTURE)
+        while r.row.len() < r.current.len() { r.row.push(id) }
     } else if inline_picture(element) is .Some(found) {
         let (cx, cy, rid) = found
         let base = r.run.to_u64()

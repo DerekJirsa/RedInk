@@ -109,6 +109,54 @@ Done: Bullets, Numbering and Multilevel List galleries, Restart at 1, Continue N
 - [ ] The table of contents does not copy heading numbers into its entries
 - [ ] Ribbon at narrow widths with the new arrows not checked by eye
 
+## Table design and properties (68)
+
+- [x] A Table Design tab: the six Table Style Options, the gallery of 105 styles, cell shading
+  and borders
+- [x] Table Layout: nine cell alignments, AutoFit (contents, window, fixed), Distribute Columns,
+  a Table Properties dialog (row height, column width, cell margins, table alignment)
+- [ ] Repeat the header row on each page; "can't split" rows; Distribute Rows
+- [ ] Margins of one cell alone (they are read and shown, but not set)
+- [ ] Borders: the line's style, width and colour; diagonal lines; Border Painter
+- [ ] Vertical alignment in a merged cell or a row split over pages stays at the top
+- [ ] The gallery has no names on hover, and cannot be modified or added to
+
+## Page layout: watermark, borders, colour, hyphenation, line numbers (70)
+
+Done: the Watermark, Page Color, Page Borders, Hyphenation and Line Numbers buttons on the Layout tab.
+
+- [ ] Picture watermarks; a watermark's font, size and angle; an existing watermark keeps its shape
+  when the paper changes
+- [ ] Watermark text in the exported PDF is filled shapes, so it cannot be selected or searched
+- [ ] Page borders: art borders, single sides, distance from the edge or text, Dot dash styles are
+  drawn as dashes
+- [ ] A theme colour picked as page colour is saved as a plain colour
+- [ ] Page colour is not drawn in the web page and Rich Text exports
+- [ ] Line numbers: "count by", "start at" and distance (they are read and kept, not set)
+- [ ] Hyphenation: American English only; manual hyphenation and optional hyphens; headers,
+  footers, text boxes and lines beside floating pictures are not hyphenated
+- [ ] Try by hand: the Custom Watermark box, borders with "First page only" on a longer document
+
+## Pictures and shapes: text boxes, WordArt, icons, charts, SmartArt, free rotation (71)
+
+Done: free rotation, Text Box, WordArt, Icons, Chart and SmartArt.
+
+- [ ] Turned objects: cropping is off at a free angle; resizing one keeps its proportions; its
+  words lose outline and glow on screen
+- [ ] Text boxes: no tables or pictures inside
+- [ ] WordArt: no warped shapes; the old VML WordArt in a file is not shown
+- [ ] Charts: only column, bar, line and pie are drawn, no combinations; the edit grid holds 8
+  categories by 5 series; editing a chart made in Word gives it RedInk's styling
+- [ ] SmartArt: only RedInk's four layouts can be inserted and edited (8 items at most); Word's
+  are shown only
+- [ ] Charts and diagrams are inline only (no wrapping), are not drawn in headers and footers, and
+  use Calibri whatever the theme
+- [ ] A chart, diagram or icon copied into another document arrives as a plain picture
+- [ ] The parts of a replaced chart or diagram stay in the file, unused
+- [ ] A see-through picture shows the selection tint behind it
+- [ ] Try by hand: the PDF of these objects, More Rotation Options, double-click into a text box,
+  typing in a turned box, resizing a chart or diagram, Undo after each
+
 ## To revisit
 
 - [ ] **Replace controls** (23): they stay in the navigation pane for now. Decide later whether to move to a
@@ -157,7 +205,8 @@ Done: Bullets, Numbering and Multilevel List galleries, Restart at 1, Continue N
   continuous section
 - [x] Edit the paragraph a floating picture or text box hangs from; show them (32)
 - [x] Resize, move and delete pictures, inline and floating (42)
-- [ ] Insert floating objects and change wrapping; edit a text box's text
+- [x] Insert text boxes and edit their text (71)
+- [ ] Insert other floating objects and change wrapping
 - [ ] Floating objects: wrap earlier paragraphs and table cells, tight wrap by outline, widow control,
   other shapes, text box fill and line, objects in headers and footers
 - [x] Show footnote numbers and notes, and comments (33)
@@ -175,7 +224,7 @@ Done: Bullets, Numbering and Multilevel List galleries, Restart at 1, Continue N
 - [ ] Content controls inside a line; tick a check box; tables inside a control
 - [x] Try sample documents, one of 36 pages (35)
 - [x] Apply table styles: borders, shading, bold first row and column, banding (36)
-- [ ] Table styles: choose and change a table's style; region paragraph settings, `w:cnfStyle`,
+- [ ] Table styles: modify or make one (choosing is done, 68); region paragraph settings, `w:cnfStyle`,
   `w:tblPrEx`; the top line of a row that starts a page (36)
 - [ ] Word count differs from Word's by two on the mixed sample (35)
 - [ ] Try long documents written by people
@@ -222,11 +271,21 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
 
 ## Gaps compared with Word
 
+### Files (72)
+
+- [x] Recent files, passwords, printing
+- [ ] Try by hand: print on paper from the window; Open and Save As dialogs with .odt
+- [ ] Print: collate, both sides, odd or even pages
+- [ ] .odt: shapes, charts, comments, columns, section breaks, table styles and passwords are lost
+- [ ] .odt and .doc: try files from LibreOffice and older Word versions
+- [ ] .doc: drawn shapes, text boxes, comments, later sections, nested tables, passwords
+- [ ] Passwords: the Office 2007 and older schemes
+
 ### Shapes (62)
 
 - [ ] Try by hand: drawing and handles with a real mouse, lines and arrows, shapes in the exported PDF
-- [ ] Type straight into a shape (text goes in through a dialog); text does not turn with its shape
-- [ ] Adjust handles, a rotation handle and free angles; Shift to keep proportions
+- [x] Type straight into a shape; text turns with its shape; rotation handle and free angles (71)
+- [ ] Adjust handles; Shift to keep proportions
 - [ ] More of Word's presets; banners, connectors, freeform and the drawing canvas
 - [ ] Colours from the document's theme (the Office 2013 palette is assumed)
 - [ ] Shapes in headers and footers, and in the web page and Rich Text exports
@@ -239,7 +298,8 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
 - [ ] Try by hand: each Export button through its Save dialog
 - [ ] Rich Text: real Word lists (they arrive as typed markers), headers and footers, text boxes
 - [ ] Web page: headers, comments, and text running round floating pictures
-- [ ] Other formats Word has: .docm, .odt, XPS, older .doc; opening .rtf, .txt and .htm
+- [x] .odt open and save, .doc open (72)
+- [ ] Other formats Word has: .docm, XPS; opening .rtf, .txt and .htm; writing .doc
 
 ### Renaming (60)
 
@@ -250,8 +310,9 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
 ### Pictures: wrapping and editing (59)
 
 - [ ] Try by hand: crop and move with a real mouse, flips, a turned and cropped picture in the exported PDF
-- [ ] Wrap Text and Crop also on the Layout tab; More Rotation Options (any angle); Crop to Shape
-- [ ] Rotation handle above the picture; tight wrap by outline; position presets; bring forward and back
+- [ ] Wrap Text and Crop also on the Layout tab; Crop to Shape
+- [x] Rotation handle above the picture, any angle (71)
+- [ ] Tight wrap by outline; position presets; bring forward and back
 - [ ] The ruler shows the narrow width of a line that goes round a picture (older than this work)
 - [ ] Record wrap, turn and crop in Track Changes
 
@@ -266,7 +327,7 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
   Alt+Shift+Up and Down, the click places beside cells, rows and columns
 - [ ] Floating tables (text wrapping around, `w:tblpPr`), dragging rows or cell text, resizing the whole
   table from its lower right corner
-- [ ] Delete Cells dialog, Distribute Rows and Columns, AutoFit to contents
+- [ ] Delete Cells dialog, Distribute Rows (columns and AutoFit are done, 68)
 - [ ] Copying a block of cells and pasting it as cells
 
 ### Spacing (55)
@@ -293,10 +354,15 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
 
 ### Headers, footers and page numbers (24)
 
-- [ ] Setting the page number format and starting number (they are read and shown, 47)
+- [x] Setting the page number format and starting number (69)
+- [x] Pictures and tables in headers and footers (69)
+- [x] Date and file name fields in headers and footers (69)
+- [x] Undo that reaches back into a header (69)
 - [ ] A different body start for first, even and other pages
-- [ ] Pictures and tables in headers; content controls, frames and other fields (date, file name)
-- [ ] Undo that reaches back into a header
+- [ ] Content controls, frames and floating pictures in headers (69); text watermarks are done (70)
+- [ ] Wrapping, cropping and other picture tools in a header; chapter numbers (69)
+- [ ] Author, title and other document-information fields to insert; SAVEDATE brought up to date
+  on opening; DATE fields in the body brought up to date on opening (69)
 
 ### Colour, highlight and hyperlinks (25)
 
@@ -344,7 +410,7 @@ Track Changes with Accept All and Reject All, on another person's changes and ac
 
 ### Tables and pictures (18, 19)
 
-- [ ] Resize columns to their contents; row height, shading, cell margins and alignment
+- [x] Resize columns to their contents; row height, shading, cell margins and alignment (68)
 - [x] Merge and split cells; add and remove columns in merged tables (43)
 - [ ] Tables (43): split into rows, drag the left edge, resize pointer over borders, clip exact-height rows,
   tables inside tables

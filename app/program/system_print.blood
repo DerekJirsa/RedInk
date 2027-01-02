@@ -1,0 +1,533 @@
+namespace redink
+
+// Printing through Windows: the printers there are, and the pages of an export
+// (pdf/export.blood) drawn on one of them with GDI. Text goes to the printer as text, with
+// the library's own font files. Only the window loop calls these.
+
+/// GDI's world transform: x' = x*a + y*c + e and y' = x*b + y*d + f.
+@repr(C) @derive(Copy)
+pub struct XForm { pub a: f32 = 0.0, pub b: f32 = 0.0, pub c: f32 = 0.0, pub d: f32 = 0.0, pub e: f32 = 0.0, pub f: f32 = 0.0 }
+
+@repr(C) @derive(Copy)
+pub struct LogBrush { pub style: u32 = 0u32, pub color: u32 = 0u32, pub hatch: u64 = 0u64 }
+
+pub extern service WinPrint {
+    fn alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn release(memory: u64) -> u64 = "GlobalFree"
+    fn list(flags: u32, name: u64, level: u32, out: u64, bytes: u32, mut needed: u32, mut count: u32) -> i32 = "EnumPrintersW"
+    fn default_printer(out: u64, mut units: u32) -> i32 = "GetDefaultPrinterW"
+    fn open(name: u64, mut handle: u64, defaults: u64) -> i32 = "OpenPrinterW"
+    fn close(handle: u64) -> i32 = "ClosePrinter"
+    fn properties(window: u64, handle: u64, name: u64, out: u64, input: u64, mode: u32) -> i32 = "DocumentPropertiesW"
+    fn create(driver: u64, device: u64, port: u64, mode: u64) -> u64 = "CreateDCW"
+    fn reset(dc: u64, mode: u64) -> u64 = "ResetDCW"
+    fn delete(dc: u64) -> i32 = "DeleteDC"
+    fn caps(dc: u64, which: i32) -> i32 = "GetDeviceCaps"
+    fn start_document(dc: u64, info: u64) -> i32 = "StartDocW"
+    fn start_page(dc: u64) -> i32 = "StartPage"
+    fn end_page(dc: u64) -> i32 = "EndPage"
+    fn end_document(dc: u64) -> i32 = "EndDoc"
+    fn abort(dc: u64) -> i32 = "AbortDoc"
+    fn graphics_mode(dc: u64, mode: i32) -> i32 = "SetGraphicsMode"
+    fn world(dc: u64, matrix: XForm) -> i32 = "SetWorldTransform"
+    fn brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn pen(style: u32, width: u32, brush: LogBrush, count: u32, dashes: u64) -> u64 = "ExtCreatePen"
+    fn select(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn drop_object(object: u64) -> i32 = "DeleteObject"
+    fn begin_path(dc: u64) -> i32 = "BeginPath"
+    fn end_path(dc: u64) -> i32 = "EndPath"
+    fn move_to(dc: u64, x: i32, y: i32, old: u64) -> i32 = "MoveToEx"
+    fn line_to(dc: u64, x: i32, y: i32) -> i32 = "LineTo"
+    fn close_figure(dc: u64) -> i32 = "CloseFigure"
+    fn fill_path(dc: u64) -> i32 = "FillPath"
+    fn stroke_path(dc: u64) -> i32 = "StrokePath"
+    fn stroke_and_fill(dc: u64) -> i32 = "StrokeAndFillPath"
+    fn fill_mode(dc: u64, mode: i32) -> i32 = "SetPolyFillMode"
+    fn text_color(dc: u64, color: u32) -> u32 = "SetTextColor"
+    fn background(dc: u64, mode: i32) -> i32 = "SetBkMode"
+    fn text_align(dc: u64, flags: u32) -> u32 = "SetTextAlign"
+    fn spacing(dc: u64, extra: i32) -> i32 = "SetTextCharacterExtra"
+    fn font(height: i32, width: i32, turn: i32, slant: i32, weight: i32, italic: u32, under: u32, strike: u32, charset: u32, output: u32, clip: u32, quality: u32, pitch: u32, @ptr face: Option<[u16]>) -> u64 = "CreateFontW"
+    fn add_font(data: u64, bytes: u32, reserved: u64, mut count: u32) -> u64 = "AddFontMemResourceEx"
+    fn remove_font(handle: u64) -> i32 = "RemoveFontMemResourceEx"
+    fn text(dc: u64, x: i32, y: i32, options: u32, rect: u64, @ptr units: Option<[u16]>, count: u32, @ptr gaps: Option<[i32]>) -> i32 = "ExtTextOutW"
+    fn stretch(dc: u64, x: i32, y: i32, wide: i32, tall: i32, from_x: i32, from_y: i32, from_wide: i32, from_tall: i32, bits: u64, info: u64, usage: u32, operation: u32) -> i32 = "StretchDIBits"
+}
+
+/// What to print, and where.
+pub struct PrintJob {
+    pub printer: str = "",
+    /// The name shown in the printer's queue.
+    pub title: str = "",
+    /// The pages, from 0.
+    pub pages: Vec<u64> = [],
+    pub copies: u64 = 1,
+    /// A file to write instead of paper, for printers that make files. Empty for none.
+    pub output: str = "",
+}
+
+/// Memory Windows reads: filled with zeros, 0 when there is none.
+priv fn global_block(bytes: u64) -> u64 needs { WinPrint } {
+    WinPrint.alloc(0x40u32, bytes)
+}
+
+priv fn global_free(memory: u64) needs { WinPrint } {
+    if memory != 0 { let _ = WinPrint.release(memory) }
+}
+
+priv fn write8(at: u64, value: u8) needs { std.Unsafe } {
+    std.ffi.MutPtr<u8>.from_raw(at).write(value)
+}
+
+priv fn write16(at: u64, value: u32) needs { std.Unsafe } {
+    write8(at, (value & 255u32).to_u8())
+    write8(at + 1, ((value >> 8u32) & 255u32).to_u8())
+}
+
+priv fn write32(at: u64, value: u32) needs { std.Unsafe } {
+    write16(at, value & 65535u32)
+    write16(at + 2, value >> 16u32)
+}
+
+priv fn write64(at: u64, value: u64) needs { std.Unsafe } {
+    write32(at, (value & 0xFFFFFFFFu64).to_u32())
+    write32(at + 4, (value >> 32u64).to_u32())
+}
+
+/// `text` in memory as UTF-16 with its closing zero.
+priv fn wide_block(text: str) -> u64 needs { std.Unsafe, WinPrint } {
+    let (units, _) = wide_text(text)
+    let at = global_block(units.len() * 2)
+    if at == 0 { return 0 }
+    for i in 0..units.len() { write16(at + i * 2, units[i].to_u32()) }
+    at
+}
+
+/// The zero-ended UTF-16 text at `at`.
+priv fn text_at(at: u64) -> str needs { std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    if at == 0 { return out.into_str_lossy() }
+    let units: Vec<u16> = []
+    for i in 0..512u64 {
+        let unit = std.ffi.Ptr<u16>.from_raw(at + i * 2).read()
+        if unit == 0u16 { break }
+        units.push(unit)
+    }
+    let i: u64 = 0
+    while i < units.len() {
+        let code = units[i].to_u32()
+        if code >= 0xD800u32 && code < 0xDC00u32 && i + 1 < units.len() {
+            code = 0x10000u32 + (code - 0xD800u32) * 1024u32 + (units[i + 1].to_u32() - 0xDC00u32)
+            i += 1
+        }
+        push_utf8(mut out, code)
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, code: u32) {
+    if code < 128u32 {
+        out.push_byte(code.to_u8())
+    } else if code < 2048u32 {
+        out.push_byte((192u32 | (code >> 6u32)).to_u8())
+        out.push_byte((128u32 | (code & 63u32)).to_u8())
+    } else if code < 65536u32 {
+        out.push_byte((224u32 | (code >> 12u32)).to_u8())
+        out.push_byte((128u32 | ((code >> 6u32) & 63u32)).to_u8())
+        out.push_byte((128u32 | (code & 63u32)).to_u8())
+    } else {
+        out.push_byte((240u32 | (code >> 18u32)).to_u8())
+        out.push_byte((128u32 | ((code >> 12u32) & 63u32)).to_u8())
+        out.push_byte((128u32 | ((code >> 6u32) & 63u32)).to_u8())
+        out.push_byte((128u32 | (code & 63u32)).to_u8())
+    }
+}
+
+/// The printers set up in Windows, the default one first.
+pub fn printers() -> Vec<str> needs { std.Unsafe, WinPrint } {
+    let out: Vec<str> = []
+    let units = 512u32
+    let name = global_block(1024)
+    if name != 0 && WinPrint.default_printer(name, mut units) != 0 { out.push(text_at(name)) }
+    global_free(name)
+    // Those of this computer and those connected to.
+    let needed = 0u32
+    let count = 0u32
+    let _ = WinPrint.list(6u32, 0u64, 4u32, 0u64, 0u32, mut needed, mut count)
+    if needed == 0u32 { return out }
+    let buffer = global_block(needed.to_u64())
+    if buffer == 0 { return out }
+    if WinPrint.list(6u32, 0u64, 4u32, buffer, needed, mut needed, mut count) != 0 {
+        for i in 0..count.to_u64() {
+            let found = text_at(std.ffi.Ptr<u64>.from_raw(buffer + i * 24).read())
+            if !found.is_empty() && !(!out.is_empty() && out[0] == found) { out.push(found) }
+        }
+    }
+    global_free(buffer)
+    out
+}
+
+/// The printer's settings with this paper, to be freed; 0 to leave the printer's own.
+priv fn paper_settings(printer: u64, wide: u64, tall: u64) -> u64 needs { std.Unsafe, WinPrint } {
+    let handle = 0u64
+    if WinPrint.open(printer, mut handle, 0u64) == 0 { return 0 }
+    defer { let _ = WinPrint.close(handle) }
+    let size = WinPrint.properties(0u64, handle, printer, 0u64, 0u64, 0u32)
+    if size < 100i32 { return 0 }
+    let mode = global_block(size.to_i64().to_u64())
+    if mode == 0 { return 0 }
+    if WinPrint.properties(0u64, handle, printer, mode, 0u64, 2u32) < 0i32 {
+        global_free(mode)
+        return 0
+    }
+    // Sizes come in thousandths of a point; Windows wants tenths of a millimetre, upright.
+    let short = if wide < tall { wide } else { tall }
+    let long = if wide < tall { tall } else { wide }
+    let short_mm = short * 254 / 72000
+    let long_mm = long * 254 / 72000
+    let paper: u32 = if near_size(short_mm, 2159) && near_size(long_mm, 2794) { 1u32 }
+        else if near_size(short_mm, 2159) && near_size(long_mm, 3556) { 5u32 }
+        else if near_size(short_mm, 2100) && near_size(long_mm, 2970) { 9u32 }
+        else if near_size(short_mm, 2970) && near_size(long_mm, 4200) { 8u32 }
+        else if near_size(short_mm, 1480) && near_size(long_mm, 2100) { 11u32 }
+        else { 256u32 }
+    let fields = std.ffi.Ptr<u32>.from_raw(mode + 72).read()
+    // Orientation and paper size, and for a size of its own the two lengths.
+    write32(mode + 72, fields | 3u32 | (if paper == 256u32 { 12u32 } else { 0u32 }))
+    write16(mode + 76, if wide > tall { 2u32 } else { 1u32 })
+    write16(mode + 78, paper)
+    if paper == 256u32 {
+        write16(mode + 80, (long_mm & 65535u64).to_u32())
+        write16(mode + 82, (short_mm & 65535u64).to_u32())
+    }
+    // The driver fills in what follows from these.
+    let _ = WinPrint.properties(0u64, handle, printer, mode, mode, 10u32)
+    mode
+}
+
+priv fn near_size(a: u64, b: u64) -> bool { (if a > b { a - b } else { b - a }) <= 20 }
+
+/// The state the drawing commands change.
+priv struct Pen {
+    // The transformation, a b c d e f, into the page's points.
+    m: [f32; 6],
+    fill: u64 = 0,
+    stroke: u64 = 0,
+    width: f32 = 1.0,
+    edges: bool = false,
+}
+
+priv fn copy_pen(p: Pen) -> Pen {
+    Pen { m: p.m, fill: p.fill, stroke: p.stroke, width: p.width, edges: p.edges }
+}
+
+/// First `inner`, then `outer`.
+priv fn concat(inner: [f32; 6], outer: [f32; 6]) -> [f32; 6] {
+    [
+        inner[0] * outer[0] + inner[1] * outer[2],
+        inner[0] * outer[1] + inner[1] * outer[3],
+        inner[2] * outer[0] + inner[3] * outer[2],
+        inner[2] * outer[1] + inner[3] * outer[3],
+        inner[4] * outer[0] + inner[5] * outer[2] + outer[4],
+        inner[4] * outer[1] + inner[5] * outer[3] + outer[5],
+    ]
+}
+
+/// The printer's sheet: its dots to a point, where its printable part starts, and the
+/// height of the page in points.
+priv struct Paper {
+    dpi_x: f32,
+    dpi_y: f32,
+    off_x: f32,
+    off_y: f32,
+    height: f32,
+}
+
+/// Sets the world so that logical (x, y), `unit` of them to one of `m`'s, lands on the paper.
+priv fn aim(dc: u64, m: [f32; 6], paper: Paper, unit: f32) needs { WinPrint } {
+    let x = paper.dpi_x
+    let y = paper.dpi_y
+    let _ = WinPrint.world(dc, XForm {
+        a: m[0] * x / unit,
+        b: (0.0 - m[1]) * y / unit,
+        c: m[2] * x / unit,
+        d: (0.0 - m[3]) * y / unit,
+        e: m[4] * x - paper.off_x,
+        f: (paper.height - m[5]) * y - paper.off_y,
+    })
+}
+
+/// Logical units to a point for shapes and letters.
+priv const FINE: f32 = 100.0
+
+priv fn logical(value: f32) -> i32 {
+    let scaled = value * FINE
+    if scaled < 0.0 { 0i32 - (0.5 - scaled).to_f64().to_i64().to_i32() } else { (scaled + 0.5).to_f64().to_i64().to_i32() }
+}
+
+/// 0xRRGGBB as Windows holds a colour, 0x00BBGGRR.
+priv fn colorref(rgb: u64) -> u32 {
+    let value = (rgb & 0xFFFFFFu64).to_u32()
+    ((value & 255u32) << 16u32) | (value & 0xFF00u32) | (value >> 16u32)
+}
+
+priv fn font_for(op: PrintOp, library: Vec<Family>) -> u64 needs { WinPrint } {
+    let name = "Arial"
+    let style = op.style
+    if op.value != 0 {
+        let family = (op.value - 1) / 4
+        style = (op.value - 1) % 4
+        if family < library.len() { name = library[family].name.clone() }
+    }
+    let (units, _) = wide_text(name)
+    let weight: i32 = if style == 1 || style == 3 { 700i32 } else { 400i32 }
+    let italic: u32 = if style >= 2 { 1u32 } else { 0u32 }
+    WinPrint.font(0i32 - logical(op.at[0]), 0i32, 0i32, 0i32, weight, italic, 0u32, 0u32, 1u32, 4u32, 0u32, 0u32, 0u32, .Some(units.view_of()))
+}
+
+/// How far to step after each glyph, in logical units: the PDF's own widths and spacing,
+/// rounded along the line so that nothing adds up.
+priv fn steps(op: PrintOp, face: Face) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let at: f32 = 0.0
+    for i in 0..op.units.len() {
+        let width = face.advance(op.units[i].to_u64()) * 1000 / face.upm
+        let next = at + width.to_f64().to_f32() * op.at[0] / 1000.0 + op.at[1]
+        out.push(logical(next) - logical(at))
+        at = next
+    }
+    out
+}
+
+priv fn draw_text_op(dc: u64, op: PrintOp, pen: Pen, paper: Paper, library: Vec<Family>) needs { WinPrint } {
+    if op.units.is_empty() { return }
+    let font = font_for(op, library)
+    if font == 0 { return }
+    let old = WinPrint.select(dc, font)
+    // The letters' own space: from the baseline's start, downwards.
+    let m = concat([1.0, 0.0, 0.0, -1.0, op.at[2], op.at[3]], pen.m)
+    aim(dc, m, paper, FINE)
+    let gaps: Vec<i32> = []
+    if op.value != 0 && (op.value - 1) / 4 < library.len() { gaps = steps(op, library[(op.value - 1) / 4].faces[(op.value - 1) % 4]) }
+    // Arial is placed by Windows.
+    let _ = WinPrint.spacing(dc, if gaps.is_empty() { logical(op.at[1]) } else { 0i32 })
+    let spread: Option<[i32]> = if gaps.is_empty() { .None } else { .Some(gaps.view_of()) }
+    // A library face's units are glyph numbers.
+    let options: u32 = if op.value != 0 { 0x10u32 } else { 0u32 }
+    let count = (op.units.len() & 0xFFFFu64).to_u32()
+    if pen.edges {
+        let width = logical(pen.width)
+        let stroke = WinPrint.pen(0x10000u32, if width > 0i32 { width.to_i64().to_u64().to_u32() } else { 1u32 }, LogBrush { color: colorref(pen.stroke) }, 0u32, 0u64)
+        let before = WinPrint.select(dc, stroke)
+        let _ = WinPrint.begin_path(dc)
+        let _ = WinPrint.text(dc, 0i32, 0i32, options, 0u64, .Some(op.units.view_of()), count, spread)
+        let _ = WinPrint.end_path(dc)
+        let _ = WinPrint.stroke_path(dc)
+        let _ = WinPrint.select(dc, before)
+        let _ = WinPrint.drop_object(stroke)
+    } else {
+        let _ = WinPrint.text_color(dc, colorref(pen.fill))
+        let _ = WinPrint.text(dc, 0i32, 0i32, options, 0u64, .Some(op.units.view_of()), count, spread)
+    }
+    let _ = WinPrint.select(dc, old)
+    let _ = WinPrint.drop_object(font)
+}
+
+priv fn draw_image_op(dc: u64, image: PdfImage, pen: Pen, paper: Paper) needs { std.Unsafe, WinPrint } {
+    let pixels: Vec<u8> = []
+    if (try std.compress.deflate.inflate_zlib_into(image.data.view_of(), std.compress.deflate.Options {}, mut pixels)) is .Err(_) { return }
+    if pixels.len() < image.w * image.h * 3 || image.w == 0 || image.h == 0 { return }
+    // A bitmap's rows are blue, green, red, filled to four bytes.
+    let row = (image.w * 3 + 3) / 4 * 4
+    let bits = global_block(row * image.h)
+    let info = global_block(40)
+    if bits == 0 || info == 0 {
+        global_free(bits)
+        global_free(info)
+        return
+    }
+    for y in 0..image.h {
+        for x in 0..image.w {
+            let from = (y * image.w + x) * 3
+            let to = bits + y * row + x * 3
+            write8(to, pixels[from + 2])
+            write8(to + 1, pixels[from + 1])
+            write8(to + 2, pixels[from])
+        }
+    }
+    let wide = (image.w & 0x7FFFFFFFu64).to_u32()
+    let tall = (image.h & 0x7FFFFFFFu64).to_u32()
+    write32(info, 40u32)
+    write32(info + 4, wide)
+    // A negative height: the first row is the top one.
+    write32(info + 8, 0xFFFFFFFFu32 - tall + 1u32)
+    write16(info + 12, 1u32)
+    write16(info + 14, 24u32)
+    // The page draws an image in the unit square of its matrix, top row at the top.
+    let w = image.w.to_f64().to_f32()
+    let h = image.h.to_f64().to_f32()
+    let m = concat([1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0], pen.m)
+    aim(dc, m, paper, 1.0)
+    let across = image.w.to_i64().to_i32()
+    let down = image.h.to_i64().to_i32()
+    let _ = WinPrint.stretch(dc, 0i32, 0i32, across, down, 0i32, 0i32, across, down, bits, info, 0u32, 0x00CC0020u32)
+    global_free(bits)
+    global_free(info)
+}
+
+priv fn draw_page_on(dc: u64, ops: Vec<PrintOp>, sheets: PageSheets, paper: Paper, library: Vec<Family>) needs { std.Unsafe, WinPrint } {
+    let _ = WinPrint.graphics_mode(dc, 2i32)
+    let _ = WinPrint.background(dc, 1i32)
+    // Text sits on its baseline.
+    let _ = WinPrint.text_align(dc, 24u32)
+    let _ = WinPrint.fill_mode(dc, 2i32)
+    let pen = Pen { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }
+    let saved: Vec<Pen> = []
+    let pathing = false
+    for i in 0..ops.len() {
+        let op = ops[i]
+        if op.kind == OP_SAVE {
+            saved.push(copy_pen(pen))
+        } else if op.kind == OP_RESTORE {
+            if !saved.is_empty() {
+                pen = copy_pen(saved[saved.len() - 1])
+                let _ = try saved.pop()
+            }
+        } else if op.kind == OP_MATRIX {
+            pen.m = concat(op.at, pen.m)
+        } else if op.kind == OP_FILL {
+            pen.fill = op.value
+        } else if op.kind == OP_STROKE {
+            pen.stroke = op.value
+        } else if op.kind == OP_WIDTH {
+            pen.width = op.at[0]
+        } else if op.kind == OP_RENDER {
+            pen.edges = op.at[0] > 0.5
+        } else if op.kind == OP_RECT || op.kind == OP_MOVE || op.kind == OP_LINE || op.kind == OP_CLOSE {
+            if !pathing {
+                aim(dc, pen.m, paper, FINE)
+                let _ = WinPrint.begin_path(dc)
+                pathing = true
+            }
+            if op.kind == OP_RECT {
+                let x = logical(op.at[0])
+                let y = logical(op.at[1])
+                let right = logical(op.at[0] + op.at[2])
+                let top = logical(op.at[1] + op.at[3])
+                let _ = WinPrint.move_to(dc, x, y, 0u64)
+                let _ = WinPrint.line_to(dc, right, y)
+                let _ = WinPrint.line_to(dc, right, top)
+                let _ = WinPrint.line_to(dc, x, top)
+                let _ = WinPrint.close_figure(dc)
+            } else if op.kind == OP_MOVE {
+                let _ = WinPrint.move_to(dc, logical(op.at[0]), logical(op.at[1]), 0u64)
+            } else if op.kind == OP_LINE {
+                let _ = WinPrint.line_to(dc, logical(op.at[0]), logical(op.at[1]))
+            } else {
+                let _ = WinPrint.close_figure(dc)
+            }
+        } else if op.kind == OP_PAINT && pathing {
+            pathing = false
+            let _ = WinPrint.end_path(dc)
+            let brush = WinPrint.brush(colorref(pen.fill))
+            let width = logical(pen.width)
+            // A geometric pen, whose width turns and grows with the drawing.
+            let stroke = WinPrint.pen(0x10000u32, if width > 0i32 { width.to_i64().to_u64().to_u32() } else { 1u32 }, LogBrush { color: colorref(pen.stroke) }, 0u32, 0u64)
+            let old_brush = WinPrint.select(dc, brush)
+            let old_pen = WinPrint.select(dc, stroke)
+            let _ = if op.value == 1 { WinPrint.fill_path(dc) } else if op.value == 2 { WinPrint.stroke_path(dc) } else { WinPrint.stroke_and_fill(dc) }
+            let _ = WinPrint.select(dc, old_brush)
+            let _ = WinPrint.select(dc, old_pen)
+            let _ = WinPrint.drop_object(brush)
+            let _ = WinPrint.drop_object(stroke)
+        } else if op.kind == OP_TEXT {
+            draw_text_op(dc, op, pen, paper, library)
+        } else if op.kind == OP_IMAGE {
+            for n in 0..sheets.images.len() {
+                if sheets.images[n].name == op.value { draw_image_op(dc, sheets.images[n], pen, paper) }
+            }
+        }
+    }
+}
+
+/// Gives Windows the font files the pages use, and returns what takes them back.
+priv fn lend_fonts(sheets: PageSheets, library: Vec<Family>) -> Vec<u64> needs { std.Unsafe, WinPrint } {
+    let lent: Vec<u64> = []
+    for i in 0..sheets.fonts.len() {
+        let face = sheets.fonts[i].face
+        let file = library[(face - 1) / 4].faces[(face - 1) % 4].standalone()
+        let memory = global_block(file.len())
+        if memory == 0 { continue }
+        for k in 0..file.len() { write8(memory + k, file[k]) }
+        let count = 0u32
+        let handle = WinPrint.add_font(memory, (file.len() & 0xFFFFFFFFu64).to_u32(), 0u64, mut count)
+        if handle != 0 { lent.push(handle) }
+        // Windows keeps its own copy.
+        global_free(memory)
+    }
+    lent
+}
+
+/// Prints the job. The error is a sentence for the status bar.
+pub fn print_sheets(job: PrintJob, sheets: PageSheets, library: Vec<Family>) -> Option<str> needs { std.Unsafe, WinPrint } {
+    if job.pages.is_empty() { return .Some("There is nothing to print") }
+    let printer = wide_block(job.printer)
+    let title = wide_block(job.title)
+    let output = if job.output.is_empty() { 0u64 } else { wide_block(job.output) }
+    let info = global_block(40)
+    defer {
+        global_free(printer)
+        global_free(title)
+        global_free(output)
+        global_free(info)
+    }
+    if printer == 0 || title == 0 || info == 0 { return .Some("Not enough memory to print") }
+    let (first_wide, first_tall) = sheets.sizes[job.pages[0]]
+    let mode = paper_settings(printer, first_wide, first_tall)
+    let dc = WinPrint.create(0u64, printer, 0u64, mode)
+    global_free(mode)
+    if dc == 0 { return .Some("The printer ${job.printer} could not be opened") }
+    defer { let _ = WinPrint.delete(dc) }
+    write32(info, 40u32)
+    write64(info + 8, title)
+    write64(info + 16, output)
+    if WinPrint.start_document(dc, info) <= 0i32 { return .Some("${job.printer} did not accept the document") }
+    let lent = lend_fonts(sheets, library)
+    defer { for i in 0..lent.len() { let _ = WinPrint.remove_font(lent[i]) } }
+    let wide = first_wide
+    let tall = first_tall
+    for _ in 0..job.copies {
+        for n in 0..job.pages.len() {
+            let page = job.pages[n]
+            if page >= sheets.pages.len() { continue }
+            let (next_wide, next_tall) = sheets.sizes[page]
+            if next_wide != wide || next_tall != tall {
+                let changed = paper_settings(printer, next_wide, next_tall)
+                if changed != 0 { let _ = WinPrint.reset(dc, changed) }
+                global_free(changed)
+                wide = next_wide
+                tall = next_tall
+            }
+            if WinPrint.start_page(dc) <= 0i32 {
+                let _ = WinPrint.abort(dc)
+                return .Some("Printing stopped at page ${page + 1}")
+            }
+            let paper = Paper {
+                dpi_x: WinPrint.caps(dc, 88i32).to_i64().to_f64().to_f32() / 72.0,
+                dpi_y: WinPrint.caps(dc, 90i32).to_i64().to_f64().to_f32() / 72.0,
+                off_x: WinPrint.caps(dc, 112i32).to_i64().to_f64().to_f32(),
+                off_y: WinPrint.caps(dc, 113i32).to_i64().to_f64().to_f32(),
+                height: tall.to_f64().to_f32() / 1000.0,
+            }
+            let ops = print_ops(sheets.pages[page].view_of())
+            draw_page_on(dc, ops, sheets, paper, library)
+            if WinPrint.end_page(dc) <= 0i32 {
+                let _ = WinPrint.abort(dc)
+                return .Some("Printing stopped at page ${page + 1}")
+            }
+        }
+    }
+    if WinPrint.end_document(dc) <= 0i32 { return .Some("The printer did not finish the document") }
+    .None
+}

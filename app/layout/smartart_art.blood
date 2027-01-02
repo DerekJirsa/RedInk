@@ -1,0 +1,203 @@
+namespace redink
+
+// A SmartArt drawing part drawn into a picture (docs/word-analysis.md section 71):
+// its shapes where the file puts them, with their fills, outlines and words.
+
+/// A colour of a diagram: tints and offsets as well as what shapes use.
+priv fn diagram_color(element: str) -> Option<u32> {
+    let base = color_in(element)?
+    let tint: u64 = std.num.parse_u64(tag_value(start_tag(element, "a:tint"), "val")) catch { _ => 100000 }
+    let lift: u64 = std.num.parse_u64(tag_value(start_tag(element, "a:lumOff"), "val")) catch { _ => 0 }
+    if tint > 100000 || lift > 100000 { return .Some(base) }
+    let out: u32 = 0
+    for i in 0..3u32 {
+        let shift = 16u32 - i * 8u32
+        let c = ((base >> shift) & 255u32).to_u64()
+        let lighter = (c * tint + 255 * (100000 - tint)) / 100000 + 255 * lift / 100000
+        out = out | ((if lighter > 255 { 255 } else { lighter }).to_u32() << shift)
+    }
+    .Some(out)
+}
+
+priv fn tag_px(tag: str, key: str) -> f32 {
+    let n: u64 = std.num.parse_u64(tag_value(tag, key)) catch { _ => 0 }
+    // Further than any page is not a place.
+    if n > 100000000 { return 0.0 }
+    n.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+}
+
+priv struct ArtSpot {
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    turn: u64 = 0,
+    flip_h: bool = false,
+    flip_v: bool = false,
+}
+
+priv fn art_spot(xfrm: str, part: str) -> ArtSpot {
+    let off = start_tag(part, "a:off")
+    let ext = start_tag(part, "a:ext")
+    let rot: u64 = std.num.parse_u64(tag_value(xfrm, "rot")) catch { _ => 0 }
+    ArtSpot { x: tag_px(off, "x"), y: tag_px(off, "y"), w: tag_px(ext, "cx"), h: tag_px(ext, "cy"), turn: rot % 21600000, flip_h: tag_value(xfrm, "flipH") == "1", flip_v: tag_value(xfrm, "flipV") == "1" }
+}
+
+priv fn geometry_outline(points: Vec<(f32, f32)>, at: ArtSpot, z: f32) -> Outline {
+    let out = Outline {}
+    let c = std.f32.cos(turn_radians(at.turn))
+    let s = std.f32.sin(turn_radians(at.turn))
+    for i in 0..points.len() {
+        let (px, py) = points[i]
+        let dx = (if at.flip_h { at.w - px } else { px }) - at.w * 0.5
+        let dy = (if at.flip_v { at.h - py } else { py }) - at.h * 0.5
+        out.points.push(Dot { x: (at.x + at.w * 0.5 + dx * c - dy * s) * z, y: (at.y + at.h * 0.5 + dx * s + dy * c) * z })
+    }
+    out.ends.push(out.points.len())
+    move out
+}
+
+priv struct ArtSaid {
+    words: str = "",
+    size: f32 = 18.0,
+    color: u32 = 0,
+    align: u8 = 1u8,
+    bullet: bool = false,
+}
+
+/// The lines of a shape's words in `room`, anchored as its body says.
+priv fn say_lines(mut on: ChartSheet, library: Vec<Family>, paragraphs: Vec<ArtSaid>, room: ArtSpot, anchor: str, z: f32) {
+    let lines: Vec<ArtSaid> = []
+    let tall: f32 = 0.0
+    for p in 0..paragraphs.len() {
+        let said = paragraphs[p]
+        let size = said.size * 4.0 / 3.0 * z
+        let words = said.words.split(" ")
+        let line = if said.bullet { "\u{2022}" } else { "" }
+        for k in 0..words.len() {
+            let longer = if line.is_empty() { words[k].clone() } else { "${line} ${words[k]}" }
+            if !line.is_empty() && words_wide(library, on.family, longer, size) > room.w * z && line != "\u{2022}" {
+                lines.push(ArtSaid { words: line.clone(), size: size, color: said.color, align: said.align })
+                tall += size * 1.1
+                line = words[k].clone()
+            } else {
+                line = move longer
+            }
+        }
+        lines.push(ArtSaid { words: move line, size: size, color: said.color, align: said.align })
+        tall += size * 1.1
+    }
+    let top = room.y * z
+    if anchor == "ctr" { top += (room.h * z - tall) * 0.5 } else if anchor == "b" { top += room.h * z - tall }
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let x = if line.align == 0u8 { room.x * z } else if line.align == 2u8 { (room.x + room.w) * z } else { (room.x + room.w * 0.5) * z }
+        write(mut on, library, line.words, line.size, x, top + line.size * 0.86, line.align, line.color)
+        top += line.size * 1.1
+    }
+}
+
+priv fn body_inset(body: str, key: str, other: f32) -> f32 {
+    let value = tag_value(body, key)
+    if value.is_empty() { other } else { tag_px(body, key) }
+}
+
+/// One `dsp:sp`, its lengths made `z` times as large.
+priv fn art_shape(mut on: ChartSheet, library: Vec<Family>, sp: str, z: f32) {
+    let pr = between(sp, "<dsp:spPr", "</dsp:spPr>")
+    let frame = between(pr, "<a:xfrm", "</a:xfrm>")
+    if frame.is_empty() { return }
+    let at = art_spot(start_tag(frame, "a:xfrm"), frame)
+    let prst = tag_value(start_tag(pr, "a:prstGeom"), "prst")
+    let edge = between(pr, "<a:ln", "</a:ln>")
+    let body = if edge.is_empty() { pr.clone() } else { pr.replace(edge, "") }
+    let style = between(sp, "<dsp:style", "</dsp:style>")
+
+    let fill: Option<u32> = .None
+    if !body.contains("<a:noFill") {
+        if body.contains("<a:solidFill") || body.contains("<a:gradFill") {
+            fill = diagram_color(body)
+        } else if tag_value(start_tag(style, "a:fillRef"), "idx") != "0" {
+            fill = diagram_color(between(style, "<a:fillRef", "</a:fillRef>"))
+        }
+    }
+    let line: Option<u32> = .None
+    if edge.contains("<a:solidFill") { line = diagram_color(edge) }
+    let weight = tag_px(start_tag(edge, "a:ln"), "w")
+    if weight <= 0.0 { weight = 1.0 }
+
+    let parts = shape_parts(prst, at.w, at.h)
+    for i in 0..parts.len() {
+        let outline = geometry_outline(parts[i].points, at, z)
+        if parts[i].fill && fill is .Some(color) { lay(mut on, outline.clone(), color) }
+        if parts[i].stroke && line is .Some(color) {
+            let n = outline.points.len()
+            let last = if parts[i].closed { n } else if n > 0 { n - 1 } else { 0 }
+            for k in 0..last { segment(mut on, outline.points[k], outline.points[(k + 1) % n], weight * z, color) }
+        }
+    }
+
+    let text = between(sp, "<dsp:txBody", "</dsp:txBody>")
+    if !text.contains("<a:t>") { return }
+    let color = diagram_color(between(style, "<a:fontRef", "</a:fontRef>")) ?? 0u32
+    let paragraphs: Vec<ArtSaid> = []
+    let blocks = text.split("<a:p>")
+    for i in 1..blocks.len() {
+        let block = blocks[i].clone()
+        let words = inner_all(block, "<a:t>", "</a:t>")
+        if words.is_empty() { continue }
+        let joined = ""
+        for k in 0..words.len() { joined.push(unescaped(words[k])) }
+        let run = start_tag(block, "a:rPr")
+        let hundredths: u64 = std.num.parse_u64(tag_value(run, "sz")) catch { _ => 1800 }
+        let own = between(block, "<a:rPr", "</a:rPr>")
+        let para = start_tag(block, "a:pPr")
+        let algn = tag_value(para, "algn")
+        paragraphs.push(ArtSaid {
+            words: move joined,
+            size: (if hundredths < 40000 { hundredths } else { 40000 }).to_f64().to_f32() / 100.0,
+            color: diagram_color(own) ?? color,
+            align: if algn == "ctr" { 1u8 } else if algn == "r" { 2u8 } else { 0u8 },
+            bullet: block.contains("<a:buChar"),
+        })
+    }
+    let props = start_tag(text, "a:bodyPr")
+    let place = between(sp, "<dsp:txXfrm", "</dsp:txXfrm>")
+    let room = if place.is_empty() { at.clone() } else { art_spot("", place) }
+    let left = body_inset(props, "lIns", 9.6)
+    let up = body_inset(props, "tIns", 4.8)
+    room.x += left
+    room.y += up
+    room.w -= left + body_inset(props, "rIns", 9.6)
+    room.h -= up + body_inset(props, "bIns", 4.8)
+    say_lines(mut on, library, paragraphs, room, tag_value(props, "anchor"), z)
+}
+
+/// The diagram `drawing` `wide` by `tall` page pixels, as a PNG. None without a font.
+pub fn smart_png(drawing: str, wide: f32, tall: f32, library: Vec<Family>) -> Option<Vec<u8>> {
+    if library.is_empty() || wide < 10.0 || tall < 10.0 { return .None }
+    let longest = if wide > tall { wide } else { tall }
+    let k: f32 = if longest * 2.0 > 2300.0 { 2300.0 / longest } else { 2.0 }
+    let on = clear_sheet((wide * k).to_f64().to_u64(), (tall * k).to_f64().to_u64(), k, library)
+    let shapes = drawing.split("<dsp:sp ")
+    // A frame made smaller than its drawing shrinks what is in it.
+    let right: f32 = 0.0
+    let low: f32 = 0.0
+    for i in 1..shapes.len() {
+        if i > 400 { break }
+        let at = art_spot("", between(shapes[i], "<a:xfrm", "</a:xfrm>"))
+        if at.x + at.w > right { right = at.x + at.w }
+        if at.y + at.h > low { low = at.y + at.h }
+    }
+    let z: f32 = 1.0
+    if right > wide * 1.02 { z = wide / right }
+    if low * z > tall * 1.02 { z = tall / low }
+    for i in 1..shapes.len() {
+        if i > 400 { break }
+        art_shape(mut on, library, shapes[i], z)
+    }
+    match try image.png_encode(image.Image { w: on.w.to_u32(), h: on.h.to_u32(), pixels: on.pixels.clone() }) {
+        .Ok(made) => .Some(made.clone()),
+        .Err(_) => .None,
+    }
+}

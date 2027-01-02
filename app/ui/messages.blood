@@ -130,6 +130,28 @@ pub enum Act {
     Tab { back: bool },
     /// The table buttons.
     Table { what: TableAct },
+    /// The design of the caret's table: a style of the gallery, one of the switches of
+    /// Table Style Options, shading and borders of the picked cells, where their text
+    /// sits, and how the columns are sized (0 to the contents, 1 to the window, 2 fixed).
+    TableStyle { entry: u64 },
+    TableOption { option: u64 },
+    CellShade { fill: str },
+    /// Puts these words behind the text of every page, "" for none.
+    Watermark { text: str, color: u32, diagonal: bool, faded: bool },
+    /// Word's automatic hyphenation and its two options, for the whole document.
+    Hyphenation { on: bool, whole_capitals: bool, limit: u64 },
+    /// Keeps the selected paragraphs from being hyphenated, or lets them be.
+    Unhyphenate { on: bool },
+    /// The colour of the pages, "" for none.
+    PageColor { color: str },
+    /// Numbers the lines of the section, restarting as said, or stops with none.
+    LineNumbers { restart: Option<u8> },
+    /// Leaves the selected paragraphs out of the line numbers, or takes them back.
+    Unnumber { on: bool },
+    CellBorder { what: u8 },
+    CellAlign { across: u8, down: u8 },
+    AutoFit { how: u8 },
+    DistributeColumns,
     /// A new table; `column` is each column's width in twentieths of a point, 0 to share
     /// the width of the text.
     InsertTable { rows: u64, columns: u64, column: u64 },
@@ -148,6 +170,7 @@ pub enum Act {
     Contents { update: bool },
     UpdateFields,
     InsertDate { picture: str },
+    InsertFileName,
     /// Go back from a header or footer to the body.
     Body,
     /// Add page numbers at the top or bottom of every page, `total` with their count.
@@ -188,6 +211,8 @@ pub enum PictureAct {
     Wrap { flow: u8 },
     TurnRight,
     TurnLeft,
+    /// To an angle in 60000ths of a degree, clockwise.
+    Turn { to: u64 },
     FlipAcross,
     FlipDown,
     /// Crop with the squares, or stop.
@@ -200,6 +225,11 @@ pub enum Msg {
     Edit { top: u64, act: Act },
     New { page: ui.Id },
     Open { page: ui.Id },
+    /// A file from the Recent list, by its place in it, and emptying the list.
+    OpenRecent { index: u64, page: ui.Id },
+    ClearRecent { page: ui.Id },
+    /// The password box has appeared and takes the keyboard.
+    FocusPassword,
     Save { page: ui.Id },
     SaveAs { page: ui.Id },
     Export { page: ui.Id },
@@ -326,6 +356,9 @@ pub enum Msg {
 
 /// The document laid out. Laying out is slow, so it is kept until the text changes.
 pub struct PageView {
+    /// The text the line numbers are set in, and each section's page border.
+    pub digits: Ink = Ink {},
+    pub borders: Vec<PageBorders> = [],
     pub lines: Vec<Line>,
     pub inks: Vec<Vec<Ink>>,
     pub marks: Vec<Mark>,

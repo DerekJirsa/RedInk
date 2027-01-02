@@ -13,7 +13,7 @@ priv const MERGE_NONE: u8 = 0
 priv const MERGE_RESTART: u8 = 1
 priv const MERGE_GOES_ON: u8 = 2
 
-priv struct TableSlot {
+struct TableSlot {
     row: u64,
     col: u64,
     span: u64,
@@ -31,7 +31,7 @@ priv fn copy_table_slot(s: TableSlot) -> TableSlot {
 }
 
 /// The table around a paragraph, opened up.
-priv struct OpenTable {
+struct OpenTable {
     from: u64,
     to: u64,
     grid: Vec<u64>,
@@ -67,7 +67,7 @@ priv fn shaped_pr(old: str, width: u64, span: u64, merge: u8) -> str {
     "<w:tcPr>${first}${inside}${rest}</w:tcPr>"
 }
 
-priv fn Editor.open_table(e: Editor, p: u64) -> Option<OpenTable> {
+fn Editor.open_table(e: Editor, p: u64) -> Option<OpenTable> {
     let .Some(table) = e.table_at(p) else { return .None }
     let (from, to) = e.table_range(p)
     let slots: Vec<TableSlot> = []
@@ -89,7 +89,7 @@ priv fn Editor.open_table(e: Editor, p: u64) -> Option<OpenTable> {
 
 /// Puts the table of `open` in place of the old one and leaves the caret at the start of
 /// slot `caret`, or on the paragraph it was on when `keep` is one of them.
-priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Option<u64>) {
+fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Option<u64>) {
     e.whole_cells = false
     let table = e.sheet.tables.list.len()
     e.sheet.tables.list.push(Table { grid: open.grid.clone(), pr: open.pr.clone() })
@@ -154,7 +154,7 @@ priv fn Editor.lay_table(mut e: Editor, open: OpenTable, caret: u64, keep: Optio
 // ---------- rows of slots
 
 /// The first slot of each row, and one past the last.
-priv fn row_starts(slots: Vec<TableSlot>) -> Vec<u64> {
+fn row_starts(slots: Vec<TableSlot>) -> Vec<u64> {
     let starts: Vec<u64> = []
     for i in 0..slots.len() {
         if i == 0 || slots[i - 1].row != slots[i].row { starts.push(i) }
@@ -163,7 +163,7 @@ priv fn row_starts(slots: Vec<TableSlot>) -> Vec<u64> {
     move starts
 }
 
-priv fn row_index(starts: Vec<u64>, slot: u64) -> u64 {
+fn row_index(starts: Vec<u64>, slot: u64) -> u64 {
     let r: u64 = 0
     while r + 2 < starts.len() && starts[r + 1] <= slot { r += 1 }
     r
@@ -236,7 +236,7 @@ pub fn Editor.add_row(mut e: Editor, above: bool) {
 // ---------- columns
 
 /// The widths scaled to take `total` together.
-priv fn fitted(grid: Vec<u64>, total: u64) -> Vec<u64> {
+fn fitted(grid: Vec<u64>, total: u64) -> Vec<u64> {
     let all = span_of(grid, 0, grid.len())
     let out: Vec<u64> = []
     let seen: u64 = 0
@@ -518,10 +518,10 @@ pub fn row_height(row: str) -> (u64, bool) {
 }
 
 /// A row's `w:tblPrEx` and `w:trPr` with its height set.
-priv fn with_height(row: str, height: u64) -> str {
+fn with_height(row: str, height: u64) -> str {
     let (_, exact) = row_height(row)
     let rule = if exact { " w:hRule=\"exact\"" } else { "" }
-    let element = "<w:trHeight w:val=\"${height}\"${rule}/>"
+    let element = if height == 0 { "" } else { "<w:trHeight w:val=\"${height}\"${rule}/>" }
     let out = ""
     let done = false
     let parts = children("<w:tr>${row}</w:tr>")

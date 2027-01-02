@@ -32,18 +32,25 @@ priv fn set_widths(text: Rich, mut inks: Vec<Vec<Ink>>, digits: u64) {
     }
 }
 
-/// Lays out a header or footer over the page's text width.
+/// Lays out a text that stands beside the body over a width of its own: a text box or a
+/// note, whose pictures are not loaded for the screen or the PDF, so their room stays empty.
 pub fn lay_story(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, w: Widths) -> Laid {
+    let laid = lay_furniture(text, page, library, digits, w)
+    for p in 0..laid.inks.len() {
+        for k in 0..laid.inks[p].len() { laid.inks[p][k].pic = 0 }
+    }
+    move laid
+}
+
+/// Lays out a header or footer over the page's text width. Its inks number the story's own
+/// pictures.
+pub fn lay_furniture(text: Rich, page: Geometry, library: Vec<Family>, digits: u64, w: Widths) -> Laid {
     let (looks, inks) = rich_looks_in(text, library)
     let marks = list_marks(text, mut looks, inks, w)
     set_widths(text, mut inks, digits)
     let lines = wrap(text.paragraphs, inks, looks, page.text_w, w)
     make_room(mut lines, marks)
     paginate(mut lines, looks, 1000000.0)
-    // Their pictures are not loaded for the screen or the PDF: the room stays empty.
-    for p in 0..inks.len() {
-        for k in 0..inks[p].len() { inks[p][k].pic = 0 }
-    }
     let boxes = cell_boxes(text, looks, lines, 1000000.0)
     let last = lines[lines.len() - 1]
     let fills = cell_fills(boxes)
@@ -107,7 +114,7 @@ priv fn is_blank_text(text: Rich) -> bool { text.paragraphs.len() == 1 && text.p
 /// The headers and footers, with what is being typed into one of them.
 pub fn State.heads_now(s: State) -> Heads {
     let out = s.heads.duplicate()
-    if s.part == 0 { return out }
+    if s.part == 0 || s.boxing != 0 { return out }
     let at = s.part - 1
     let text = s.ed.rich()
     // A header only looked at is not added to the document.
@@ -141,7 +148,14 @@ priv fn story_text(s: State, at: u64) -> Rich {
 
 /// Stops editing a header or footer and goes back to the body.
 pub fn leave_story(mut s: State) {
+    if s.boxing != 0 {
+        leave_box(mut s)
+        return
+    }
     if s.part == 0 { return }
+    let at = s.part - 1
+    let before = s.heads.duplicate()
+    let texts = s.ed.earlier_texts()
     s.heads = s.heads_now()
     s.ed = s.body.clone()
     s.body = Editor {}
@@ -151,6 +165,18 @@ pub fn leave_story(mut s: State) {
     s.follow = false
     s.goal = .None
     s.dragging = false
+    // What was typed joins the body's history, a step for each, so that Undo reaches it.
+    let states: Vec<Heads> = []
+    for i in 0..texts.len() {
+        let state = before.duplicate()
+        state.stories[at].text = texts[i].clone()
+        if i > 0 { state.stories[at].used = true }
+        states.push(move state)
+    }
+    states.push(s.heads.duplicate())
+    for i in 0..states.len() - 1 {
+        if !states[i].same(states[i + 1]) { s.ed.record_heads(states[i].duplicate()) }
+    }
 }
 
 /// Starts editing the header, or with `FOOTER` the footer, that page `page` shows.
@@ -167,6 +193,8 @@ pub fn enter_story(mut s: State, kind: u64, page: u64) {
     let story = Editor.open_rich(story_text(s, at))
     // Changes are recorded in the body only.
     story.sheet.tracking = false
+    // Its tables and pictures are sized for the body's paper.
+    story.page = s.ed.page
     let last = story.paragraphs.len() - 1
     story.caret = Pos { para: last, off: story.paragraphs[last].len() }
     story.anchor = story.caret
@@ -268,12 +296,14 @@ pub fn add_page_numbers(mut s: State, kind: u64, total: bool) {
         s.status = "This header or footer has content RedInk cannot edit yet"
         return
     }
+    let before = s.heads.duplicate()
     // Sections with their own get the number too.
     for i in 0..s.heads.stories.len() {
         let slot = s.heads.slot_of(i)
         if slot != kind && !(s.heads.even_odd && slot == kind + EVEN_PAGES) { continue }
         if !s.heads.stories[i].locked { add_line(mut s, i, line) }
     }
+    if !before.same(s.heads) { s.ed.record_heads(move before) }
     s.stale = true
     s.status = "Added page numbers"
 }
@@ -281,6 +311,7 @@ pub fn add_page_numbers(mut s: State, kind: u64, total: bool) {
 /// Takes the page numbers out of every header and footer.
 pub fn remove_page_numbers(mut s: State) {
     leave_story(mut s)
+    let before = s.heads.duplicate()
     for i in 0..s.heads.stories.len() {
         if !s.heads.stories[i].used || s.heads.stories[i].locked { continue }
         let story = Editor.open_rich(s.heads.stories[i].text)
@@ -316,8 +347,37 @@ pub fn remove_page_numbers(mut s: State) {
         }
         s.heads.stories[i].text = story.rich()
     }
+    if !before.same(s.heads) { s.ed.record_heads(move before) }
     s.stale = true
     s.status = "Removed page numbers"
+}
+
+/// Word's Page Number Format: how the numbers of the section in use are written, and where
+/// they start again. It is one undo step.
+pub fn set_page_numbers(mut s: State, style: str, start: Option<u64>) {
+    let n = s.section_here()
+    if s.boxing != 0 { leave_box(mut s) }
+    let editing = s.part
+    let page = s.part_page
+    let kind = if editing != 0 && s.heads.slot_of(editing - 1) >= FOOTER { FOOTER } else { HEADER }
+    leave_story(mut s)
+    let sections = sections_of(s.ed.rich())
+    let at = if n < sections.len() { n } else { sections.len() - 1 }
+    let made = with_page_numbers(sections[at], style, start)
+    if made != sections[at] { s.ed.set_section(at, made) }
+    if editing != 0 { enter_story(mut s, kind, page) }
+    s.stale = true
+}
+
+/// Puts `mark` behind the text of every page, or with an empty one takes it away.
+pub fn set_watermark(mut s: State, move mark: Watermark) {
+    if s.part != 0 { leave_story(mut s) }
+    if mark.xml == s.heads.mark.xml { return }
+    let before = s.heads.duplicate()
+    s.heads.mark = move mark
+    s.heads.hold_mark(sections_of(s.ed.rich()))
+    s.ed.record_heads(move before)
+    s.stale = true
 }
 
 /// Switches "Different first page", or with `even` "Different odd and even pages".
@@ -325,12 +385,18 @@ pub fn switch_pages(mut s: State, even: bool) {
     let n = s.section_here()
     leave_story(mut s)
     if even {
+        let before = s.heads.duplicate()
         s.heads.even_odd = !s.heads.even_odd
+        s.heads.hold_mark(sections_of(s.ed.rich()))
+        s.ed.record_heads(move before)
     } else {
         let sections = sections_of(s.ed.rich())
         let at = if n < sections.len() { n } else { sections.len() - 1 }
         let on = shown_by(s.heads, sections)[at].title_page
         s.ed.set_section(at, with_title_page(sections[at], !on))
+        let before = s.heads.duplicate()
+        s.heads.hold_mark(sections_of(s.ed.rich()))
+        if !before.same(s.heads) { s.ed.record_heads(move before) }
     }
     s.stale = true
 }

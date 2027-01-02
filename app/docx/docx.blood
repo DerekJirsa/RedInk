@@ -441,9 +441,29 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
     let pictures = doc.sheet.pictures.clone()
     for i in 0..pictures.len() {
         if target_of(archive, path, pictures[i].rid) is .Some(file) {
-            match try archive_bytes(archive, file) {
-                .Ok(bytes) => pictures[i].data = bytes.clone(),
-                .Err(_) => {}
+            if !smart_rid(pictures[i].xml).is_empty() {
+                // The data names the part that holds the shapes, which is what is shown.
+                if part_text(archive, file) is .Some(data) {
+                    if target_of(archive, path, smart_drawn_rid(data)) is .Some(shapes) {
+                        if part_text(archive, shapes) is .Some(part) {
+                            pictures[i].source = part.clone()
+                            continue
+                        }
+                    }
+                }
+            } else if !chart_rid(pictures[i].xml).is_empty() {
+                // Drawn later, when there are fonts to draw its words with.
+                if part_text(archive, file) is .Some(part) {
+                    if parse_chart(part) is .Some(_) {
+                        pictures[i].source = part.clone()
+                        continue
+                    }
+                }
+            } else {
+                match try archive_bytes(archive, file) {
+                    .Ok(bytes) => pictures[i].data = bytes.clone(),
+                    .Err(_) => {}
+                }
             }
         }
         // Another kind of image is kept in the file but cannot be shown or copied.
@@ -511,6 +531,11 @@ pub fn read_docx(data: [u8]) -> Document fails { DocxError } {
             doc.sheet.tracking = text.contains("<w:trackRevisions/>") || text.contains("<w:trackRevisions />") || text.contains("<w:trackRevisions w:val=\"true\"/>")
         }
     }
+    let settings = ""
+    if related(archive, path, "/settings") is .Some(part) {
+        if part_text(archive, part) is .Some(text) { settings = text.clone() }
+    }
+    if (try std.text.from_utf8_slice(body.view_of())) is .Ok(document) { doc.sheet.look = doc_look_of(document, settings) }
     doc.sheet.note_floor = notes_top
     doc.sheet.comments = move comments
     doc.sheet.comment_floor = floor

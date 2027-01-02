@@ -1,0 +1,57 @@
+namespace redink
+
+// Charts put in a document (docs/word-analysis.md section 71).
+
+test "a chart part says what was written in it" {
+    for kind in 0..4u64 {
+        let d = new_chart(kind.to_u32().to_u8())
+        let back = parse_chart(chart_part(d)) ?? ChartData {}
+        assert back.kind == d.kind && back.title == d.title && back.legend
+        assert back.categories.len() == 4 && back.categories[3] == d.categories[3]
+        assert back.names.len() == d.names.len() && back.names[0] == d.names[0]
+        for i in 0..d.values.len() { assert shown_number(back.values[i]) == shown_number(d.values[i]) }
+    }
+    assert parse_chart("<c:chartSpace><c:scatterChart></c:scatterChart></c:chartSpace>") is .None
+}
+
+test "the value axis ends past the highest value" {
+    let (low, high, step) = axis_scale(0.0, 5.0)
+    assert low == 0.0 && high == 6.0 && step == 1.0
+    let (under, over, by) = axis_scale(-3.0, 8.0)
+    assert under == -4.0 && over == 10.0 && by == 2.0
+}
+
+test "a new chart is saved with its part and its workbook" {
+    let e = Editor.open([""])
+    e.insert_chart(CHART_COLUMN, 0)
+    let file = new_docx(e.rich())?
+    let back = Editor.open_rich(read_docx(file.view_of())?.rich())
+    assert back.paragraphs[0] == PICTURE && back.sheet.pictures.len() == 1
+    let chart = back.sheet.pictures[0].clone()
+    assert chart.cx == CHART_CX && chart.cy == CHART_CY
+    assert (parse_chart(chart.source) ?? ChartData {}).names.len() == 3
+    // Other data is another part, and Undo finds the first.
+    let data = new_chart(CHART_PIE)
+    assert back.rechart(Pos { para: 0, off: 0 }, data)
+    let again = save_docx(file.view_of(), back.rich())?
+    assert (parse_chart(read_docx(again.view_of())?.rich().sheet.pictures[0].source) ?? ChartData {}).kind == CHART_PIE
+    back.undo()
+    let first = save_docx(again.view_of(), back.rich())?
+    assert (parse_chart(read_docx(first.view_of())?.rich().sheet.pictures[0].source) ?? ChartData {}).kind == CHART_COLUMN
+}
+
+test "the grid gives back the chart it shows" {
+    let was = new_chart(CHART_COLUMN)
+    let s = blank()
+    s.ed.insert_chart(CHART_COLUMN, 0)
+    s.ed.place(Pos { para: 0, off: 0 }, false)
+    s.ed.place(Pos { para: 0, off: PICTURE.len() }, true)
+    let d = Dialog {}
+    assert chart_shown(mut d, s)
+    let (same, wrong) = chart_from_grid(d.text, was)
+    assert wrong.is_empty() && same.names.len() == 3 && same.categories.len() == 4
+    for i in 0..was.values.len() { assert shown_number(same.values[i]) == shown_number(was.values[i]) }
+    d.text[1 + GRID_COLS + 1] = "many"
+    let (_, refused) = chart_from_grid(d.text, was)
+    assert refused.contains("many")
+}

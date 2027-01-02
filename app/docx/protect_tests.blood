@@ -1,0 +1,87 @@
+namespace redink
+
+// Password-protected files. Word opening what is written here, and the other way round,
+// was checked by hand (docs/word-analysis.md).
+
+priv fn counting(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push((i % 251).to_u32().to_u8()) }
+    out
+}
+
+test "AES gives the values of FIPS 197" {
+    let plain: Vec<u8> = []
+    for i in 0..16u64 { plain.push((i * 17).to_u32().to_u8()) }
+    let zero: Vec<u8> = []
+    for _ in 0..16u64 { zero.push(0u8) }
+
+    let long = counting(32)
+    let key = aes_key(long.view_of())
+    let sealed = cbc_encrypt(key, zero.view_of(), plain.view_of())
+    // Appendix C.3.
+    assert sealed.len() == 16 && sealed[0] == 0x8Eu8 && sealed[1] == 0xA2u8 && sealed[15] == 0x89u8
+    let back = cbc_decrypt(key, zero.view_of(), sealed.view_of())
+    for i in 0..16u64 { assert back[i] == plain[i] }
+
+    let short = counting(16)
+    let small = aes_key(short.view_of())
+    let other = cbc_encrypt(small, zero.view_of(), plain.view_of())
+    // Appendix C.1.
+    assert other[0] == 0x69u8 && other[1] == 0xC4u8 && other[15] == 0x5Au8
+    let again = cbc_decrypt(small, zero.view_of(), other.view_of())
+    for i in 0..16u64 { assert again[i] == plain[i] }
+}
+
+test "streams of every size come back from a compound file" {
+    let streams: Vec<CfbStream> = [
+        CfbStream { path: "empty", data: [] },
+        CfbStream { path: "a/small", data: counting(100) },
+        CfbStream { path: "a/b/edge", data: counting(4096) },
+        CfbStream { path: "large", data: counting(70000) },
+        CfbStream { path: "a/under", data: counting(4095) },
+    ]
+    let file = cfb_write(streams)
+    assert is_cfb(file.view_of())
+    let read = cfb_read(file.view_of()) ?? []
+    assert read.len() == streams.len()
+    for i in 0..streams.len() {
+        let got = cfb_stream(read, streams[i].path) ?? []
+        assert std.bytes.eq(got.view_of(), streams[i].data.view_of())
+    }
+}
+
+test "a compound file too big for the header's table of tables" {
+    let streams: Vec<CfbStream> = [CfbStream { path: "big", data: counting(7600000) }]
+    let read = cfb_read(cfb_write(streams).view_of()) ?? []
+    let got = cfb_stream(read, "big") ?? []
+    assert std.bytes.eq(got.view_of(), streams[0].data.view_of())
+}
+
+test "a damaged compound file is refused" {
+    let file = cfb_write([CfbStream { path: "a", data: counting(5000) }])
+    let cut: Vec<u8> = []
+    for i in 0..1024u64 { cut.push(file[i]) }
+    assert cfb_read(cut.view_of()) is .None
+    assert !is_cfb(counting(600).view_of())
+}
+
+test "a document comes back with its password and not without" {
+    let package = counting(10000)
+    let lock = new_lock("open sesame", counting(32))
+    let file = protect(package, lock, counting(32))
+    assert is_protected(file.view_of())
+    match try unprotect(file.view_of(), "open sesame") {
+        .Ok(opened) => assert std.bytes.eq(opened.package.view_of(), package.view_of())
+        .Err(_) => assert false
+    }
+    assert (try unprotect(file.view_of(), "open sesam")) is .Err(ProtectError.WrongPassword)
+    // A changed byte of the sealed text is noticed.
+    let streams = cfb_read(file.view_of()) ?? []
+    let changed: Vec<CfbStream> = []
+    for i in 0..streams.len() {
+        let data = streams[i].data.clone()
+        if streams[i].path == "EncryptedPackage" { data[100] = (data[100].to_u32() ^ 1u32).to_u8() }
+        changed.push(CfbStream { path: streams[i].path.clone(), data: data })
+    }
+    assert (try unprotect(cfb_write(changed).view_of(), "open sesame")) is .Err(ProtectError.Damaged)
+}

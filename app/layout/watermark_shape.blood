@@ -1,0 +1,168 @@
+namespace redink
+
+// Where a watermark's letters go on a page, and their picture for the screen
+// (docs/word-analysis.md section 70). As in Word, the letters are stretched to fill the
+// shape, which stands in the middle of the space between the margins.
+
+/// The face watermarks are drawn in: Calibri, or the first loaded that has outlines.
+priv fn watermark_face(library: Vec<Family>, text: str) -> Option<Outline> {
+    for i in 0..library.len() {
+        if std.text.ascii_lower_str(library[i].name) != "calibri" { continue }
+        let found = library[i].faces[0].line_outline(text)
+        if !found.points.is_empty() { return .Some(move found) }
+    }
+    for i in 0..library.len() {
+        let found = library[i].faces[0].line_outline(text)
+        if !found.points.is_empty() { return .Some(move found) }
+    }
+    .None
+}
+
+/// The letters of `mark` on `page`, in pixels from the page's top left corner.
+pub fn watermark_outline(mark: Watermark, page: Geometry, library: Vec<Family>) -> Outline {
+    if mark.text.is_empty() { return Outline {} }
+    let .Some(shape) = watermark_face(library, mark.text) else { return Outline {} }
+    let low = shape.points[0]
+    let high = shape.points[0]
+    for i in 0..shape.points.len() {
+        let p = shape.points[i]
+        low = Dot { x: if p.x < low.x { p.x } else { low.x }, y: if p.y < low.y { p.y } else { low.y } }
+        high = Dot { x: if p.x > high.x { p.x } else { high.x }, y: if p.y > high.y { p.y } else { high.y } }
+    }
+    if high.x <= low.x || high.y <= low.y { return Outline {} }
+    let wide = mark.wide * 4.0 / 3.0
+    let tall = mark.tall * 4.0 / 3.0
+    let cx = page.left + page.text_w * 0.5
+    let cy = page.top + page.text_h * 0.5
+    // The shape turns 45 degrees to the left.
+    let turn: f32 = if mark.diagonal { 0.70710678 } else { 0.0 }
+    let keep: f32 = if mark.diagonal { 0.70710678 } else { 1.0 }
+    for i in 0..shape.points.len() {
+        let p = shape.points[i]
+        let x = ((p.x - low.x) / (high.x - low.x) - 0.5) * wide
+        let y = (0.5 - (p.y - low.y) / (high.y - low.y)) * tall
+        shape.points[i] = Dot { x: cx + x * keep + y * turn, y: cy + y * keep - x * turn }
+    }
+    move shape
+}
+
+/// The colour as it looks on paper of the colour `paper`: half way to it when it is half
+/// transparent.
+pub fn watermark_color(mark: Watermark, paper: u32) -> u32 {
+    if !mark.faded { return mark.color }
+    let r = (mark.color / 65536u32 + paper / 65536u32) / 2u32
+    let g = (mark.color / 256u32 % 256u32 + paper / 256u32 % 256u32) / 2u32
+    let b = (mark.color % 256u32 + paper % 256u32) / 2u32
+    r * 65536u32 + g * 256u32 + b
+}
+
+/// A picture of the letters: four bytes a pixel, and where its top left corner goes on
+/// the page.
+pub struct Raster {
+    pub pixels: Vec<u8> = [],
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+}
+
+/// One edge of an outline, downwards, and which way it was going.
+@derive(Copy)
+priv struct Side {
+    top: f32,
+    bottom: f32,
+    x: f32,
+    slope: f32,
+    way: i64,
+}
+
+priv const ROWS: u64 = 4
+
+/// Fills the outlines, which wind round what is inside, in `color` at `alpha` of 255.
+pub fn watermark_raster(shape: Outline, color: u32, alpha: u64) -> Raster {
+    if shape.points.is_empty() { return Raster {} }
+    let low = shape.points[0]
+    let high = shape.points[0]
+    for i in 0..shape.points.len() {
+        let p = shape.points[i]
+        low = Dot { x: if p.x < low.x { p.x } else { low.x }, y: if p.y < low.y { p.y } else { low.y } }
+        high = Dot { x: if p.x > high.x { p.x } else { high.x }, y: if p.y > high.y { p.y } else { high.y } }
+    }
+    let w = (high.x - low.x + 2.0).to_f64().to_u64()
+    let h = (high.y - low.y + 2.0).to_f64().to_u64()
+    if w == 0 || h == 0 || w > 2400 || h > 2400 { return Raster {} }
+    let sides: Vec<Side> = []
+    let from: u64 = 0
+    for c in 0..shape.ends.len() {
+        let to = shape.ends[c]
+        for i in from..to {
+            let a = shape.points[i]
+            let b = shape.points[if i + 1 < to { i + 1 } else { from }]
+            if a.y == b.y { continue }
+            let down = b.y > a.y
+            let up = if down { a } else { b }
+            let under = if down { b } else { a }
+            let way: i64 = if down { 1 } else { -1 }
+            sides.push(Side { top: up.y - low.y, bottom: under.y - low.y, x: up.x - low.x, slope: (under.x - up.x) / (under.y - up.y), way: way })
+        }
+        from = to
+    }
+    let pixels: Vec<u8> = []
+    let cover: Vec<f32> = []
+    for _ in 0..w + 1 { cover.push(0.0) }
+    let red = (color / 65536u32 % 256u32).to_u8()
+    let green = (color / 256u32 % 256u32).to_u8()
+    let blue = (color % 256u32).to_u8()
+    for row in 0..h {
+        for i in 0..cover.len() { cover[i] = 0.0 }
+        let top = row.to_f64().to_f32()
+        let near: Vec<Side> = []
+        for i in 0..sides.len() {
+            if sides[i].top < top + 1.0 && sides[i].bottom > top { near.push(sides[i]) }
+        }
+        for part in 0..ROWS {
+            let y = top + (part.to_f64().to_f32() + 0.5) / 4.0
+            let xs: Vec<(f32, i64)> = []
+            for i in 0..near.len() {
+                let side = near[i]
+                if y < side.top || y >= side.bottom { continue }
+                let x = side.x + (y - side.top) * side.slope
+                // Kept in order as they come; there are few to a line.
+                let at = xs.len()
+                xs.push((x, side.way))
+                while at > 0 {
+                    let (before, way) = xs[at - 1]
+                    if before <= x { break }
+                    xs[at] = (before, way)
+                    at -= 1
+                }
+                xs[at] = (x, side.way)
+            }
+            let winding: i64 = 0
+            let entered: f32 = 0.0
+            for i in 0..xs.len() {
+                let (x, way) = xs[i]
+                if winding == 0 { entered = x }
+                winding += way
+                if winding != 0 { continue }
+                let first = entered.to_f64().to_u64()
+                let last = x.to_f64().to_u64()
+                for px in first..last + 1 {
+                    if px >= w { break }
+                    let left = px.to_f64().to_f32()
+                    let a = if entered > left { entered } else { left }
+                    let b = if x < left + 1.0 { x } else { left + 1.0 }
+                    if b > a { cover[px] += (b - a) / 4.0 }
+                }
+            }
+        }
+        for px in 0..w {
+            let share = if cover[px] > 1.0 { 1.0 } else { cover[px] }
+            pixels.push(red)
+            pixels.push(green)
+            pixels.push(blue)
+            pixels.push((share.to_f64() * alpha.to_f64() + 0.5).to_u64().to_u32().to_u8())
+        }
+    }
+    Raster { pixels: move pixels, w: w, h: h, x: low.x, y: low.y }
+}

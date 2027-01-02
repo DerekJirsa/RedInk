@@ -1,0 +1,311 @@
+namespace redink
+
+// SmartArt (docs/word-analysis.md section 71). Any diagram is shown from the drawing part
+// Word keeps with it. RedInk also makes four of its own: Word lays those out again from
+// the definitions written here, which were measured to agree with the drawing.
+
+pub const SMART_LIST: u8 = 0
+pub const SMART_PROCESS: u8 = 1
+pub const SMART_COLUMN: u8 = 2
+pub const SMART_CYCLE: u8 = 3
+
+pub const SMART_NAMES: [str; 4] = ["Basic List", "Process", "Vertical List", "Cycle"]
+priv const SMART_KEYS: [str; 4] = ["list", "process", "column", "cycle"]
+
+pub const SMART_MOST: u64 = 8
+
+priv const DIAGRAM_MAIN: str = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+priv const DIAGRAM_DRAWN: str = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+priv const PART_HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+
+/// A diagram of RedInk's own: which arrangement, and what its shapes say.
+pub struct SmartData {
+    pub kind: u8 = 0u8,
+    pub items: Vec<str> = [],
+}
+
+pub fn new_smart(kind: u8) -> SmartData {
+    SmartData { kind: kind, items: ["First", "Second", "Third"] }
+}
+
+priv struct SmartPlace {
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    w: f64 = 0.0,
+    h: f64 = 0.0,
+    /// Clockwise, in degrees.
+    turn: f64 = 0.0,
+    arrow: bool = false,
+}
+
+priv fn around(cx: f64, cy: f64, degrees: f64) -> (f64, f64) {
+    let a = (degrees / 180.0).to_f32() * 3.14159265
+    (cx + std.f32.sin(a).to_f64(), cy - std.f32.cos(a).to_f64())
+}
+
+/// Where the shapes of `n` items stand in a frame `cx` by `cy`, as Word places them.
+priv fn smart_places(kind: u8, n: u64, cx: f64, cy: f64) -> Vec<SmartPlace> {
+    let out: Vec<SmartPlace> = []
+    if n == 0 { return move out }
+    let count = n.to_f64()
+    if kind == SMART_PROCESS {
+        // A node, then a space of 0.05 of it, an arrow of 0.3 and the same space.
+        let w = cx / (count + (count - 1.0) * 0.4)
+        let h = if w * 0.84 < cy { w * 0.84 } else { cy }
+        let x: f64 = 0.0
+        for i in 0..n {
+            out.push(SmartPlace { x: x, y: (cy - h) * 0.5, w: w, h: h })
+            if i + 1 < n { out.push(SmartPlace { x: x + w * 1.07, y: cy * 0.5 - w * 0.132, w: w * 0.26, h: w * 0.264, arrow: true }) }
+            x += w * 1.4
+        }
+    } else if kind == SMART_COLUMN {
+        let h = cy * 0.2
+        let gap = h * 0.04
+        if count * h + (count - 1.0) * gap > cy { h = cy / (count + (count - 1.0) * 0.04) }
+        gap = h * 0.04
+        let top = (cy - count * h - (count - 1.0) * gap) * 0.5
+        for i in 0..n { out.push(SmartPlace { x: cx * 0.05, y: top + i.to_f64() * (h + gap), w: cx * 0.9, h: h }) }
+    } else if kind == SMART_CYCLE {
+        // The circle is the largest that keeps every shape in the frame.
+        let w = cx * 0.25
+        let h = cy * 0.345
+        if n > 5 {
+            w = w * 5.0 / count
+            h = h * 5.0 / count
+        }
+        let left: f64 = 0.0
+        let right: f64 = 0.0
+        let high: f64 = 0.0
+        let low: f64 = 0.0
+        for i in 0..n {
+            let (x, y) = around(0.0, 0.0, 360.0 * i.to_f64() / count)
+            if x < left { left = x }
+            if x > right { right = x }
+            if y < high { high = y }
+            if y > low { low = y }
+        }
+        let r: f64 = (cy - h) * 0.5
+        if low - high > 0.01 { r = (cy - h) / (low - high) }
+        if right - left > 0.01 && (cx - w) / (right - left) < r { r = (cx - w) / (right - left) }
+        let mx = cx * 0.5 - (left + right) * 0.5 * r
+        let my = cy * 0.5 - (high + low) * 0.5 * r
+        for i in 0..n {
+            let (x, y) = around(0.0, 0.0, 360.0 * i.to_f64() / count)
+            out.push(SmartPlace { x: mx + x * r - w * 0.5, y: my + y * r - h * 0.5, w: w, h: h })
+        }
+    } else {
+        // A block list: rows of as many as makes the shapes largest.
+        let best_w: f64 = 0.0
+        let across: u64 = 1
+        for c in 1..n + 1 {
+            let rows = (n + c - 1) / c
+            let w = cx / (c.to_f64() + (c - 1).to_f64() * 0.01)
+            let tall = cy / (rows.to_f64() + (rows - 1).to_f64() * 0.01) / 0.6
+            if tall < w { w = tall }
+            if w > best_w {
+                best_w = w
+                across = c
+            }
+        }
+        if n <= 3 && cx * 0.3 < best_w {
+            best_w = cx * 0.3
+            across = n
+        }
+        let h = best_w * 0.58
+        let rows = (n + across - 1) / across
+        let top = (cy - rows.to_f64() * h * 1.01) * 0.5
+        for i in 0..n {
+            let row = i / across
+            let here = if row + 1 == rows { n - row * across } else { across }
+            let x0 = (cx - here.to_f64() * best_w * 1.01) * 0.5
+            out.push(SmartPlace { x: x0 + (i % across).to_f64() * best_w * 1.01, y: top + row.to_f64() * h * 1.01, w: best_w, h: h })
+        }
+    }
+    move out
+}
+
+priv fn letters_wide(words: str) -> f64 {
+    let em: f64 = 0.0
+    for c in words.chars() {
+        let code: u32 = c
+        em += if code == 32u32 { 0.23 } else if code >= 65u32 && code <= 90u32 { 0.62 } else { 0.49 }
+    }
+    em
+}
+
+/// The largest size in points, up to 65, at which every item goes in a box `w` by `h`
+/// points. An estimate from the letters' usual widths.
+priv fn fitting_size(items: Vec<str>, w: f64, h: f64) -> u64 {
+    let size: u64 = 65
+    while size > 5 {
+        let s = size.to_f64()
+        let room = w * 0.9 - s * 0.6
+        let fits = room > 0.0
+        for i in 0..items.len() {
+            if !fits { break }
+            let lines: u64 = 1
+            let used: f64 = 0.0
+            let words = items[i].split(" ")
+            for k in 0..words.len() {
+                let wide = letters_wide(words[k]) * s
+                if wide > room { fits = false }
+                if used > 0.0 && used + 0.23 * s + wide > room {
+                    lines += 1
+                    used = wide
+                } else {
+                    used += (if used > 0.0 { 0.23 * s } else { 0.0 }) + wide
+                }
+            }
+            if lines.to_f64() * s * 1.2 + s * 0.6 > h { fits = false }
+        }
+        if fits { break }
+        size -= 1
+    }
+    size
+}
+
+priv fn emu_round(v: f64) -> u64 { if v > 0.0 { (v + 0.5).to_u64() } else { 0 } }
+
+priv fn drawn_shape(id: str, place: SmartPlace, prst: str, words: str, size: u64) -> str {
+    let rot = if place.turn > 0.0 { " rot=\"${emu_round(place.turn * 60000.0)}\"" } else { "" }
+    let text = if words.is_empty() { "" } else { "<dsp:txBody><a:bodyPr anchor=\"ctr\"/><a:lstStyle/><a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr lang=\"en-US\" sz=\"${size * 100}\"/><a:t>${xml_escape(words)}</a:t></a:r></a:p></dsp:txBody>" }
+    "<dsp:sp modelId=\"${id}\"><dsp:nvSpPr><dsp:cNvPr id=\"0\" name=\"\"/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm${rot}><a:off x=\"${emu_round(place.x)}\" y=\"${emu_round(place.y)}\"/><a:ext cx=\"${emu_round(place.w)}\" cy=\"${emu_round(place.h)}\"/></a:xfrm><a:prstGeom prst=\"${prst}\"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></dsp:spPr><dsp:style><a:lnRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:lnRef><a:fillRef idx=\"1\"><a:schemeClr val=\"accent1\"/></a:fillRef><a:effectRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></dsp:style>${text}</dsp:sp>"
+}
+
+/// The drawing part for `d` in a frame `cx` by `cy` EMU. Its name says whose it is.
+pub fn smart_drawing(d: SmartData, cx: u64, cy: u64) -> str {
+    let kind = (d.kind % 4u8)
+    let laid = smart_places(kind, d.items.len(), cx.to_f64(), cy.to_f64())
+    let prst = if kind == SMART_LIST { "rect" } else if kind == SMART_CYCLE { "ellipse" } else { "roundRect" }
+    // The room for words: an ellipse's is the rectangle inside it.
+    let size: u64 = 18
+    if !laid.is_empty() {
+        let part: f64 = if kind == SMART_CYCLE { 0.707 } else { 1.0 }
+        size = fitting_size(d.items, laid[0].w * part / 12700.0, laid[0].h * part / 12700.0)
+    }
+    let shapes = ""
+    let item: u64 = 0
+    for i in 0..laid.len() {
+        if laid[i].arrow {
+            shapes.push(drawn_shape("a${item}", laid[i], "rightArrow", "", size))
+        } else {
+            shapes.push(drawn_shape("n${item}", laid[i], prst, d.items[item], size))
+            item += 1
+        }
+    }
+    "${PART_HEAD}<dsp:drawing xmlns:dgm=\"${DIAGRAM_MAIN}\" xmlns:dsp=\"${DIAGRAM_DRAWN}\" xmlns:a=\"${DRAWING_MAIN}\"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id=\"0\" name=\"redink:${SMART_KEYS[kind.to_u64()]}\"/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>${shapes}</dsp:spTree></dsp:drawing>"
+}
+
+/// What a drawing RedInk made says; None for one of Word's or of another's.
+pub fn parse_smart(drawing: str) -> Option<SmartData> {
+    for kind in 0..4u64 {
+        if !drawing.contains("name=\"redink:${SMART_KEYS[kind]}\"") { continue }
+        let d = SmartData { kind: kind.to_u32().to_u8() }
+        let shapes = drawing.split("<dsp:sp modelId=\"n")
+        for i in 1..shapes.len() {
+            let words = inner_all(shapes[i], "<a:t>", "</a:t>")
+            d.items.push(if words.is_empty() { "" } else { unescaped(words[0]) })
+        }
+        return .Some(move d)
+    }
+    .None
+}
+
+// ---------- the parts Word reads
+
+priv fn namespaces() -> str { "xmlns:dgm=\"${DIAGRAM_MAIN}\" xmlns:a=\"${DRAWING_MAIN}\" xmlns:r=\"${OFFICE_LINKS}\"" }
+
+/// The items and how they follow one another. `drawing` names the relationship of the
+/// drawing part.
+pub fn smart_data_part(d: SmartData, drawing: str) -> str {
+    let key = SMART_KEYS[(d.kind % 4u8).to_u64()]
+    let points = "<dgm:pt modelId=\"1000\" type=\"doc\"><dgm:prSet loTypeId=\"urn:redink:layout:${key}\" qsTypeId=\"urn:redink:style:plain\" csTypeId=\"urn:redink:colors:accent\"/><dgm:spPr/></dgm:pt>"
+    let links = ""
+    for i in 0..d.items.len() {
+        points.push("<dgm:pt modelId=\"${i + 1}\"><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>${xml_escape(d.items[i])}</a:t></a:r></a:p></dgm:t></dgm:pt>")
+        points.push("<dgm:pt modelId=\"${100 + i}\" type=\"parTrans\"><dgm:prSet/><dgm:spPr/></dgm:pt><dgm:pt modelId=\"${200 + i}\" type=\"sibTrans\"><dgm:prSet/><dgm:spPr/></dgm:pt>")
+        links.push("<dgm:cxn modelId=\"${2000 + i}\" srcId=\"1000\" destId=\"${i + 1}\" srcOrd=\"${i}\" destOrd=\"0\" parTransId=\"${100 + i}\" sibTransId=\"${200 + i}\"/>")
+    }
+    "${PART_HEAD}<dgm:dataModel ${namespaces()}><dgm:ptLst>${points}</dgm:ptLst><dgm:cxnLst>${links}</dgm:cxnLst><dgm:bg/><dgm:whole/><dgm:extLst><a:ext uri=\"${DIAGRAM_DRAWN}\"><dsp:dataModelExt xmlns:dsp=\"${DIAGRAM_DRAWN}\" relId=\"${drawing}\" minVer=\"${DIAGRAM_MAIN}\"/></a:ext></dgm:extLst></dgm:dataModel>"
+}
+
+priv fn constraint(words: str) -> str { "<dgm:constr ${words}/>" }
+
+/// The definition Word arranges the shapes by.
+pub fn smart_layout_part(kind: u8) -> str {
+    let k = kind % 4u8
+    let alg = if k == SMART_LIST { "snake" } else if k == SMART_CYCLE { "cycle" } else { "lin" }
+    let params = if k == SMART_LIST { "<dgm:param type=\"grDir\" val=\"tL\"/><dgm:param type=\"contDir\" val=\"sameDir\"/>" } else if k == SMART_COLUMN { "<dgm:param type=\"linDir\" val=\"fromT\"/>" } else if k == SMART_CYCLE { "<dgm:param type=\"stAng\" val=\"0\"/><dgm:param type=\"spanAng\" val=\"360\"/>" } else { "" }
+    let shape = if k == SMART_LIST { "rect" } else if k == SMART_CYCLE { "ellipse" } else { "roundRect" }
+    let wide = if k == SMART_COLUMN { "0.9" } else if k == SMART_LIST { "0.3" } else if k == SMART_CYCLE { "0.25" } else { "0.28" }
+    let tall = if k == SMART_COLUMN { "0.2" } else if k == SMART_LIST { "0.3" } else if k == SMART_CYCLE { "0.35" } else { "0.4" }
+    let rules = constraint("type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\" fact=\"${wide}\"")
+    rules.push(constraint("type=\"h\" for=\"ch\" forName=\"node\" refType=\"h\" fact=\"${tall}\""))
+    rules.push(constraint("type=\"primFontSz\" for=\"ch\" forName=\"node\" op=\"equ\" val=\"65\""))
+    if k == SMART_PROCESS {
+        rules.push(constraint("type=\"w\" for=\"ch\" ptType=\"sibTrans\" refType=\"w\" refFor=\"ch\" refForName=\"node\" fact=\"0.3\""))
+        rules.push(constraint("type=\"sp\" refType=\"w\" refFor=\"ch\" refForName=\"node\" fact=\"0.05\""))
+    } else if k == SMART_COLUMN {
+        rules.push(constraint("type=\"sp\" refType=\"h\" refFor=\"ch\" refForName=\"node\" fact=\"0.04\""))
+    } else {
+        rules.push(constraint("type=\"sp\" refType=\"w\" refFor=\"ch\" refForName=\"node\" fact=\"${if k == SMART_LIST { "0.01" } else { "0.1" }}\""))
+    }
+    if k == SMART_CYCLE { rules.push(constraint("type=\"diam\" refType=\"w\"")) }
+    let margins = ""
+    let sides: [str; 4] = ["tMarg", "bMarg", "lMarg", "rMarg"]
+    for i in 0..4u64 { margins.push(constraint("type=\"${sides[i]}\" refType=\"primFontSz\" fact=\"0.3\"")) }
+    let node = "<dgm:layoutNode name=\"node\" styleLbl=\"node1\"><dgm:varLst><dgm:bulletEnabled val=\"1\"/></dgm:varLst><dgm:alg type=\"tx\"/><dgm:shape type=\"${shape}\" r:blip=\"\"><dgm:adjLst/></dgm:shape><dgm:presOf axis=\"desOrSelf\" ptType=\"node\"/><dgm:constrLst>${margins}</dgm:constrLst><dgm:ruleLst><dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst></dgm:layoutNode>"
+    let arrow = ""
+    if k == SMART_PROCESS {
+        let pads = "${constraint("type=\"h\" refType=\"w\" fact=\"0.62\"")}${constraint("type=\"connDist\"")}${constraint("type=\"begPad\" refType=\"connDist\" fact=\"0.22\"")}${constraint("type=\"endPad\" refType=\"connDist\" fact=\"0.22\"")}"
+        arrow = "<dgm:forEach name=\"between\" axis=\"followSib\" ptType=\"sibTrans\" cnt=\"1\"><dgm:layoutNode name=\"sibTrans\" styleLbl=\"sibTrans2D1\"><dgm:alg type=\"conn\"/><dgm:shape type=\"conn\" r:blip=\"\"><dgm:adjLst/></dgm:shape><dgm:presOf axis=\"self\"/><dgm:constrLst>${pads}</dgm:constrLst><dgm:ruleLst/></dgm:layoutNode></dgm:forEach>"
+    }
+    "${PART_HEAD}<dgm:layoutDef ${namespaces()} uniqueId=\"urn:redink:layout:${SMART_KEYS[k.to_u64()]}\"><dgm:title val=\"\"/><dgm:desc val=\"\"/><dgm:catLst/><dgm:layoutNode name=\"diagram\"><dgm:varLst><dgm:dir/></dgm:varLst><dgm:alg type=\"${alg}\">${params}</dgm:alg><dgm:shape r:blip=\"\"><dgm:adjLst/></dgm:shape><dgm:presOf/><dgm:constrLst>${rules}</dgm:constrLst><dgm:ruleLst/><dgm:forEach name=\"each\" axis=\"ch\" ptType=\"node\">${node}${arrow}</dgm:forEach></dgm:layoutNode></dgm:layoutDef>"
+}
+
+priv const SCENE: str = "<a:camera prst=\"orthographicFront\"/><a:lightRig rig=\"threePt\" dir=\"t\"/>"
+
+priv fn style_label(name: str, line: u64) -> str {
+    let black = "<a:scrgbClr r=\"0\" g=\"0\" b=\"0\"/>"
+    "<dgm:styleLbl name=\"${name}\"><dgm:scene3d>${SCENE}</dgm:scene3d><dgm:sp3d/><dgm:txPr/><dgm:style><a:lnRef idx=\"${line}\">${black}</a:lnRef><a:fillRef idx=\"1\">${black}</a:fillRef><a:effectRef idx=\"0\">${black}</a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></dgm:style></dgm:styleLbl>"
+}
+
+pub fn smart_style_part() -> str {
+    "${PART_HEAD}<dgm:styleDef ${namespaces()} uniqueId=\"urn:redink:style:plain\"><dgm:title val=\"\"/><dgm:desc val=\"\"/><dgm:catLst/><dgm:scene3d>${SCENE}</dgm:scene3d><dgm:styleLbl name=\"node0\"><dgm:scene3d>${SCENE}</dgm:scene3d><dgm:sp3d/><dgm:txPr/></dgm:styleLbl>${style_label("node1", 2)}${style_label("sibTrans2D1", 0)}</dgm:styleDef>"
+}
+
+priv fn color_label(name: str, line: str) -> str {
+    "<dgm:styleLbl name=\"${name}\"><dgm:fillClrLst meth=\"repeat\"><a:schemeClr val=\"accent1\"/></dgm:fillClrLst><dgm:linClrLst meth=\"repeat\"><a:schemeClr val=\"${line}\"/></dgm:linClrLst><dgm:effectClrLst/><dgm:txLinClrLst/><dgm:txFillClrLst meth=\"repeat\"><a:schemeClr val=\"lt1\"/></dgm:txFillClrLst><dgm:txEffectClrLst/></dgm:styleLbl>"
+}
+
+pub fn smart_colors_part() -> str {
+    "${PART_HEAD}<dgm:colorsDef ${namespaces()} uniqueId=\"urn:redink:colors:accent\"><dgm:title val=\"\"/><dgm:desc val=\"\"/><dgm:catLst/>${color_label("node1", "lt1")}${color_label("sibTrans2D1", "accent1")}</dgm:colorsDef>"
+}
+
+// ---------- the drawing in the text
+
+/// The relationship of a diagram's data, "" for a drawing without one.
+pub fn smart_rid(drawing: str) -> str { tag_value(start_tag(drawing, "dgm:relIds"), "r:dm") }
+
+/// The size and relationship of a `w:drawing` that holds one diagram in line.
+pub fn inline_smart(drawing: str) -> Option<(u64, u64, str)> {
+    if !drawing.contains("<wp:inline") || drawing.contains("txbxContent") { return .None }
+    let rid = smart_rid(drawing)
+    let extent = start_tag(drawing, "wp:extent")
+    let cx: u64 = std.num.parse_u64(tag_value(extent, "cx")) catch { _ => 0 }
+    let cy: u64 = std.num.parse_u64(tag_value(extent, "cy")) catch { _ => 0 }
+    if rid.is_empty() || cx == 0 || cy == 0 || cx > 100000000 || cy > 100000000 { return .None }
+    .Some((cx, cy, move rid))
+}
+
+/// The relationship of the drawing part a data part names.
+pub fn smart_drawn_rid(data: str) -> str { tag_value(start_tag(data, "dsp:dataModelExt"), "relId") }
+
+/// A diagram RedInk makes, in line: its drawing, and the source it is shown from.
+pub fn smart_picture(d: SmartData, cx: u64, cy: u64, id: u64) -> Picture {
+    let source = smart_drawing(d, cx, cy)
+    let rid = "rIdRedInkArt${hash_of(std.bytes.of_str(source))}"
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    let drawing = "<w:drawing><wp:inline xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${cx}\" cy=\"${cy}\"/><wp:docPr id=\"${id}\" name=\"Diagram ${id}\"/><a:graphic xmlns:a=\"${DRAWING_MAIN}\"><a:graphicData uri=\"${DIAGRAM_MAIN}\"><dgm:relIds xmlns:dgm=\"${DIAGRAM_MAIN}\" xmlns:r=\"${OFFICE_LINKS}\" r:dm=\"${rid}\" r:lo=\"${rid}L\" r:qs=\"${rid}Q\" r:cs=\"${rid}C\"/></a:graphicData></a:graphic></wp:inline></w:drawing>"
+    Picture { cx: cx, cy: cy, rid: move rid, xml: move drawing, source: move source }
+}

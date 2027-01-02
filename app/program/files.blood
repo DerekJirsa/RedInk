@@ -8,6 +8,41 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
         s.status = "Could not read ${path}"
         return
     }
+    if is_protected(found.view_of()) {
+        let locked = found.clone()
+        ask_password(mut s, move locked, path.clone(), false)
+        return
+    }
+    if ending_of_document(path) == "odt" {
+        let .Ok(made) = try odt_to_docx(found.view_of()) else {
+            s.status = "Not a readable .odt file, or it has a password, which RedInk cannot open in .odt: ${path}"
+            return
+        }
+        // The file's own bytes are kept to tell whether it changes on disk.
+        open_package(mut s, made.clone(), path.clone(), .None, found.clone())
+        return
+    }
+    // A file named .doc that is really a .docx opens as one.
+    if ending_of_document(path) == "doc" && is_cfb(found.view_of()) {
+        let .Ok(made) = try doc_to_docx(found.view_of()) else {
+            s.status = "Not opened: RedInk reads Word 97 to 2003 .doc files without a password, and this is not one: ${path}"
+            return
+        }
+        open_package(mut s, made.clone(), path.clone(), .None, found.clone())
+        s.status = "Opened as .doc, which RedInk cannot write: Save asks for a new name. ${path}"
+        return
+    }
+    open_package(mut s, found.clone(), path.clone(), .None, [])
+}
+
+/// Which kind of document `path` names: the ending it is saved with.
+pub fn ending_of_document(path: str) -> str {
+    let lower = std.text.ascii_lower_str(path.clone())
+    if lower.ends_with(".odt") { "odt" } else if lower.ends_with(".doc") { "doc" } else { "docx" }
+}
+
+/// Opens the package of the file at `path`; `lock` and `disk` when it had a password.
+pub fn open_package(mut s: State, found: Vec<u8>, path: str, move lock: Option<DocLock>, move disk: Vec<u8>) needs { std.sys.Fs } {
     // A template opens as a new document made from it, as in Word.
     let template = std.text.ascii_lower_str(path.clone()).ends_with(".dotx")
     let data = found.clone()
@@ -27,7 +62,11 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             }
             s.status = "Opened ${path}${note}"
             s.show(doc.rich())
+            no_password(mut s)
+            s.guard.lock = move lock
+            s.guard.disk = move disk
             s.heads = read_heads(data.view_of())
+            refresh_story_dates(mut s.heads, s.clock)
             s.saved_heads = s.heads.duplicate()
             s.ed.page = doc.page
             s.saved_page = doc.page
@@ -37,6 +76,7 @@ pub fn load(mut s: State, path: str) needs { std.sys.Fs } {
             s.kept_original = false
             s.path = if template { "" } else { path.clone() }
             if template { s.status = "New document from ${path}${note}" }
+            if !template { remember_file(mut s, path) }
         }
         .Err(_) => s.status = "Not a readable .docx file: ${path}",
     }
@@ -49,13 +89,14 @@ pub fn new_document(mut s: State) {
     s.kept_original = false
     s.path = ""
     s.partial = false
+    no_password(mut s)
     s.status = "New document"
 }
 
 pub fn choose_file(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
     let picked = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
         title: .Some("Open a document"),
-        allowed_extensions: ["docx", "dotx"],
+        allowed_extensions: ["docx", "dotx", "odt", "doc"],
     })
     match picked {
         .Ok(.Some(paths)) => load(mut s, paths[0]),
@@ -118,8 +159,18 @@ priv fn State.build(s: State) -> Vec<u8> fails { DocxError } {
 /// Writes the document to `path`. The first time RedInk overwrites a file, a copy
 /// of it is kept next to it. Saving to the same file never drops content.
 pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
-    let target = if path.ends_with(".docx") || path.ends_with(".DOCX") { path.clone() } else { "${path}.docx" }
+    let lower = std.text.ascii_lower_str(path.clone())
+    if lower.ends_with(".doc") {
+        s.status = "Not saved: RedInk cannot write .doc. Use Save As and choose .docx or .odt."
+        return
+    }
+    let target = if lower.ends_with(".docx") || lower.ends_with(".odt") { path.clone() } else { "${path}.docx" }
     let same_file = target == s.path
+    let open_document = ending_of_document(target) == "odt"
+    if open_document && s.guard.lock is .Some(_) {
+        s.status = "Not saved: RedInk can keep a password only in a .docx. Save as .docx, or remove the password."
+        return
+    }
 
     let .Ok(exists) = try std.sys.Fs.exists(target) else {
         s.status = "Not saved: could not check ${target}"
@@ -132,7 +183,8 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
             return
         }
         old = bytes.clone()
-        if same_file && !std.bytes.eq(old.view_of(), s.original.view_of()) {
+        let known = if s.guard.disk.is_empty() { s.original.view_of() } else { s.guard.disk.view_of() }
+        if same_file && !std.bytes.eq(old.view_of(), known) {
             s.status = "Not saved: the file changed on disk since it was opened. Use Save As."
             return
         }
@@ -165,36 +217,58 @@ pub fn save_to(mut s: State, path: str) needs { std.sys.Fs } {
         let backup = "${target}.redink-backup"
         let have = try std.sys.Fs.exists(backup)
         if !(have is .Ok(true)) {
-            if (try std.sys.Fs.write(backup, old)) is .Err(_) {
+            // A copy beside a protected document must not be readable without the password.
+            let copy = if s.guard.lock is .Some(_) && !is_protected(old.view_of()) { sealed_copy(s, old) } else { old.clone() }
+            if (try std.sys.Fs.write(backup, copy)) is .Err(_) {
                 s.status = "Not saved: could not keep a backup copy of ${target}"
                 return
             }
         }
     }
-    if (try std.sys.Fs.write(target, data)) is .Err(_) {
+    let written_out = sealed_copy(s, data)
+    if open_document {
+        let .Ok(made) = try docx_to_odt(data.view_of()) else {
+            s.status = "Not saved: the document could not be written as .odt"
+            return
+        }
+        written_out = made.data.clone()
+        if !made.lost.is_empty() {
+            let list = made.lost[0].clone()
+            for i in 1..made.lost.len() { list.push("; ${made.lost[i]}") }
+            note = ". Not kept in .odt: ${list}"
+        }
+    }
+    if (try std.sys.Fs.write(target, written_out)) is .Err(_) {
         s.status = "Could not write ${target}. Is it open in another program?"
         return
     }
-    if !note.is_empty() {
+    if !note.is_empty() && !open_document {
         s.partial = false
         // The new file has none of the old one's other properties, so neither does the text now.
         leave_story(mut s)
         s.ed.forget_other_formatting()
     }
+    s.guard.disk = if s.guard.lock is .Some(_) || open_document { move written_out } else { [] }
+    s.guard.changed = false
     s.original = move data
     s.kept_original = false
     s.path = move target
     s.saved = s.body_rich()
     // What is on disk now names the parts its headers are in.
     let written = read_heads(s.original.view_of())
-    if s.part == 0 { s.heads = written.keeping(s.heads) } else { s.heads = s.heads_now() }
+    if s.part == 0 || s.boxing != 0 { s.heads = written.keeping(s.heads) } else { s.heads = s.heads_now() }
     s.saved_heads = move written
     s.saved_page = s.page()
     s.status = "Saved ${s.path}${note}"
+    if s.guard.lock is .Some(_) && (try std.sys.Fs.read("${s.path}.redink-backup")) is .Ok(kept) {
+        if !is_protected(kept.view_of()) { s.status = "Saved ${s.path}. An older backup without a password is beside it: ${s.path}.redink-backup" }
+    }
+    remember_file(mut s, s.path.clone())
 }
 
 pub fn choose_save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
-    let name = file_name(s.path, "docx")
+    let ending = ending_of_document(s.path)
+    let name = file_name(s.path, if ending == "odt" { "odt" } else { "docx" })
     choose_save_as(mut s, name)
 }
 
@@ -203,7 +277,7 @@ pub fn choose_save_as(mut s: State, name: str) needs { ui.desktop.Host, std.sys.
     let picked = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
         title: .Some("Save As"),
         default_name: .Some(name.clone()),
-        allowed_extensions: ["docx"],
+        allowed_extensions: if ending_of_document(name) == "odt" { ["odt", "docx"] } else { ["docx", "odt"] },
     })
     match picked {
         .Ok(.Some(path)) => save_to(mut s, path),
@@ -217,7 +291,9 @@ pub fn file_name(path: str, ending: str) -> str {
     if path.is_empty() { return "Document.${ending}" }
     let parts = path.replace("\\", "/").split("/")
     let name = parts[parts.len() - 1].clone()
-    let stem = if name.ends_with(".docx") { name[0..name.len() - 5].clone() } else { move name }
+    let lower = std.text.ascii_lower_str(name.clone())
+    let cut: u64 = if lower.ends_with(".docx") { 5 } else if lower.ends_with(".odt") || lower.ends_with(".doc") { 4 } else { 0 }
+    let stem = name[0..name.len() - cut].clone()
     "${stem}.${ending}"
 }
 
@@ -227,6 +303,10 @@ pub fn load_fonts(mut s: State) needs { std.sys.Fs } {
     let wanted = wanted_fonts(s.body_rich())
     load_families(mut s.fonts, wanted, s.font_folder, s.cloud_folder)
     let heads = s.heads_now()
+    if !heads.mark.text.is_empty() {
+        let lettering: Vec<str> = ["Calibri"]
+        load_families(mut s.fonts, lettering, s.font_folder, s.cloud_folder)
+    }
     for i in 0..heads.stories.len() {
         if !heads.stories[i].used { continue }
         let more = wanted_fonts(heads.stories[i].text)
@@ -269,6 +349,7 @@ fn perform(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.deskt
         .Nothing => {}
         .New => new_document(mut s),
         .Open => choose_file(mut s),
+        .Recent => open_recent(mut s, s.wanted.clone()),
         .Close => {
             clear_recovery(mut s)
             // The window is going: nothing may write the discarded text back.
@@ -288,5 +369,5 @@ fn request(mut s: State, what: Pending, mut cmds: ui.Cmds<Msg>) needs { ui.deskt
 }
 
 fn save(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
-    if s.path.is_empty() { choose_save(mut s) } else { save_to(mut s, s.path.clone()) }
+    if s.path.is_empty() || ending_of_document(s.path) == "doc" { choose_save(mut s) } else { save_to(mut s, s.path.clone()) }
 }

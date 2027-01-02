@@ -9,12 +9,30 @@ pub const DIALOG_FONT: u8 = 1
 pub const DIALOG_PARAGRAPH: u8 = 2
 pub const DIALOG_TABLE: u8 = 3
 pub const DIALOG_RENAME: u8 = 4
-/// The text inside a shape.
-pub const DIALOG_SHAPE_TEXT: u8 = 5
 /// Go To a page.
 pub const DIALOG_GOTO: u8 = 6
 pub const DIALOG_NEW_STYLE: u8 = 7
 pub const DIALOG_STYLE: u8 = 8
+pub const DIALOG_TABLE_PROPS: u8 = 9
+pub const DIALOG_PAGE_NUMBERS: u8 = 10
+pub const DIALOG_PAGE_BORDERS: u8 = 11
+pub const DIALOG_WATERMARK: u8 = 12
+/// The angle of a picture or shape.
+pub const DIALOG_TURN: u8 = 13
+pub const DIALOG_CHART: u8 = 14
+pub const DIALOG_SMART: u8 = 15
+
+/// The choices of the Page Borders dialog: the lines, their widths in eighths of a point.
+pub const PAGE_LINES: [str; 5] = ["single", "double", "dashed", "dotted", "triple"]
+pub const PAGE_WIDTHS: [u64; 8] = [4, 6, 8, 12, 18, 24, 36, 48]
+
+// The Table Properties dialog's boxes, in inches, and its one choice.
+pub const TB_HEIGHT: u64 = 0
+pub const TB_WIDTH: u64 = 1
+pub const TB_LEFT: u64 = 2
+pub const TB_RIGHT: u64 = 3
+pub const TB_TOP: u64 = 4
+pub const TB_BOTTOM: u64 = 5
 
 // The Insert Table dialog's boxes.
 pub const TT_COLUMNS: u64 = 0
@@ -206,19 +224,161 @@ priv fn font_shown(mut d: Dialog, e: Editor) {
     d.flag = [one_flag(strike), one_flag(double), one_flag(raised), one_flag(lowered), one_flag(small), one_flag(caps)]
 }
 
+priv fn table_props_shown(mut d: Dialog, e: Editor) {
+    let props = e.table_props()
+    let height = if props.row_height == 0 { "" } else { inches(props.row_height.to_i64()) }
+    d.text = [move height, inches(props.column_width.to_i64()), inches(props.left.to_i64()), inches(props.right.to_i64()), inches(props.top.to_i64()), inches(props.bottom.to_i64())]
+    d.pick = [props.align]
+}
+
+/// What the Table Properties dialog asks for: what the table has, with the boxes changed.
+priv fn table_props_change(e: Editor, d: Dialog) -> Result<TableProps, bool> {
+    let props = e.table_props()
+    // Word's limit of 22 inches; a column is at least a sixth of one.
+    if changed_length(d, TB_HEIGHT, 1440, 0, 31680)? is .Some(n) { props.row_height = n.to_u64() }
+    if d.text[TB_HEIGHT].trim().is_empty() && !d.was_text[TB_HEIGHT].is_empty() { props.row_height = 0 }
+    if changed_length(d, TB_WIDTH, 1440, 240, 31680)? is .Some(n) { props.column_width = n.to_u64() }
+    if changed_length(d, TB_LEFT, 1440, 0, 31680)? is .Some(n) { props.left = n.to_u64() }
+    if changed_length(d, TB_RIGHT, 1440, 0, 31680)? is .Some(n) { props.right = n.to_u64() }
+    if changed_length(d, TB_TOP, 1440, 0, 31680)? is .Some(n) { props.top = n.to_u64() }
+    if changed_length(d, TB_BOTTOM, 1440, 0, 31680)? is .Some(n) { props.bottom = n.to_u64() }
+    if changed_pick(d, 0) is .Some(align) { props.align = align }
+    .Ok(props)
+}
+
+priv fn page_numbers_shown(mut d: Dialog, s: State) {
+    let shown = shown_by(s.heads, sections_of(s.body_rich()))
+    let n = s.section_here()
+    let at = if n < shown.len() { n } else { shown.len() - 1 }
+    let style: u8 = 0u8
+    for i in 0..6u64 {
+        if shown[at].number_style == NUMBER_STYLES[i] { style = i.to_u32().to_u8() }
+    }
+    if shown[at].start is .Some(first) {
+        d.text = ["${first}"]
+        d.pick = [style, 1u8]
+    } else {
+        d.text = [""]
+        d.pick = [style, 0u8]
+    }
+}
+
+priv fn watermark_shown(mut d: Dialog, s: State) {
+    let now = s.heads.mark
+    if now.text.is_empty() {
+        d.text = [""]
+        // Silver, slanted and half transparent, as Word offers.
+        d.pick = [0u8, 0u8, 0u8]
+        return
+    }
+    let color = color_pick(hex_of(now.color))
+    d.text = [now.text.clone()]
+    d.pick = [if color == MIXED_PICK { 0u8 } else { color }, if now.diagonal { 0u8 } else { 1u8 }, if now.faded { 0u8 } else { 1u8 }]
+}
+
+priv fn watermark_ok(mut s: State) {
+    let text = s.dialog.text[0].trim().clone()
+    let color = rgb_of(DIALOG_COLORS[s.dialog.pick[0].to_u64() % 13]) ?? 0xC0C0C0u32
+    let diagonal = s.dialog.pick[1] == 0u8
+    let faded = s.dialog.pick[2] == 0u8
+    s.dialog.kind = DIALOG_NONE
+    let across = s.page().text_twips().to_f64().to_f32() / 20.0
+    set_watermark(mut s, if text.is_empty() { Watermark {} } else { made_watermark(text, color, diagonal, faded, across) })
+}
+
+/// The border the caret's page has now.
+priv fn page_borders_shown(mut d: Dialog, s: State) {
+    let now = page_borders_of(s.ed.section_text(s.ed.section_number(s.ed.caret.para)))
+    let setting: u8 = 0u8
+    let line: u8 = 0u8
+    let width: u8 = 0u8
+    let color: u8 = 0u8
+    let apply: u8 = if now.display == PAGES_FIRST { 2u8 } else if now.display == PAGES_NOT_FIRST { 3u8 } else { 0u8 }
+    for i in 0..now.sides.len() {
+        let side = now.sides[i]
+        if side.style.is_empty() { continue }
+        setting = if side.shadow { 2u8 } else { 1u8 }
+        for k in 0..5u64 {
+            if PAGE_LINES[k] == side.style { line = k.to_u32().to_u8() }
+        }
+        for k in 0..8u64 {
+            if PAGE_WIDTHS[k] <= side.width { width = k.to_u32().to_u8() }
+        }
+        if side.color != 0u32 {
+            let hex = hex_of(side.color - MARKED)
+            color = color_pick(hex)
+            if color == MIXED_PICK { color = 0u8 }
+        }
+        break
+    }
+    d.pick = [setting, line, width, color, apply]
+}
+
+priv fn page_borders_ok(mut s: State) {
+    let pick = s.dialog.pick.clone()
+    s.dialog.kind = DIALOG_NONE
+    if s.part != 0 { return }
+    let style = if pick[0] == 0u8 { "" } else { PAGE_LINES[pick[1].to_u64() % 5].clone() }
+    let color = match rgb_of(DIALOG_COLORS[pick[3].to_u64() % 13]) {
+        .Some(rgb) => MARKED + rgb,
+        .None => 0u32,
+    }
+    let display = if pick[4] == 2u8 { PAGES_FIRST } else if pick[4] == 3u8 { PAGES_NOT_FIRST } else { PAGES_ALL }
+    s.ed.border_pages(style, PAGE_WIDTHS[pick[2].to_u64() % 8], color, pick[0] == 2u8, display, pick[4] == 1u8)
+    s.stale = true
+}
+
+/// OK in Page Number Format. A number typed in "Start at" chooses it, as in Word.
+priv fn page_numbers_ok(mut s: State) {
+    let typed = s.dialog.text[0].trim()
+    let chosen = s.dialog.pick[1] == 1u8 || s.dialog.text[0] != s.dialog.was_text[0]
+    let start: Option<u64> = .None
+    if chosen && (s.dialog.pick[1] == 1u8 || !typed.is_empty()) {
+        let n = std.num.parse_u64(if typed.is_empty() { "1" } else { typed.clone() }) catch { _ => 1000000 }
+        if n > 32766 {
+            s.status = "Start at: a number from 0 to 32766"
+            return
+        }
+        start = .Some(n)
+    }
+    let style = NUMBER_STYLES[s.dialog.pick[0].to_u64() % 6].clone()
+    s.dialog.kind = DIALOG_NONE
+    set_page_numbers(mut s, style, start)
+}
+
 pub fn open_dialog(mut s: State, kind: u8) {
     let d = Dialog { kind: kind }
     if kind == DIALOG_TABLE {
         // Word offers five columns and two rows; an empty width is "Auto".
         d.text = ["5", "2", ""]
+    } else if kind == DIALOG_TABLE_PROPS {
+        table_props_shown(mut d, s.ed)
+    } else if kind == DIALOG_PAGE_NUMBERS {
+        page_numbers_shown(mut d, s)
+    } else if kind == DIALOG_WATERMARK {
+        watermark_shown(mut d, s)
+    } else if kind == DIALOG_PAGE_BORDERS {
+        page_borders_shown(mut d, s)
     } else if kind == DIALOG_GOTO || kind == DIALOG_NEW_STYLE {
         d.text = [""]
     } else if kind == DIALOG_STYLE {
         style_shown(mut d, s.ed)
     } else if kind == DIALOG_RENAME {
         d.text = [document_name(s.path)]
-    } else if kind == DIALOG_SHAPE_TEXT {
-        d.text = [shape_text(s.ed.float_drawing(s.picked))]
+    } else if kind == DIALOG_PRINT {
+        print_shown(mut s, mut d)
+    } else if kind == DIALOG_SET_PASSWORD {
+        s.guard.note = ""
+        password_shown(mut d)
+    } else if kind == DIALOG_SMART {
+        if !smart_shown(mut d, s) { return }
+    } else if kind == DIALOG_CHART {
+        if !chart_shown(mut d, s) {
+            s.status = "This chart has more data than can be edited here"
+            return
+        }
+    } else if kind == DIALOG_TURN {
+        d.text = ["${pic_look(chosen_drawing(s)).rot / 60000}"]
     } else if kind == DIALOG_FONT { font_shown(mut d, s.ed) } else { paragraph_shown(mut d, s.ed) }
     d.was_text = d.text.clone()
     d.was_pick = d.pick.clone()
@@ -383,7 +543,27 @@ pub fn dialog_ok(mut s: State) {
         s.dialog.kind = DIALOG_NONE
         return
     }
-    if s.dialog.kind == DIALOG_FONT {
+    if s.dialog.kind == DIALOG_WATERMARK {
+        watermark_ok(mut s)
+        return
+    }
+    if s.dialog.kind == DIALOG_PAGE_BORDERS {
+        page_borders_ok(mut s)
+        return
+    }
+    if s.dialog.kind == DIALOG_PAGE_NUMBERS {
+        page_numbers_ok(mut s)
+        return
+    }
+    if s.dialog.kind == DIALOG_TABLE_PROPS {
+        match table_props_change(s.ed, s.dialog) {
+            .Ok(props) => s.ed.set_table_props(props),
+            .Err(_) => {
+                s.status = "Sizes are in inches, up to 22; a column is at least 0.17"
+                return
+            }
+        }
+    } else if s.dialog.kind == DIALOG_FONT {
         match font_change(s.dialog) {
             .Ok(change) => s.ed.set_font_change(change),
             .Err(_) => {
@@ -438,10 +618,6 @@ priv fn table_ok(mut s: State) {
         return
     }
     s.dialog.kind = DIALOG_NONE
-    if s.part != 0 {
-        s.status = "Page breaks and tables go in the body"
-        return
-    }
     add_table(mut s, r, c, w)
     s.stale = true
     s.follow = true
@@ -472,6 +648,20 @@ pub fn step_page(mut s: State, forward: bool) {
 }
 
 /// The Go To box: a page number, or with a sign that many pages on or back.
+pub fn turn_ok(mut s: State) {
+    let typed = s.dialog.text[0].trim().replace("\u{b0}", "")
+    let minus = typed.starts_with("-")
+    let digits = if minus { typed[1..typed.len()].clone() } else { typed.clone() }
+    let n: u64 = std.num.parse_u64(digits) catch { _ => 1000000 }
+    if n > 3600 {
+        s.status = "Type an angle in whole degrees, such as 30 or -45"
+        return
+    }
+    let degrees = if minus { (360 - n % 360) % 360 } else { n % 360 }
+    s.dialog.kind = DIALOG_NONE
+    picture_do(mut s, PictureAct.Turn { to: degrees * 60000 })
+}
+
 pub fn goto_ok(mut s: State) {
     let typed = s.dialog.text[0].trim()
     let sign: u8 = if typed.starts_with("+") { 1u8 } else if typed.starts_with("-") { 2u8 } else { 0u8 }

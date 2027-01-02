@@ -58,7 +58,7 @@ pub fn shown_file(p: Picture) -> Option<(Vec<u8>, bool)> {
     let look = p.look
     // The room a turned picture keeps in its line is the page's business, not the file's.
     look.inline = false
-    let plain = quarter_turns(look) == 0 && look.crop_l == 0 && look.crop_t == 0 && look.crop_r == 0 && look.crop_b == 0 && !look.flip_h && !look.flip_v
+    let plain = look.rot == 0 && look.crop_l == 0 && look.crop_t == 0 && look.crop_r == 0 && look.crop_b == 0 && !look.flip_h && !look.flip_v
     if plain { return .Some((p.data.clone(), png)) }
     match try image.decode(p.data.view_of(), image.Caps {}) {
         .Ok(decoded) => {

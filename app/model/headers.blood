@@ -34,6 +34,8 @@ pub struct Heads {
     pub stories: Vec<Story>,
     /// Even pages have their own.
     pub even_odd: bool = false,
+    /// What every header holds behind the text.
+    pub mark: Watermark = Watermark {},
 }
 
 /// What one section says about its pages.
@@ -66,7 +68,7 @@ priv fn copy_story(s: Story) -> Story {
 pub fn Heads.duplicate(h: Heads) -> Heads {
     let slots: Vec<Story> = []
     for i in 0..h.stories.len() { slots.push(copy_story(h.stories[i])) }
-    Heads { stories: move slots, even_odd: h.even_odd }
+    Heads { stories: move slots, even_odd: h.even_odd, mark: h.mark.duplicate() }
 }
 
 /// The story with the reference id `id`.
@@ -80,7 +82,7 @@ pub fn Heads.find(h: Heads, id: str) -> Option<u64> {
 
 /// True when both would be written the same, whatever the sections say.
 pub fn Heads.same(a: Heads, b: Heads) -> bool {
-    if a.even_odd != b.even_odd || a.stories.len() != b.stories.len() { return false }
+    if a.even_odd != b.even_odd || a.stories.len() != b.stories.len() || a.mark.xml != b.mark.xml { return false }
     for i in 0..a.stories.len() {
         if a.stories[i].used != b.stories[i].used { return false }
         if a.stories[i].used && !same_rich(a.stories[i].text, b.stories[i].text) { return false }
@@ -91,7 +93,7 @@ pub fn Heads.same(a: Heads, b: Heads) -> bool {
 /// True when both would be written the same for a document with these sections: a
 /// section's own story that no section names any more does not count.
 pub fn Heads.same_for(a: Heads, b: Heads, sections: Vec<str>) -> bool {
-    if a.even_odd != b.even_odd { return false }
+    if a.even_odd != b.even_odd || a.mark.xml != b.mark.xml { return false }
     for i in 0..STORIES {
         if a.stories[i].used != b.stories[i].used { return false }
         if a.stories[i].used && !same_rich(a.stories[i].text, b.stories[i].text) { return false }
@@ -106,6 +108,16 @@ pub fn Heads.same_for(a: Heads, b: Heads, sections: Vec<str>) -> bool {
         }
     }
     true
+}
+
+/// Puts in use the headers that a watermark has to be in for every page to show it.
+pub fn Heads.hold_mark(mut h: Heads, sections: Vec<str>) {
+    if h.mark.xml.is_empty() { return }
+    h.stories[HEADER].used = true
+    if h.even_odd { h.stories[HEADER + EVEN_PAGES].used = true }
+    for s in 0..sections.len() {
+        if title_page_of(sections[s]) { h.stories[HEADER + FIRST_PAGE].used = true }
+    }
 }
 
 /// `h` with the stories of `old` that it lacks, so that undo can name them again.
@@ -217,6 +229,22 @@ priv fn with_numbering(section: str, element: str) -> str {
     with_section_child(section, "pgNumType", element, later)
 }
 
+/// The formats Word's Page Number Format dialog offers, as `w:fmt` writes them.
+pub const NUMBER_STYLES: [str; 6] = ["decimal", "numberInDash", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman"]
+
+/// `section` with its page numbers written as `style` and starting again at `start`, or
+/// with none carrying on from the section before.
+pub fn with_page_numbers(section: str, style: str, start: Option<u64>) -> str {
+    let had = child(section, "pgNumType")
+    let more = ""
+    for name in ["chapStyle", "chapSep"] {
+        if attr_of(had, name) is .Some(value) { more.push(" w:${name}=\"${value}\"") }
+    }
+    if !style.is_empty() && style != "decimal" { more.push(" w:fmt=\"${style}\"") }
+    if start is .Some(n) { more.push(" w:start=\"${n}\"") }
+    with_numbering(section, if more.is_empty() { "" } else { "<w:pgNumType${more}/>" })
+}
+
 /// What a break inserted into `section` leaves for the part after it: nothing of its own,
 /// so that it carries on from the first part, as in Word.
 pub fn carried_on(section: str) -> str {
@@ -284,7 +312,8 @@ priv fn roman_numeral(n: u64) -> str {
 
 /// `a`, `b` ... `z`, then `aa`, `bb` ... as Word counts in letters.
 priv fn letter_number(n: u64) -> str {
-    if n == 0 { return "0" }
+    // Word shows nothing for page 0 in letters or roman numerals.
+    if n == 0 { return "" }
     let letter = std.text.from_scalar(97u32 + ((n - 1) % 26).to_u32())
     let out = ""
     for _ in 0..(n - 1) / 26 + 1 { out.push(letter) }
@@ -308,6 +337,7 @@ pub fn number_text(n: u64, style: str) -> str {
     if style == "upperRoman" { return capitals(roman_numeral(n)) }
     if style == "lowerLetter" { return letter_number(n) }
     if style == "upperLetter" { return capitals(letter_number(n)) }
+    if style == "numberInDash" { return "- ${n} -" }
     "${n}"
 }
 
@@ -628,7 +658,8 @@ priv fn story_number(kind: u64, name: str) -> u64 {
 /// Reads the story in the part `path`.
 priv fn read_story(archive: zip.Archive, path: str, sheet: Sheet) -> Option<Story> {
     let part = part_text(archive, path)?
-    let story = wrapped(part)?
+    let bare = without_watermark(part)
+    let story = wrapped(bare)?
     let data = std.bytes.of_str(story.document)
     let .Ok(doc) = try parse_body(data.view_of()) else { return .None }
     let text = doc.rich()
@@ -670,6 +701,11 @@ pub fn read_heads(data: [u8]) -> Heads {
             let slot = refs[r].slot
             if s > 0 && heads.find(refs[r].id) is .Some(_) { continue }
             let .Some(file) = target_of(archive, path, refs[r].id) else { continue }
+            if slot < FOOTER && heads.mark.xml.is_empty() {
+                if part_text(archive, file) is .Some(part) {
+                    if watermark_of(part) is .Some(found_mark) { heads.mark = move found_mark }
+                }
+            }
             let .Some(story) = read_story(archive, file, sheet) else { continue }
             story.id = refs[r].id.clone()
             story.slot = slot
@@ -794,6 +830,16 @@ pub fn write_sections(data: [u8], last_start: str) -> Vec<u8> fails { DocxError 
     zip.Archive.to_bytes(archive)
 }
 
+/// `section` with the page borders and line numbers of `model`.
+priv fn with_furniture_of(section: str, model: str) -> str {
+    let out = section.clone()
+    let numbered: Vec<str> = ["pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    if child(out, "lnNumType") != child(model, "lnNumType") { out = with_section_child(out, "lnNumType", child(model, "lnNumType"), numbered) }
+    let bordered: Vec<str> = ["lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    if child(out, "pgBorders") != child(model, "pgBorders") { out = with_section_child(out, "pgBorders", child(model, "pgBorders"), bordered) }
+    out
+}
+
 /// True when both sections name the same stories and say the same about their pages.
 priv fn same_furniture(a: str, b: str) -> bool {
     let x = own_refs(a)
@@ -808,6 +854,7 @@ priv fn same_furniture(a: str, b: str) -> bool {
     }
     let m = child(a, "pgNumType")
     let n = child(b, "pgNumType")
+    if child(a, "lnNumType") != child(b, "lnNumType") || child(a, "pgBorders") != child(b, "pgBorders") { return false }
     title_page_of(a) == title_page_of(b) && (attr_of(m, "start") ?? "") == (attr_of(n, "start") ?? "") && (attr_of(m, "fmt") ?? "") == (attr_of(n, "fmt") ?? "")
 }
 
@@ -843,8 +890,15 @@ pub fn write_heads(data: [u8], heads: Heads, model: Vec<str>) -> Vec<u8> fails {
         } else {
             was.find(heads.stories[i].id)
         }
+        let remarked = heads.slot_of(i) < FOOTER && was.mark.xml != heads.mark.xml
         if old is .Some(o) && same_rich(heads.stories[i].text, was.stories[o].text) {
             ids[i] = was.stories[o].id.clone()
+            // The words are as they were: only the watermark goes in or out.
+            if remarked {
+                let .Some(found) = part_text(archive, was.stories[o].path) else { fail DocxError.Unsupported }
+                add_part(mut archive, was.stories[o].path, with_watermark(found, heads.mark))?
+                touched = true
+            }
             continue
         }
         if heads.stories[i].locked { fail DocxError.Unsupported }
@@ -865,7 +919,8 @@ pub fn write_heads(data: [u8], heads: Heads, model: Vec<str>) -> Vec<u8> fails {
             let .Some(found) = part_text(archive, written) else { fail DocxError.Unsupported }
             part = found.clone()
         }
-        let next = rewrite_story(part, heads.stories[i].text)?
+        let next = rewrite_story(without_watermark(part), heads.stories[i].text)?
+        if !footer { next = with_watermark(next, heads.mark) }
         if !written.is_empty() {
             add_part(mut archive, written, next)?
         } else {
@@ -879,6 +934,7 @@ pub fn write_heads(data: [u8], heads: Heads, model: Vec<str>) -> Vec<u8> fails {
         add_missing_styles(mut archive, path, heads.stories[i].text)?
         add_missing_lists(mut archive, path, heads.stories[i].text)?
         add_missing_links(mut archive, written, heads.stories[i].text)?
+        add_missing_pictures(mut archive, written, heads.stories[i].text)?
         ids[i] = move id
         touched = true
     }
@@ -921,6 +977,7 @@ pub fn write_heads(data: [u8], heads: Heads, model: Vec<str>) -> Vec<u8> fails {
         if !model[s].is_empty() {
             made = with_title_page(made, title_page_of(model[s]))
             made = with_numbering(made, child(model[s], "pgNumType"))
+            made = with_furniture_of(made, model[s])
         }
         if !same_furniture(made, file[s]) {
             out.push(text[from..at])

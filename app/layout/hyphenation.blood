@@ -1,0 +1,82 @@
+namespace redink
+
+// Where a word may be broken at the end of a line: Liang's method, as TeX has it, with at
+// least two letters before the hyphen and three after it.
+
+/// The patterns ready to look up; an empty one hyphenates nothing.
+pub struct Hyphenator {
+    /// From the letters of a pattern to the figures between them.
+    pub patterns: std.Map<str, str> = std.Map.new<str, str>(),
+    /// Words hyphenated by hand, by the word without its hyphens.
+    pub words: std.Map<str, str> = std.Map.new<str, str>(),
+}
+
+/// The longest pattern, in letters.
+const LONGEST: u64 = 12
+
+pub fn Hyphenator.ready(h: Hyphenator) -> bool { h.patterns.len() > 0 }
+
+/// The American English patterns.
+pub fn english_hyphenator() -> Hyphenator {
+    let out = Hyphenator {}
+    let texts = pattern_texts()
+    for t in 0..texts.len() {
+        for pattern in texts[t].split(" ") {
+            let letters = ""
+            let figures = ""
+            let pending: u8 = '0'
+            for i in 0..pattern.len() {
+                let c = pattern.byte(i)
+                if c >= '0' && c <= '9' {
+                    pending = c
+                } else {
+                    figures.push_byte(pending)
+                    letters.push(pattern[i..i + 1])
+                    pending = '0'
+                }
+            }
+            figures.push_byte(pending)
+            out.patterns.insert(letters, figures)
+        }
+    }
+    let listed = exception_text()
+    for word in listed.split(" ") {
+        let whole = word.replace("-", "")
+        out.words.insert(whole, word.clone())
+    }
+    move out
+}
+
+/// How many letters of `word`, which is all lowercase a to z, may stand before a hyphen.
+pub fn Hyphenator.breaks(h: Hyphenator, word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = word.len()
+    if n < 5 || n > 60 || !h.ready() { return move out }
+    if (try h.words.get(word)) is .Ok(marked) {
+        let letters: u64 = 0
+        for i in 0..marked.len() {
+            if marked.byte(i) != '-' { letters += 1 } else if letters >= 2 && letters + 3 <= n { out.push(letters) }
+        }
+        return move out
+    }
+    let dotted = ".${word}."
+    let size = dotted.len()
+    let values: Vec<u8> = []
+    for _ in 0..size + 1 { values.push('0') }
+    for i in 0..size {
+        let end = i + 1
+        while end <= size && end - i <= LONGEST {
+            if (try h.patterns.get(dotted[i..end].clone())) is .Ok(figures) {
+                for k in 0..figures.len() {
+                    if figures.byte(k) > values[i + k] { values[i + k] = figures.byte(k) }
+                }
+            }
+            end += 1
+        }
+    }
+    // Before letter `k` of the word is before byte `k + 1` of the dotted one.
+    for k in 2..n - 2 {
+        if (values[k + 1] - '0') % 2u8 == 1u8 { out.push(k) }
+    }
+    move out
+}

@@ -1,0 +1,288 @@
+namespace redink
+
+// Column, bar, line and pie charts (docs/word-analysis.md section 71): what a chart part
+// says, the part and the workbook RedInk writes for one, and the drawing that shows it.
+
+pub const CHART_COLUMN: u8 = 0
+pub const CHART_BAR: u8 = 1
+pub const CHART_LINE: u8 = 2
+pub const CHART_PIE: u8 = 3
+
+pub const CHART_NAMES: [str; 4] = ["Column", "Bar", "Line", "Pie"]
+
+/// Word's size for a new chart.
+pub const CHART_CX: u64 = 5486400
+pub const CHART_CY: u64 = 3200400
+
+priv const CHART_MAIN: str = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+pub const DRAWING_MAIN: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+pub const OFFICE_LINKS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// The most that is read of either, and that a chart's data can be edited with.
+priv const MOST_CATEGORIES: u64 = 200
+priv const MOST_SERIES: u64 = 24
+
+pub struct ChartData {
+    pub kind: u8 = 0u8,
+    /// Series stand on one another rather than side by side.
+    pub stacked: bool = false,
+    pub title: str = "",
+    pub legend: bool = true,
+    pub categories: Vec<str> = [],
+    pub names: Vec<str> = [],
+    /// One colour a series.
+    pub colors: Vec<u32> = [],
+    /// Series by series, each with one value a category.
+    pub values: Vec<f64> = [],
+}
+
+/// The colour Word gives series or slice `i` when none is set.
+pub fn chart_color(i: u64) -> u32 {
+    let of: [u32; 6] = [0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]
+    of[i % 6]
+}
+
+/// What Word's own new chart of `kind` shows.
+pub fn new_chart(kind: u8) -> ChartData {
+    let d = ChartData { kind: kind, title: "Chart Title" }
+    if kind == CHART_PIE {
+        d.title = "Sales"
+        d.categories = ["1st Qtr", "2nd Qtr", "3rd Qtr", "4th Qtr"]
+        d.names = ["Sales"]
+        d.colors = [chart_color(0)]
+        d.values = [8.2, 3.2, 1.4, 1.2]
+        return move d
+    }
+    d.categories = ["Category 1", "Category 2", "Category 3", "Category 4"]
+    d.names = ["Series 1", "Series 2", "Series 3"]
+    d.colors = [chart_color(0), chart_color(1), chart_color(2)]
+    d.values = [4.3, 2.5, 3.5, 4.5, 2.4, 4.4, 1.8, 2.8, 2.0, 2.0, 3.0, 5.0]
+    move d
+}
+
+/// What stands between each `open` and the next `close`.
+pub fn inner_all(text: str, open: str, close: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split(open)
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let to = part.find(close) catch { _ => continue }
+        out.push(part[0..to].clone())
+    }
+    move out
+}
+
+/// The cached points of a reference, by their index.
+priv fn cached_points(block: str) -> Vec<str> {
+    let count: u64 = std.num.parse_u64(tag_value(start_tag(block, "c:ptCount"), "val")) catch { _ => 0 }
+    let out: Vec<str> = []
+    if count > MOST_CATEGORIES { return move out }
+    for _ in 0..count { out.push("") }
+    let parts = block.split("<c:pt ")
+    for i in 1..parts.len() {
+        let at: u64 = std.num.parse_u64(tag_value(start_tag("<c:pt ${parts[i]}", "c:pt"), "idx")) catch { _ => MOST_CATEGORIES }
+        if at >= out.len() { continue }
+        let found = inner_all(parts[i], "<c:v>", "</c:v>")
+        if !found.is_empty() { out[at] = unescaped(found[0]) }
+    }
+    move out
+}
+
+priv fn plot_of(text: str) -> Option<(u8, str)> {
+    let tags: [str; 6] = ["barChart", "bar3DChart", "lineChart", "line3DChart", "pieChart", "pie3DChart"]
+    let found: Option<(u8, str)> = .None
+    let seen: u64 = 0
+    for i in 0..6u64 {
+        let block = between(text, "<c:${tags[i]}>", "</c:${tags[i]}>")
+        if block.is_empty() { continue }
+        let kind = if i < 2 { if tag_value(start_tag(block, "c:barDir"), "val") == "bar" { CHART_BAR } else { CHART_COLUMN } } else if i < 4 { CHART_LINE } else { CHART_PIE }
+        seen += 1
+        found = .Some((kind, move block))
+    }
+    // Two kinds in one plot would be drawn wrongly as either.
+    if seen != 1 { return .None }
+    move found
+}
+
+/// The chart a chart part describes; None for the kinds RedInk does not draw.
+pub fn parse_chart(text: str) -> Option<ChartData> {
+    let (kind, plot) = plot_of(text)?
+    let d = ChartData { kind: kind }
+    let grouping = tag_value(start_tag(plot, "c:grouping"), "val")
+    d.stacked = grouping == "stacked" || grouping == "percentStacked"
+    let series = plot.split("<c:ser>")
+    let columns: Vec<Vec<str>> = []
+    for i in 1..series.len() {
+        if d.names.len() >= MOST_SERIES { break }
+        let one = series[i].clone()
+        let named = inner_all(between(one, "<c:tx>", "</c:tx>"), "<c:v>", "</c:v>")
+        d.names.push(if named.is_empty() { "Series ${i}" } else { unescaped(named[0]) })
+        let paint = between(one, "<c:spPr>", "</c:spPr>")
+        // A slice's own colour is not the series'.
+        let own: Option<u32> = if kind == CHART_PIE { .None } else { color_in(paint) }
+        d.colors.push(own ?? chart_color(i - 1))
+        let cats = cached_points(between(one, "<c:cat>", "</c:cat>"))
+        if cats.len() > d.categories.len() { d.categories = move cats }
+        columns.push(cached_points(between(one, "<c:val>", "</c:val>")))
+    }
+    if columns.is_empty() { return .None }
+    let rows = d.categories.len()
+    for i in 0..columns.len() {
+        if columns[i].len() > rows { rows = columns[i].len() }
+    }
+    while d.categories.len() < rows {
+        let n = d.categories.len() + 1
+        d.categories.push("${n}")
+    }
+    for i in 0..columns.len() {
+        for r in 0..rows {
+            let value: f64 = if r < columns[i].len() { std.num.parse_f64(columns[i][r]) catch { _ => 0.0 } } else { 0.0 }
+            // Neither a number that is not one nor one past drawing.
+            d.values.push(if value > -1000000000000.0 && value < 1000000000000.0 { value } else { 0.0 })
+        }
+    }
+    d.legend = text.contains("<c:legend>")
+    let title = between(text, "<c:title>", "</c:title>")
+    if !title.is_empty() {
+        let words = inner_all(title, "<a:t>", "</a:t>")
+        for i in 0..words.len() { d.title.push(unescaped(words[i])) }
+        if words.is_empty() { d.title = if d.names.len() == 1 { d.names[0].clone() } else { "Chart Title" } }
+    }
+    .Some(move d)
+}
+
+/// Value `r` of series `s`.
+pub fn ChartData.value(d: ChartData, s: u64, r: u64) -> f64 {
+    let at = s * d.categories.len() + r
+    if at < d.values.len() { d.values[at] } else { 0.0 }
+}
+
+// ---------- writing
+
+priv fn column_name(i: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let at = i % 26
+    letters[at..at + 1].clone()
+}
+
+priv fn text_points(items: Vec<str>) -> str {
+    let out = "<c:ptCount val=\"${items.len()}\"/>"
+    for i in 0..items.len() { out.push("<c:pt idx=\"${i}\"><c:v>${xml_escape(items[i])}</c:v></c:pt>") }
+    move out
+}
+
+priv fn solid(color: u32) -> str { "<a:solidFill><a:srgbClr val=\"${hex6(color)}\"/></a:solidFill>" }
+
+priv fn hex6(color: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..6u32 {
+        let d = ((color >> (20u32 - i * 4u32)) & 15u32).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    move out
+}
+
+priv fn series_xml(d: ChartData, s: u64) -> str {
+    let col = column_name(s + 1)
+    let last = d.categories.len() + 1
+    let paint = if d.kind == CHART_LINE { "<c:spPr><a:ln w=\"28575\" cap=\"rnd\">${solid(d.colors[s])}<a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"none\"/></c:marker>" } else if d.kind == CHART_PIE { "" } else { "<c:spPr>${solid(d.colors[s])}</c:spPr><c:invertIfNegative val=\"0\"/>" }
+    let numbers = "<c:formatCode>General</c:formatCode><c:ptCount val=\"${d.categories.len()}\"/>"
+    for r in 0..d.categories.len() { numbers.push("<c:pt idx=\"${r}\"><c:v>${d.value(s, r)}</c:v></c:pt>") }
+    let name: Vec<str> = [d.names[s].clone()]
+    "<c:ser><c:idx val=\"${s}\"/><c:order val=\"${s}\"/><c:tx><c:strRef><c:f>Sheet1!$$${col}$$1</c:f><c:strCache>${text_points(name)}</c:strCache></c:strRef></c:tx>${paint}<c:cat><c:strRef><c:f>Sheet1!$$A$$2:$$A$$${last}</c:f><c:strCache>${text_points(d.categories)}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Sheet1!$$${col}$$2:$$${col}$$${last}</c:f><c:numCache>${numbers}</c:numCache></c:numRef></c:val></c:ser>"
+}
+
+/// A thin line of `color`, or none for 0.
+priv fn thin(color: u32) -> str {
+    let paint = if color == 0u32 { "<a:noFill/>" } else { solid(color) }
+    "<c:spPr><a:ln w=\"9525\">${paint}</a:ln></c:spPr>"
+}
+
+priv fn axis_xml(tag: str, id: u64, cross: u64, place: str, extra: str, line: u32) -> str {
+    "<c:${tag}><c:axId val=\"${id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${place}\"/>${extra}<c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>${thin(line)}<c:crossAx val=\"${cross}\"/></c:${tag}>"
+}
+
+/// A chart part for `d`.
+pub fn chart_part(d: ChartData) -> str {
+    let series = ""
+    for s in 0..d.names.len() { series.push(series_xml(d, s)) }
+    let axes = "<c:axId val=\"50010001\"/><c:axId val=\"50010002\"/>"
+    let grouping = if d.stacked { "stacked" } else if d.kind == CHART_LINE { "standard" } else { "clustered" }
+    let plot = if d.kind == CHART_PIE {
+        "<c:pieChart><c:varyColors val=\"1\"/>${series}<c:firstSliceAng val=\"0\"/></c:pieChart>"
+    } else if d.kind == CHART_LINE {
+        "<c:lineChart><c:grouping val=\"${grouping}\"/><c:varyColors val=\"0\"/>${series}<c:marker val=\"1\"/>${axes}</c:lineChart>"
+    } else {
+        let dir = if d.kind == CHART_BAR { "bar" } else { "col" }
+        let overlap = if d.stacked { "100" } else { "-27" }
+        "<c:barChart><c:barDir val=\"${dir}\"/><c:grouping val=\"${grouping}\"/><c:varyColors val=\"0\"/>${series}<c:gapWidth val=\"219\"/><c:overlap val=\"${overlap}\"/>${axes}</c:barChart>"
+    }
+    if d.kind != CHART_PIE {
+        let (along, up) = if d.kind == CHART_BAR { ("l", "b") } else { ("b", "l") }
+        plot.push(axis_xml("catAx", 50010001, 50010002, along, "", 0xBFBFBFu32))
+        plot.push(axis_xml("valAx", 50010002, 50010001, up, "<c:majorGridlines>${thin(0xD9D9D9u32)}</c:majorGridlines><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>", 0u32))
+    }
+    let title = if d.title.is_empty() { "<c:autoTitleDeleted val=\"1\"/>" } else { "<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"1400\" b=\"0\"/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"1400\" b=\"0\"/><a:t>${xml_escape(d.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:autoTitleDeleted val=\"0\"/>" }
+    let legend = if d.legend { "<c:legend><c:legendPos val=\"b\"/><c:overlay val=\"0\"/></c:legend>" } else { "" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"${CHART_MAIN}\" xmlns:a=\"${DRAWING_MAIN}\" xmlns:r=\"${OFFICE_LINKS}\"><c:roundedCorners val=\"0\"/><c:chart>${title}<c:plotArea><c:layout/>${plot}</c:plotArea>${legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart><c:spPr>${solid(0xFFFFFFu32)}<a:ln w=\"9525\">${solid(0xD9D9D9u32)}</a:ln></c:spPr><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"900\">${solid(0x595959u32)}<a:latin typeface=\"Calibri\"/></a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr><c:externalData r:id=\"rId1\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>"
+}
+
+priv fn word_cell(col: u64, row: u64, words: str) -> str {
+    "<c r=\"${column_name(col)}${row}\" t=\"inlineStr\"><is><t>${xml_escape(words)}</t></is></c>"
+}
+
+/// The workbook Word opens to edit the chart's data.
+pub fn chart_workbook(d: ChartData) -> Vec<u8> fails { DocxError } {
+    let rows = "<row r=\"1\">"
+    for s in 0..d.names.len() { rows.push(word_cell(s + 1, 1, d.names[s])) }
+    rows.push("</row>")
+    for r in 0..d.categories.len() {
+        rows.push("<row r=\"${r + 2}\">")
+        rows.push(word_cell(0, r + 2, d.categories[r]))
+        for s in 0..d.names.len() { rows.push("<c r=\"${column_name(s + 1)}${r + 2}\"><v>${d.value(s, r)}</v></c>") }
+        rows.push("</row>")
+    }
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    let package = "http://schemas.openxmlformats.org/package/2006"
+    let sheet_type = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    let archive = zip.Archive.new()
+    add_part(mut archive, "[Content_Types].xml", "${head}<Types xmlns=\"${package}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"${sheet_type}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"${sheet_type}.worksheet+xml\"/></Types>")?
+    add_part(mut archive, "_rels/.rels", "${head}<Relationships xmlns=\"${package}/relationships\"><Relationship Id=\"rId1\" Type=\"${OFFICE_LINKS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")?
+    add_part(mut archive, "xl/workbook.xml", "${head}<workbook xmlns=\"${main}\" xmlns:r=\"${OFFICE_LINKS}\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")?
+    add_part(mut archive, "xl/_rels/workbook.xml.rels", "${head}<Relationships xmlns=\"${package}/relationships\"><Relationship Id=\"rId1\" Type=\"${OFFICE_LINKS}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>")?
+    add_part(mut archive, "xl/worksheets/sheet1.xml", "${head}<worksheet xmlns=\"${main}\"><sheetData>${rows}</sheetData></worksheet>")?
+    zip.Archive.to_bytes(archive)
+}
+
+// ---------- the drawing
+
+/// The relationship a drawing's chart is reached by, "" for a drawing without one.
+pub fn chart_rid(drawing: str) -> str { tag_value(start_tag(drawing, "c:chart"), "r:id") }
+
+/// The size and relationship of a `w:drawing` that holds one chart in line.
+pub fn inline_chart(drawing: str) -> Option<(u64, u64, str)> {
+    if !drawing.contains("<wp:inline") || drawing.contains("txbxContent") { return .None }
+    let rid = chart_rid(drawing)
+    let extent = start_tag(drawing, "wp:extent")
+    let cx: u64 = std.num.parse_u64(tag_value(extent, "cx")) catch { _ => 0 }
+    let cy: u64 = std.num.parse_u64(tag_value(extent, "cy")) catch { _ => 0 }
+    if rid.is_empty() || cx == 0 || cy == 0 || cx > 100000000 || cy > 100000000 { return .None }
+    .Some((cx, cy, move rid))
+}
+
+/// A chart or a diagram in line: either is drawn from a part of its own.
+pub fn inline_object(drawing: str) -> Option<(u64, u64, str)> {
+    if inline_chart(drawing) is .Some(found) { return .Some(found) }
+    inline_smart(drawing)
+}
+
+/// The drawing of a chart RedInk makes, in line.
+pub fn chart_drawing(rid: str, cx: u64, cy: u64, id: u64) -> str {
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    "<w:drawing><wp:inline xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${cx}\" cy=\"${cy}\"/><wp:docPr id=\"${id}\" name=\"Chart ${id}\"/><a:graphic xmlns:a=\"${DRAWING_MAIN}\"><a:graphicData uri=\"${CHART_MAIN}\"><c:chart xmlns:c=\"${CHART_MAIN}\" xmlns:r=\"${OFFICE_LINKS}\" r:id=\"${rid}\"/></a:graphicData></a:graphic></wp:inline></w:drawing>"
+}
+
+/// The relationship id of a chart part RedInk writes: its content names it.
+pub fn chart_name(part: str) -> str { "rIdRedInkChart${hash_of(std.bytes.of_str(part))}" }

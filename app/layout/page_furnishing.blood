@@ -1,0 +1,134 @@
+namespace redink
+
+// Line numbers and page borders, placed the same way for the screen and the PDF
+// (docs/word-analysis.md section 70). Lengths are pixels at 96 per inch.
+
+/// From a line number to the text when the file does not say: 18 points.
+const NUMBER_DISTANCE: f32 = 24.0
+
+/// A page and its sections' ink for the numbers: the document's own default text.
+pub fn number_probe(text: Rich, library: Vec<Family>) -> (Vec<str>, Vec<Vec<Ink>>) {
+    let paragraphs: Vec<str> = ["0123456789"]
+    let probe = Rich.plain(paragraphs)
+    probe.sheet = text.sheet.clone()
+    let (_, inks) = rich_looks_in(probe, library)
+    (probe.paragraphs.clone(), move inks)
+}
+
+/// Numbers the lines of the sections that ask for it. `digit` is how wide a figure is.
+/// Lines of tables and of paragraphs that ask to be left out are not counted.
+pub fn number_lines(plan: Plan, looks: Vec<ParaLook>, mut lines: Vec<Line>, digit: f32) {
+    let next: u64 = 1
+    let page: u64 = 0
+    let section: u64 = 0
+    let first = true
+    for i in 0..lines.len() {
+        lines[i].number = 0u32
+        let p = lines[i].para
+        let s = plan.of_para[p]
+        if s >= plan.numbering.len() { continue }
+        let how = plan.numbering[s]
+        if how.count_by == 0 { continue }
+        let renumbers = how.restart == NUMBER_PAGE && lines[i].page != page || how.restart != NUMBER_ON && s != section
+        if first || renumbers { next = how.start }
+        first = false
+        page = lines[i].page
+        section = s
+        if looks[p].cell_w > 0.0 || looks[p].hollow || looks[p].unnumbered { continue }
+        if next % how.count_by == 0 {
+            let figures: u64 = 1
+            let left = next / 10
+            while left > 0 {
+                figures += 1
+                left /= 10
+            }
+            let away = if how.distance == 0 { NUMBER_DISTANCE } else { how.distance.to_f64().to_f32() / 15.0 }
+            lines[i].number = next.to_u32()
+            lines[i].number_x = lines[i].inset - away - figures.to_f64().to_f32() * digit
+        }
+        next += 1
+    }
+}
+
+/// A solid piece of a page border, from the page's top left corner.
+@derive(Copy)
+pub struct Bar {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// 0xRRGGBB.
+    pub color: u32,
+}
+
+/// One side of a border as pieces along a line `long` long and `thick` deep, starting at
+/// (`x`, `y`) and running across, or down when `down`.
+priv fn side_bars(mut out: Vec<Bar>, style: str, x: f32, y: f32, long: f32, thick: f32, down: bool, color: u32) {
+    let piece: f32 = if style.starts_with("dot") && !style.starts_with("dotDash") { thick } else if style.starts_with("dash") || style.starts_with("dotDash") { thick * 4.0 } else { long }
+    let every = if piece < long { piece + thick * (if piece > thick { 2.0 } else { 1.0 }) } else { long }
+    if every <= 0.0 { return }
+    let at: f32 = 0.0
+    while at < long {
+        let take = if at + piece > long { long - at } else { piece }
+        if down {
+            out.push(Bar { x: x, y: y + at, w: thick, h: take, color: color })
+        } else {
+            out.push(Bar { x: x + at, y: y, w: take, h: thick, color: color })
+        }
+        at += every
+    }
+}
+
+/// True when the border of `b` is on the page that is the `first` of its section or not.
+pub fn borders_show(b: PageBorders, first: bool) -> bool {
+    b.display == PAGES_ALL || (b.display == PAGES_FIRST && first) || (b.display == PAGES_NOT_FIRST && !first)
+}
+
+/// The border of one page.
+pub fn border_bars(b: PageBorders, page: Geometry) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    if !b.any() { return move out }
+    // Where each side's outer edge is: top, left, bottom, right.
+    let at: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let margins: [f32; 4] = [page.top, page.left, page.height - page.top - page.text_h, page.width - page.left - page.text_w]
+    for i in 0..4u64 {
+        let space = b.sides[i].space.to_f64().to_f32() * 4.0 / 3.0
+        let wide = b.sides[i].width.to_f64().to_f32() / 6.0
+        at[i % 4] = if b.from_text { margins[i % 4] - space - wide } else { space }
+    }
+    let top = at[0]
+    let left = at[1]
+    let bottom = page.height - at[2]
+    let right = page.width - at[3]
+    for i in 0..4u64 {
+        let rule = b.sides[i]
+        if rule.style.is_empty() { continue }
+        // An eighth of a point is a sixth of a pixel; nothing is thinner than a pixel.
+        let thick = rule.width.to_f64().to_f32() / 6.0
+        if thick < 1.0 { thick = 1.0 }
+        let color = if rule.color == 0u32 { 0u32 } else { rule.color - MARKED }
+        let across = i == 0 || i == 2
+        let lines: u64 = if rule.style.starts_with("double") || rule.style.starts_with("thinThick") || rule.style.starts_with("thickThin") { 2 } else if rule.style == "triple" { 3 } else { 1 }
+        for n in 0..lines {
+            // The further lines go inward.
+            let inward = n.to_f64().to_f32() * thick * 2.0
+            if across {
+                let y = if i == 0 { top + inward } else { bottom - thick - inward }
+                side_bars(mut out, rule.style, left + inward, y, right - left - inward * 2.0, thick, false, color)
+            } else {
+                let x = if i == 1 { left + inward } else { right - thick - inward }
+                side_bars(mut out, rule.style, x, top + inward, bottom - top - inward * 2.0, thick, true, color)
+            }
+        }
+        // A shadow falls below and to the right.
+        if rule.shadow && i >= 2 {
+            let drop = thick
+            if i == 2 {
+                out.push(Bar { x: left + drop, y: bottom, w: right - left, h: drop, color: color })
+            } else {
+                out.push(Bar { x: right, y: top + drop, w: drop, h: bottom - top, color: color })
+            }
+        }
+    }
+    move out
+}

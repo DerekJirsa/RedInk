@@ -1,0 +1,470 @@
+namespace redink
+
+// The look and sizing of tables: table styles and their options, shading and borders of
+// cells, alignment in a cell, margins, sizes and AutoFit. What Word writes for each is in
+// docs/evidence/experiment_table_design.ps1.
+
+/// The children of `w:tblPr` and of `w:tcPr`, in the order the schema has them.
+priv const TABLE_ORDER: str = "tblStyle tblpPr tblOverlap bidiVisual tblStyleRowBandSize tblStyleColBandSize tblW jc tblCellSpacing tblInd tblBorders shd tblLayout tblCellMar tblLook"
+priv const CELL_ORDER: str = "cnfStyle tcW gridSpan hMerge vMerge tcBorders shd noWrap tcMar textDirection tcFitText vAlign hideMark"
+priv const SIDE_ORDER: str = "top left bottom right insideH insideV tl2br tr2bl"
+
+/// The switches of Table Style Options, in the order `table_options` has their bits.
+pub const OPTION_HEADER_ROW: u64 = 0
+pub const OPTION_TOTAL_ROW: u64 = 1
+pub const OPTION_BANDED_ROWS: u64 = 2
+pub const OPTION_FIRST_COLUMN: u64 = 3
+pub const OPTION_LAST_COLUMN: u64 = 4
+pub const OPTION_BANDED_COLUMNS: u64 = 5
+
+priv const LOOK_NAMES: [str; 6] = ["firstRow", "lastRow", "noHBand", "firstColumn", "lastColumn", "noVBand"]
+priv const LOOK_BITS: [u32; 6] = [32u32, 64u32, 512u32, 128u32, 256u32, 1024u32]
+/// What Word gives a new table: header row, first column and banded rows.
+priv const LOOK_USUAL: u32 = 1184u32
+
+pub const ALIGN_TOP: u8 = 0
+pub const ALIGN_MIDDLE: u8 = 1
+pub const ALIGN_BOTTOM: u8 = 2
+
+/// What the Table Properties dialog sets, in twentieths of a point.
+pub struct TableProps {
+    /// 0 for a row as high as its text.
+    pub row_height: u64 = 0,
+    pub column_width: u64 = 0,
+    pub left: u64 = 108,
+    pub right: u64 = 108,
+    pub top: u64 = 0,
+    pub bottom: u64 = 0,
+    /// LEFT, CENTER or RIGHT.
+    pub align: u8 = 0,
+}
+
+// ---------- what is picked
+
+/// For each slot of the caret's table, whether the design buttons apply to it: the cells
+/// selected, or else the caret's.
+priv fn Editor.picked_slots(e: Editor, open: OpenTable) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let block = e.block()
+    for i in 0..open.slots.len() {
+        let number = e.cell(open.slots[i].paras[0])
+        let on = match block {
+            .Some(b) => b.holds(e, number),
+            .None => i == open.here,
+        }
+        out.push(on)
+    }
+    out
+}
+
+/// Lays the table down again with the selection where it was. With `held` the cells keep
+/// their properties as they stand, otherwise they are given the width of their columns.
+priv fn Editor.relay(mut e: Editor, mut open: OpenTable, held: bool) {
+    open.held = held
+    let caret = e.caret
+    let anchor = e.anchor
+    let whole = e.whole_cells
+    e.lay_table(open, 0, .None)
+    e.caret = caret
+    e.anchor = anchor
+    e.whole_cells = whole
+}
+
+// ---------- table styles
+
+/// Gives the caret's table the gallery's style `entry`. As in Word, shading and borders
+/// put on cells by hand go.
+pub fn Editor.use_table_style(mut e: Editor, entry: u64) {
+    if entry >= gallery_size() { return }
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint_styles()
+    let id = gallery_id(entry)
+    if e.sheet.find(id) is .None {
+        let source = gallery_style(entry, e.sheet.theme)
+        let parsed = parse_sheet("<w:styles>${source}</w:styles>")
+        if parsed.list.is_empty() { return }
+        let style = parsed.list[0].clone()
+        style.source = source
+        e.sheet.list.push(move style)
+        noted(mut e.sheet.styled, id)
+    }
+    let pr = with_ordered(open.pr, "tblPr", "tblStyle", "<w:tblStyle w:val=\"${id}\"/>", TABLE_ORDER)
+    pr = with_ordered(pr, "tblPr", "tblBorders", "", TABLE_ORDER)
+    pr = with_ordered(pr, "tblPr", "shd", "", TABLE_ORDER)
+    if child(pr, "tblLook").is_empty() { pr = with_ordered(pr, "tblPr", "tblLook", look_element(LOOK_USUAL), TABLE_ORDER) }
+    open.pr = move pr
+    for i in 0..open.slots.len() {
+        let cell = open.slots[i].pr.clone()
+        for name in ["cnfStyle", "tcBorders", "shd"] { cell = with_ordered(cell, "tcPr", name, "", CELL_ORDER) }
+        open.slots[i].pr = move cell
+    }
+    e.relay(mut open, true)
+}
+
+/// The id of the style of the caret's table, empty outside one.
+pub fn Editor.table_style_id(e: Editor) -> str {
+    let .Some(table) = e.table_at(e.caret.para) else { return "" }
+    let id = attr_of(child(e.sheet.tables.list[table].pr, "tblStyle"), "val") ?? ""
+    id.clone()
+}
+
+priv fn look_element(bits: u32) -> str {
+    let out = "<w:tblLook w:val=\"${hex_two((bits >> 8u32) & 255u32)}${hex_two(bits & 255u32)}\""
+    for i in 0..6u64 {
+        let on = (bits & LOOK_BITS[i % 6]) != 0u32
+        out.push(" w:${LOOK_NAMES[i % 6]}=\"${if on { "1" } else { "0" }}\"")
+    }
+    out.push("/>")
+    out
+}
+
+priv fn look_bits(pr: str) -> u32 {
+    let look = child(pr, "tblLook")
+    if look.is_empty() { return LOOK_USUAL }
+    let bits = hex_value(attr_of(look, "val") ?? "")
+    for i in 0..6u64 {
+        let value = attr_of(look, LOOK_NAMES[i % 6]) ?? ""
+        if value.is_empty() { continue }
+        if value == "1" || value == "true" || value == "on" {
+            bits = bits | LOOK_BITS[i % 6]
+        } else if (bits & LOOK_BITS[i % 6]) != 0u32 {
+            bits = bits - LOOK_BITS[i % 6]
+        }
+    }
+    bits
+}
+
+/// True when the switch `option` shows as on. Banding is on when the look does not say
+/// that there is none.
+priv fn shows_option(bits: u32, option: u64) -> bool {
+    let set = (bits & LOOK_BITS[option % 6]) != 0u32
+    if option == OPTION_BANDED_ROWS || option == OPTION_BANDED_COLUMNS { !set } else { set }
+}
+
+/// The six switches of Table Style Options for the caret's table, one bit each.
+pub fn Editor.table_options(e: Editor) -> u32 {
+    let .Some(table) = e.table_at(e.caret.para) else { return 0u32 }
+    let bits = look_bits(e.sheet.tables.list[table].pr)
+    let out = 0u32
+    let bit = 1u32
+    for i in 0..6u64 {
+        if shows_option(bits, i) { out = out | bit }
+        bit = bit * 2u32
+    }
+    out
+}
+
+/// Turns one switch of Table Style Options over.
+pub fn Editor.toggle_table_option(mut e: Editor, option: u64) {
+    if option >= 6 { return }
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint(false)
+    let bits = look_bits(open.pr)
+    let bit = LOOK_BITS[option % 6]
+    bits = if (bits & bit) != 0u32 { bits - bit } else { bits | bit }
+    open.pr = with_ordered(open.pr, "tblPr", "tblLook", look_element(bits), TABLE_ORDER)
+    e.relay(mut open, true)
+}
+
+// ---------- shading and borders
+
+/// Shades the picked cells with `fill`, a colour as the palette gives it; empty takes the
+/// shading off.
+pub fn Editor.shade_cells(mut e: Editor, fill: str) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let picked = e.picked_slots(open)
+    e.checkpoint(false)
+    let element = shade_element(fill, "w")
+    for i in 0..open.slots.len() {
+        if picked[i] { open.slots[i].pr = with_ordered(open.slots[i].pr, "tcPr", "shd", element, CELL_ORDER) }
+    }
+    e.relay(mut open, true)
+}
+
+/// One side of one cell that a choice of the Borders menu draws or clears.
+@derive(Copy)
+priv struct TouchedSide {
+    slot: u64,
+    /// 0 top, 1 left, 2 bottom, 3 right.
+    side: u64,
+    /// The side of a cell beside the picked ones, which only follows them.
+    beside: bool,
+}
+
+priv const CELL_SIDES: [str; 4] = ["top", "left", "bottom", "right"]
+
+/// True when a choice of the Borders menu takes the side `side` of a picked cell. `outer`
+/// is true when that side lies on the rim of the picked cells.
+priv fn takes(kind: u8, side: u64, outer: bool) -> bool {
+    if kind == BORDER_ALL || kind == BORDER_NONE { return true }
+    if kind == BORDER_OUTSIDE { return outer }
+    if kind == BORDER_INSIDE { return !outer }
+    let wanted: u64 = if kind == BORDER_TOP { 0 } else if kind == BORDER_LEFT { 1 } else if kind == BORDER_BOTTOM { 2 } else { 3 }
+    outer && side == wanted
+}
+
+/// The sides that `kind` touches: of the picked cells, and of those facing them.
+priv fn touched_sides(open: OpenTable, picked: Vec<bool>, kind: u8) -> Vec<TouchedSide> {
+    let starts = row_starts(open.slots)
+    // The rectangle of the picked cells, in rows and grid columns.
+    let r0: u64 = starts.len()
+    let r1: u64 = 0
+    let lo: u64 = open.grid.len()
+    let hi: u64 = 0
+    for i in 0..open.slots.len() {
+        if !picked[i] { continue }
+        let r = row_index(starts, i)
+        if r < r0 { r0 = r }
+        if r + 1 > r1 { r1 = r + 1 }
+        if open.slots[i].col < lo { lo = open.slots[i].col }
+        if open.slots[i].col + open.slots[i].span > hi { hi = open.slots[i].col + open.slots[i].span }
+    }
+    let out: Vec<TouchedSide> = []
+    for i in 0..open.slots.len() {
+        let r = row_index(starts, i)
+        let left = open.slots[i].col
+        let right = left + open.slots[i].span
+        let level = r >= r0 && r < r1
+        let over = right > lo && left < hi
+        if picked[i] {
+            let rim = [r == r0, left == lo, r + 1 == r1, right == hi]
+            for side in 0..4u64 {
+                if takes(kind, side, rim[side % 4]) { out.push(TouchedSide { slot: i, side: side, beside: false }) }
+            }
+        } else if over && r + 1 == r0 && takes(kind, 0, true) {
+            out.push(TouchedSide { slot: i, side: 2, beside: true })
+        } else if over && r == r1 && takes(kind, 2, true) {
+            out.push(TouchedSide { slot: i, side: 0, beside: true })
+        } else if level && right == lo && takes(kind, 1, true) {
+            out.push(TouchedSide { slot: i, side: 3, beside: true })
+        } else if level && left == hi && takes(kind, 3, true) {
+            out.push(TouchedSide { slot: i, side: 1, beside: true })
+        }
+    }
+    out
+}
+
+priv fn side_of(pr: str, side: u64) -> str { child(child(pr, "tcBorders"), CELL_SIDES[side % 4]) }
+
+/// A choice of the Borders menu on the picked cells. Choosing lines that are all there
+/// already takes them away.
+pub fn Editor.border_cells(mut e: Editor, kind: u8) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let picked = e.picked_slots(open)
+    let touched = touched_sides(open, picked, kind)
+    if touched.is_empty() { return }
+    e.checkpoint(false)
+    let draw = kind != BORDER_NONE
+    if draw {
+        let all = true
+        for k in 0..touched.len() {
+            if !touched[k].beside && !side_of(open.slots[touched[k].slot].pr, touched[k].side).contains("\"single\"") { all = false }
+        }
+        if all { draw = false }
+    }
+    for k in 0..touched.len() {
+        let at = touched[k].slot
+        let name = CELL_SIDES[touched[k].side % 4]
+        let line = if draw { "<w:${name} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>" } else { "<w:${name} w:val=\"nil\"/>" }
+        let sides = with_ordered(child(open.slots[at].pr, "tcBorders"), "tcBorders", name, line, SIDE_ORDER)
+        open.slots[at].pr = with_ordered(open.slots[at].pr, "tcPr", "tcBorders", sides, CELL_ORDER)
+    }
+    e.relay(mut open, true)
+}
+
+// ---------- alignment
+
+/// Puts the text of the picked cells at one of nine places: `across` is LEFT, CENTER or
+/// RIGHT and `down` one of the `ALIGN_` places.
+pub fn Editor.align_cells(mut e: Editor, across: u8, down: u8) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let picked = e.picked_slots(open)
+    e.checkpoint(false)
+    let value = if across == CENTER { "center" } else if across == RIGHT { "right" } else { "left" }
+    for i in 0..open.slots.len() {
+        if !picked[i] { continue }
+        for n in 0..open.slots[i].paras.len() {
+            let p = open.slots[i].paras[n]
+            let style = place_from(style_look(e.sheet, e.style_of(p)))
+            let element = if across == style.align { "" } else { "<w:jc w:val=\"${value}\"/>" }
+            let rest = with_child(e.paras[e.props[p].to_u64()].rest, "jc", element)
+            e.keep(p, move rest)
+        }
+        let element = if down == ALIGN_MIDDLE { "<w:vAlign w:val=\"center\"/>" } else if down == ALIGN_BOTTOM { "<w:vAlign w:val=\"bottom\"/>" } else { "" }
+        open.slots[i].pr = with_ordered(open.slots[i].pr, "tcPr", "vAlign", element, CELL_ORDER)
+    }
+    e.relay(mut open, true)
+}
+
+/// Where the text of the caret's cell sits down it.
+pub fn cell_valign(pr: str) -> u8 {
+    let value = attr_of(child(pr, "vAlign"), "val") ?? ""
+    if value == "center" { ALIGN_MIDDLE } else if value == "bottom" { ALIGN_BOTTOM } else { ALIGN_TOP }
+}
+
+/// The place the nine alignment buttons show: across and down.
+pub fn Editor.cell_alignment(e: Editor) -> (u8, u8) {
+    let number = e.cell(e.caret.para)
+    if number == 0 { return (LEFT, ALIGN_TOP) }
+    let across = e.place_of_para(e.caret.para).align
+    (across, cell_valign(e.sheet.tables.cells[number - 1].pr))
+}
+
+// ---------- properties
+
+/// One side of a margins element, `usual` when it does not say.
+pub fn margin_of(margins: str, side: str, usual: u64) -> u64 {
+    let element = child(margins, side)
+    if element.is_empty() { return usual }
+    attr_u64(element, "w") ?? usual
+}
+
+pub fn Editor.table_props(e: Editor) -> TableProps {
+    let props = TableProps {}
+    let number = e.cell(e.caret.para)
+    if number == 0 { return props }
+    let cell = number - 1
+    let table = e.sheet.tables.cells[cell].table
+    let pr = e.sheet.tables.list[table].pr.clone()
+    let (height, _) = row_height(e.sheet.tables.rows[e.sheet.tables.cells[cell].row])
+    props.row_height = height
+    props.column_width = span_of(e.sheet.tables.list[table].grid, e.sheet.tables.cells[cell].col, e.sheet.tables.cells[cell].span)
+    let margins = child(pr, "tblCellMar")
+    props.left = margin_of(margins, "left", 108)
+    props.right = margin_of(margins, "right", 108)
+    props.top = margin_of(margins, "top", 0)
+    props.bottom = margin_of(margins, "bottom", 0)
+    let jc = attr_of(child(pr, "jc"), "val") ?? ""
+    props.align = if jc == "center" { CENTER } else if jc == "right" || jc == "end" { RIGHT } else { LEFT }
+    props
+}
+
+priv fn margin_element(side: str, w: u64) -> str { "<w:${side} w:w=\"${w}\" w:type=\"dxa\"/>" }
+
+/// Sets what differs from `table_props`, as one step: the height of the picked rows, the
+/// width of the picked columns, the table's cell margins and where it stands.
+pub fn Editor.set_table_props(mut e: Editor, wanted: TableProps) {
+    let had = e.table_props()
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let picked = e.picked_slots(open)
+    e.checkpoint(false)
+    if wanted.row_height != had.row_height {
+        let starts = row_starts(open.slots)
+        for r in 0..starts.len() - 1 {
+            let any = false
+            for i in starts[r]..starts[r + 1] {
+                if picked[i] { any = true }
+            }
+            if !any { continue }
+            let old = open.slots[starts[r]].row
+            let id = e.sheet.tables.rows.len()
+            e.sheet.tables.rows.push(with_height(e.sheet.tables.rows[old], wanted.row_height))
+            for i in starts[r]..starts[r + 1] { open.slots[i].row = id }
+        }
+    }
+    if wanted.left != had.left || wanted.right != had.right || wanted.top != had.top || wanted.bottom != had.bottom {
+        let inside = ""
+        if wanted.top != 0 { inside.push(margin_element("top", wanted.top)) }
+        inside.push(margin_element("left", wanted.left))
+        if wanted.bottom != 0 { inside.push(margin_element("bottom", wanted.bottom)) }
+        inside.push(margin_element("right", wanted.right))
+        open.pr = with_ordered(open.pr, "tblPr", "tblCellMar", "<w:tblCellMar>${inside}</w:tblCellMar>", TABLE_ORDER)
+    }
+    if wanted.align != had.align {
+        let element = if wanted.align == CENTER { "<w:jc w:val=\"center\"/>" } else if wanted.align == RIGHT { "<w:jc w:val=\"right\"/>" } else { "" }
+        open.pr = with_ordered(open.pr, "tblPr", "jc", element, TABLE_ORDER)
+    }
+    let resized = wanted.column_width != had.column_width && wanted.column_width >= 240
+    if resized {
+        for i in 0..open.slots.len() {
+            if !picked[i] { continue }
+            let span = open.slots[i].span
+            for c in 0..span {
+                let col = open.slots[i].col + c
+                if col < open.grid.len() { open.grid[col] = wanted.column_width / span }
+            }
+        }
+    }
+    e.relay(mut open, !resized)
+}
+
+// ---------- AutoFit
+
+/// Gives every cell the width its columns have: as a width, as a share of the table, or
+/// left to the text.
+priv fn restate_widths(mut open: OpenTable, kind: str) {
+    let total = span_of(open.grid, 0, open.grid.len())
+    for i in 0..open.slots.len() {
+        let width = span_of(open.grid, open.slots[i].col, open.slots[i].span)
+        let value = if kind == "auto" { 0 } else if kind == "pct" && total > 0 { width * 5000 / total } else { width }
+        open.slots[i].pr = with_ordered(open.slots[i].pr, "tcPr", "tcW", "<w:tcW w:w=\"${value}\" w:type=\"${kind}\"/>", CELL_ORDER)
+    }
+}
+
+/// The columns for text that takes at least `least` and at most `most` in each, in `room`.
+pub fn autofit_grid(least: Vec<u64>, most: Vec<u64>, room: u64) -> Vec<u64> {
+    let low = span_of(least, 0, least.len())
+    let high = span_of(most, 0, most.len())
+    if high <= room { return most.clone() }
+    if low >= room { return least.clone() }
+    let out: Vec<u64> = []
+    let seen: u64 = 0
+    let used: u64 = 0
+    for i in 0..least.len() {
+        seen += most[i] - least[i]
+        let upto = (room - low) * seen / (high - low)
+        out.push(least[i] + upto - used)
+        used = upto
+    }
+    out
+}
+
+/// AutoFit Contents, with the least and the most each column's text asks for and the width
+/// of the line.
+pub fn Editor.autofit_contents(mut e: Editor, least: Vec<u64>, most: Vec<u64>, room: u64) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    if least.len() != open.grid.len() || most.len() != open.grid.len() { return }
+    e.checkpoint(false)
+    open.grid = autofit_grid(least, most, room)
+    open.pr = with_ordered(open.pr, "tblPr", "tblW", "<w:tblW w:w=\"0\" w:type=\"auto\"/>", TABLE_ORDER)
+    open.pr = with_ordered(open.pr, "tblPr", "tblLayout", "", TABLE_ORDER)
+    restate_widths(mut open, "auto")
+    e.relay(mut open, true)
+}
+
+/// AutoFit Window: the table takes the width of the line, its columns in the same shares.
+pub fn Editor.autofit_window(mut e: Editor, room: u64) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint(false)
+    open.grid = fitted(open.grid, room)
+    open.pr = with_ordered(open.pr, "tblPr", "tblW", "<w:tblW w:w=\"5000\" w:type=\"pct\"/>", TABLE_ORDER)
+    open.pr = with_ordered(open.pr, "tblPr", "tblLayout", "", TABLE_ORDER)
+    restate_widths(mut open, "pct")
+    e.relay(mut open, true)
+}
+
+/// Fixed Column Width: the columns stay as they are whatever is typed.
+pub fn Editor.autofit_fixed(mut e: Editor) {
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    e.checkpoint(false)
+    open.pr = with_ordered(open.pr, "tblPr", "tblLayout", "<w:tblLayout w:type=\"fixed\"/>", TABLE_ORDER)
+    restate_widths(mut open, "dxa")
+    e.relay(mut open, true)
+}
+
+/// Makes the selected columns equally wide, or with no block selected all of them.
+pub fn Editor.distribute_columns(mut e: Editor) {
+    let block = e.block()
+    let .Some(open) = e.open_table(e.caret.para) else { return }
+    let lo: u64 = 0
+    let hi = open.grid.len()
+    if block is .Some(b) && b.hi > b.lo + 1 && b.hi <= hi {
+        lo = b.lo
+        hi = b.hi
+    }
+    if hi <= lo { return }
+    e.checkpoint(false)
+    let even = even_grid(span_of(open.grid, lo, hi - lo), hi - lo)
+    for i in lo..hi { open.grid[i] = even[i - lo] }
+    e.relay(mut open, false)
+}

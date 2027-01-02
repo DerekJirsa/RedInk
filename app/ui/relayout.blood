@@ -47,8 +47,12 @@ priv fn page_view(mut v: ui.View<Msg>, text: Rich, fonts: Vec<Family>, page: Geo
     let none: Vec<Drawn> = []
     let seated = seat_pages(plan, page, text, looks, inks, widths, mut lines, mut drawn, mut none, true)
     let Seated { leaves, boxes, fills } = move seated
+    let (probe, probe_inks) = number_probe(text, fonts)
+    add_measured(mut v, mut widths, probe, probe_inks)
+    number_lines(plan, looks, mut lines, pen_at(probe, probe_inks, 0, 0, 1, 0.0, Tabs {}, widths))
+    let digits = probe_inks[0][0]
     let stories: Vec<Laid> = []
-    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: move leaves, words: word_count(without_deletions(text)), modified: false, stories: move stories }
+    PageView { floats: move drawn, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, digits: digits, borders: plan.borders.clone(), page: page, leaves: move leaves, words: word_count(without_deletions(text)), modified: false, stories: move stories }
 }
 
 /// How far down its page a header or footer starts.
@@ -85,7 +89,7 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
     for n in 0..plan.shown.len() {
         for i in 0..STORIES {
             let at = plan.shown[n].slots[i]
-            stories.push(lay_story(heads.stories[at].text, plan.pages[n], s.fonts, digits, body.widths))
+            stories.push(lay_furniture(heads.stories[at].text, plan.pages[n], s.fonts, digits, body.widths))
         }
         sections.push(Shown { slots: plan.shown[n].slots.clone(), title_page: plan.shown[n].title_page, number_style: plan.shown[n].number_style.clone() })
     }
@@ -100,6 +104,9 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
         s.laid = []
         s.laid.push(move text)
         s.laid_fonts = s.fonts.len()
+    } else if s.boxing != 0 {
+        s.laid = []
+        box_view(mut s, mut v, move body, move stories, move sections, modified)
     } else {
         // The header or footer is what is edited: its lines are placed on one page.
         let at = s.part - 1
@@ -116,7 +123,7 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
         let edited = page_view(mut v, story, s.fonts, leaf.geo, alone, mut none, all, mut own)
         // The body's rows are set aside with its view; the next layout makes them anew.
         s.laid = []
-        let shown = lay_story(s.ed.rich(), leaf.geo, s.fonts, digits, edited.widths)
+        let shown = lay_furniture(s.ed.rich(), leaf.geo, s.fonts, digits, edited.widths)
         let (dx, dy) = moved_by(body.leaves, page, s.part_page, true)
         // Down the page by that page's own height.
         let down = story_top(heads, at, shown.height, leaf.geo) - leaf.geo.top + dy
@@ -139,8 +146,62 @@ fn relayout(mut s: State, mut v: ui.View<Msg>) {
         let Laid { lines, inks, marks, boxes, fills, height: _ } = move shown
         let widths = measure_widths(mut v, s.ed.paragraphs, inks)
         let floats: Vec<Drawn> = []
-        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories, sections: move sections }
+        s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move boxes, fills: move fills, widths: move widths, digits: body.digits, borders: body.borders.clone(), page: page, leaves: body.leaves.clone(), words: words, modified: modified, stories: move stories, sections: move sections }
         s.behind = move body
     }
     s.stale = false
+}
+
+/// A text box is what is edited: its lines are placed where the box stands, and the body
+/// behind shows the box without them.
+priv fn box_view(mut s: State, mut v: ui.View<Msg>, move body: PageView, move stories: Vec<Laid>, move sections: Vec<Shown>, modified: bool) {
+    let page = body.page
+    let found: Option<u64> = .None
+    for i in 0..body.floats.len() {
+        if body.floats[i].shape == s.boxing { found = .Some(i) }
+    }
+    let box = if found is .Some(i) { body.floats[i].clone() } else { Drawn {} }
+    if found is .Some(i) {
+        // Typed in level, as Word does even for a turned box.
+        let shown = body.floats[i].clone()
+        if shown.turn != 0 {
+            shown.x = shown.flat_x
+            shown.y = shown.flat_y
+            shown.cx = shown.flat_w
+            shown.cy = shown.flat_h
+            shown.turn = 0
+            if shown.figure is .Some(figure) {
+                let level = figure.clone()
+                level.rot = 0
+                shown.figure = .Some(move level)
+            }
+        }
+        shown.lines = []
+        shown.marks = []
+        shown.paragraphs = []
+        shown.inks = []
+        body.floats[i] = move shown
+    }
+    let level_x = if box.turn != 0 { box.flat_x } else { box.x }
+    let level_y = if box.turn != 0 { box.flat_y } else { box.y }
+    let wide = if box.turn != 0 { box.flat_w } else { box.cx }
+    let tall = if box.turn != 0 { box.flat_h } else { box.cy }
+    let (side, above, room) = box_room(wide)
+    let inside = page
+    inside.text_w = room
+    let shown = lay_furniture(s.ed.rich(), inside, s.fonts, 1, body.widths)
+    for i in 0..shown.lines.len() {
+        shown.lines[i].page = box.page
+        shown.lines[i].cell_x += level_x + side
+        shown.lines[i].y += level_y + above
+    }
+    let Laid { lines, inks, marks, boxes: _, fills: _, height: _ } = move shown
+    if box.figure is .Some(figure) { dress_box(figure, mut inks, mut lines, level_y, tall) }
+    let widths = measure_widths(mut v, s.ed.paragraphs, inks)
+    let floats: Vec<Drawn> = []
+    let cells: Vec<CellBox> = []
+    let patched: Vec<Patch> = []
+    s.view = PageView { floats: move floats, lines: move lines, inks: move inks, marks: move marks, boxes: move cells, fills: move patched, widths: move widths, digits: body.digits, borders: body.borders.clone(), page: page, leaves: body.leaves.clone(), words: body.words, modified: modified, stories: move stories, sections: move sections }
+    s.part_page = box.page
+    s.behind = move body
 }

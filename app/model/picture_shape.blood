@@ -34,12 +34,48 @@ pub struct PicLook {
     pub more_t: i64 = 0,
     pub more_r: i64 = 0,
     pub more_b: i64 = 0,
+    /// `wp:extent`, the size before any turn, in EMU.
+    pub wide: u64 = 0,
+    pub tall: u64 = 0,
 }
 
-/// Clockwise quarter turns. Any other angle is kept in the file and shown unturned.
+/// Clockwise quarter turns, 0 for an angle between them.
 pub fn quarter_turns(look: PicLook) -> u64 { if look.rot % QUARTER == 0 { (look.rot / QUARTER) % 4 } else { 0 } }
 
 pub fn lies_down(look: PicLook) -> bool { quarter_turns(look) % 2 == 1 }
+
+/// An angle that is not a whole number of quarter turns.
+pub fn free_turn(rot: u64) -> bool { rot % QUARTER != 0 }
+
+/// The box round it differs from its own: it is neither level nor upside down.
+pub fn leans(rot: u64) -> bool { rot % (QUARTER * 2) != 0 }
+
+pub fn turn_radians(rot: u64) -> f32 { (rot % WHOLE).to_f64().to_f32() / 60000.0 * 3.14159265 / 180.0 }
+
+priv fn positive(n: f32) -> f32 { if n < 0.0 { 0.0 - n } else { n } }
+
+/// The level box round something `w` by `h` turned to `rot`. The middle stays.
+pub fn turned_box(rot: u64, w: f32, h: f32) -> (f32, f32) {
+    if !free_turn(rot) { return if leans(rot) { (h, w) } else { (w, h) } }
+    let c = positive(std.f32.cos(turn_radians(rot)))
+    let s = positive(std.f32.sin(turn_radians(rot)))
+    (w * c + h * s, w * s + h * c)
+}
+
+/// The size before the turn of what now has a box `w` by `h`. At a free angle it keeps its
+/// proportions, and grows by whichever side of the box changed more.
+pub fn unturned_size(look: PicLook, w: f32, h: f32) -> (f32, f32) {
+    if !leans(look.rot) { return (w, h) }
+    if !free_turn(look.rot) { return (h, w) }
+    let wide = look.wide.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+    let tall = look.tall.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+    let (bw, bh) = turned_box(look.rot, wide, tall)
+    if bw <= 0.0 || bh <= 0.0 { return (w, h) }
+    let across = w / bw
+    let down = h / bh
+    let k = if positive(across - 1.0) >= positive(down - 1.0) { across } else { down }
+    (wide * k, tall * k)
+}
 
 /// What tells two looks apart.
 pub fn look_key(look: PicLook) -> str {
@@ -56,6 +92,11 @@ priv fn drawing_number(value: str) -> i64 {
     if found > 1000000000 { return 0 }
     let n = found.to_i64()
     if minus { 0 - n } else { n }
+}
+
+priv fn extent_length(value: str) -> u64 {
+    let n = drawing_number(value)
+    if n > 0 { n.to_u64() } else { 0 }
 }
 
 /// The value of ` key="` in a start tag, "" when it is not there.
@@ -105,7 +146,9 @@ pub fn pic_look(drawing: str) -> PicLook {
     let more = start_tag(drawing, "wp:effectExtent")
     let angle = drawing_number(tag_value(turn, "rot"))
     let rot = if angle >= 0 { angle.to_u64() % WHOLE } else { (WHOLE - (0 - angle).to_u64() % WHOLE) % WHOLE }
+    let extent = start_tag(drawing, "wp:extent")
     PicLook {
+        wide: extent_length(tag_value(extent, "cx")), tall: extent_length(tag_value(extent, "cy")),
         crop_l: crop_side(crop, "l"), crop_t: crop_side(crop, "t"), crop_r: crop_side(crop, "r"), crop_b: crop_side(crop, "b"),
         rot: rot, flip_h: is_on(tag_value(turn, "flipH")), flip_v: is_on(tag_value(turn, "flipV")),
         inline: drawing.contains("<wp:inline"),
@@ -124,7 +167,7 @@ priv fn grown(size: u64, by: i64) -> u64 {
 /// The room an inline picture takes in its line. Word lays out its unturned size and
 /// `wp:effectExtent`.
 pub fn box_size(look: PicLook, cx: u64, cy: u64) -> (u64, u64) {
-    if !lies_down(look) { return (cx, cy) }
+    if !leans(look.rot) { return (cx, cy) }
     (grown(cx, look.more_l + look.more_r), grown(cy, look.more_t + look.more_b))
 }
 
@@ -158,7 +201,14 @@ pub fn with_room(drawing: str) -> str {
     let cy = drawing_number(tag_value(extent, "cy"))
     let across: i64 = 0
     let down: i64 = 0
-    if lies_down(pic_look(drawing)) {
+    let rot = pic_look(drawing).rot
+    if free_turn(rot) {
+        let (bw, bh) = turned_box(rot, cx.to_f64().to_f32(), cy.to_f64().to_f32())
+        let more_w = (bw - cx.to_f64().to_f32()) / 2.0
+        let more_h = (bh - cy.to_f64().to_f32()) / 2.0
+        if more_w > 0.0 { across = more_w.to_f64().to_i64() }
+        if more_h > 0.0 { down = more_h.to_f64().to_i64() }
+    } else if leans(rot) {
         if cy > cx { across = (cy - cx) / 2 }
         if cx > cy { down = (cx - cy) / 2 }
     }
@@ -281,6 +331,7 @@ pub fn reflowed(drawing: str, flow: u8, across: i64, down: i64) -> Option<str> {
 /// The image as it shows: cropped, flipped and turned. An inline picture that lies down
 /// gets clear room round it, so that it fills the room its line gives it.
 pub fn baked(move full: image.Image, look: PicLook, cx: u64, cy: u64) -> image.Image {
+    if free_turn(look.rot) { return tilted(move full, look) }
     let turns = quarter_turns(look)
     let cropped = look.crop_l != 0 || look.crop_t != 0 || look.crop_r != 0 || look.crop_b != 0
     if turns == 0 && !cropped && !look.flip_h && !look.flip_v { return move full }
@@ -331,6 +382,76 @@ pub fn baked(move full: image.Image, look: PicLook, cx: u64, cy: u64) -> image.I
             if look.flip_v { sy = ch - 1 - sy }
             let at = ((y0 + sy) * w + x0 + sx) * 4
             for c in 0..4u64 { pixels.push(full.pixels[at + c]) }
+        }
+    }
+    image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels: move pixels }
+}
+
+/// The longest side of a picture resampled at an angle.
+priv const TILTED_MOST: f32 = 2000.0
+
+/// The image cropped, flipped and turned to a free angle in the proportions it is shown
+/// in, on a clear canvas the size of the box round it. Edges are smoothed with four
+/// samples a pixel.
+priv fn tilted(move full: image.Image, look: PicLook) -> image.Image {
+    let w = full.w.to_u64()
+    let h = full.h.to_u64()
+    let x0 = w * look.crop_l / CROP_ALL
+    let y0 = h * look.crop_t / CROP_ALL
+    let cut_r = w * look.crop_r / CROP_ALL
+    let cut_b = h * look.crop_b / CROP_ALL
+    if x0 + cut_r >= w || y0 + cut_b >= h { return move full }
+    let cw = w - x0 - cut_r
+    let ch = h - y0 - cut_b
+    let fw = cw.to_f64().to_f32()
+    let fh = ch.to_f64().to_f32()
+    let dw = if look.wide > 0 { look.wide.to_f64().to_f32() } else { fw }
+    let dh = if look.tall > 0 { look.tall.to_f64().to_f32() } else { fh }
+    // Pixels for each unit of the shown size: as fine as the image is, within reason.
+    let scale = if fw / dw > fh / dh { fw / dw } else { fh / dh }
+    let (bw, bh) = turned_box(look.rot, dw * scale, dh * scale)
+    let long = if bw > bh { bw } else { bh }
+    if long > TILTED_MOST { scale = scale * TILTED_MOST / long }
+    let pw = dw * scale
+    let ph = dh * scale
+    let (tw, th) = turned_box(look.rot, pw, ph)
+    let ow = (tw + 0.999).to_f64().to_u64()
+    let oh = (th + 0.999).to_f64().to_u64()
+    if ow == 0 || oh == 0 { return move full }
+    let c = std.f32.cos(turn_radians(look.rot))
+    let s = std.f32.sin(turn_radians(look.rot))
+    let pixels: Vec<u8> = []
+    let offsets: [f32; 4] = [0.25, 0.75, 0.25, 0.75]
+    let downs: [f32; 4] = [0.25, 0.25, 0.75, 0.75]
+    for y in 0..oh {
+        for x in 0..ow {
+            let red: u64 = 0
+            let green: u64 = 0
+            let blue: u64 = 0
+            let alpha: u64 = 0
+            for k in 0..4u64 {
+                let u = x.to_f64().to_f32() + offsets[k] - ow.to_f64().to_f32() / 2.0
+                let v = y.to_f64().to_f32() + downs[k] - oh.to_f64().to_f32() / 2.0
+                // Back from the turned picture to the level one.
+                let fx = (c * u + s * v) / pw + 0.5
+                let fy = (c * v - s * u) / ph + 0.5
+                if fx < 0.0 || fx >= 1.0 || fy < 0.0 || fy >= 1.0 { continue }
+                let sx = ((if look.flip_h { 1.0 - fx } else { fx }) * fw).to_f64().to_u64()
+                let sy = ((if look.flip_v { 1.0 - fy } else { fy }) * fh).to_f64().to_u64()
+                if sx >= cw { sx = cw - 1 }
+                if sy >= ch { sy = ch - 1 }
+                let at = ((y0 + sy) * w + x0 + sx) * 4
+                let a = full.pixels[at + 3].to_u64()
+                red += full.pixels[at].to_u64() * a
+                green += full.pixels[at + 1].to_u64() * a
+                blue += full.pixels[at + 2].to_u64() * a
+                alpha += a
+            }
+            let by = if alpha > 0 { alpha } else { 1 }
+            pixels.push((red / by % 256).to_u32().to_u8())
+            pixels.push((green / by % 256).to_u32().to_u8())
+            pixels.push((blue / by % 256).to_u32().to_u8())
+            pixels.push((alpha / 4 % 256).to_u32().to_u8())
         }
     }
     image.Image { w: ow.to_u32(), h: oh.to_u32(), pixels: move pixels }

@@ -12,6 +12,12 @@ pub const GRAB_COLUMN: u8 = 10
 pub const GRAB_ROW: u8 = 11
 /// A new shape being dragged out.
 pub const GRAB_NEW: u8 = 12
+/// The handle above a picked object that turns it.
+pub const GRAB_TURN: u8 = 13
+/// A double click in a text box or shape, to type in it.
+pub const GRAB_TYPE: u8 = 14
+/// How far above the box that handle stands.
+pub const TURN_HANDLE: f32 = 24.0
 
 /// The smallest a picture is dragged to.
 priv const LEAST_SIDE: f32 = 8.0
@@ -31,6 +37,7 @@ priv fn apart(a: f32, b: f32) -> f32 { if a > b { a - b } else { b - a } }
 /// What a picture of `area` becomes when `grab` is dragged by (`dx`, `dy`). A corner keeps
 /// the proportions; a side changes one length.
 pub fn dragged(area: Area, grab: u8, dx: f32, dy: f32) -> Area {
+    if grab == GRAB_TURN { return area }
     if grab == GRAB_BODY { return Area { x: area.x + dx, y: area.y + dy, w: area.w, h: area.h } }
     let sx: f32 = if grab == 1u8 || grab == 7u8 || grab == 8u8 { 0.0 - 1.0 } else if grab >= 3u8 && grab <= 5u8 { 1.0 } else { 0.0 }
     let sy: f32 = if grab >= 1u8 && grab <= 3u8 { 0.0 - 1.0 } else if grab >= 5u8 && grab <= 7u8 { 1.0 } else { 0.0 }
@@ -58,6 +65,22 @@ pub fn grab_at(area: Area, x: f32, y: f32, near: f32) -> u8 {
         if apart(x, area.x + area.w * xs[i]) <= near && apart(y, area.y + area.h * ys[i]) <= near { return i.to_u32().to_u8() + 1u8 }
     }
     if x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h { GRAB_BODY } else { GRAB_NONE }
+}
+
+/// The angle at which the handle points from the middle of `area` to (`x`, `y`), in
+/// 60000ths of a degree: whole degrees, and drawn to every eighth of a turn when near.
+pub fn turn_toward(area: Area, x: f32, y: f32) -> u64 {
+    let dx = x - (area.x + area.w / 2.0)
+    let dy = y - (area.y + area.h / 2.0)
+    if dx == 0.0 && dy == 0.0 { return 0 }
+    // The handle points up when nothing is turned.
+    let degrees = std.f32.atan2(dx, 0.0 - dy) * 180.0 / 3.14159265
+    if degrees < 0.0 { degrees += 360.0 }
+    let whole = (degrees + 0.5).to_f64().to_u64()
+    let off = whole % 45
+    if off <= 3 { whole -= off }
+    if off >= 42 { whole += 45 - off }
+    whole % 360 * 60000
 }
 
 // ---------- the XML
@@ -131,19 +154,24 @@ pub fn Editor.resize_picture(mut e: Editor, at: Pos, w: f32, h: f32) {
     let look = e.sheet.pictures[n - 1].look
     let (wide, tall) = (w, h)
     // A turned picture's box is not its size: both lengths go by as much as the box did.
-    if lies_down(look) {
+    if free_turn(look.rot) {
+        let (uw, uh) = unturned_size(look, w, h)
+        wide = uw
+        tall = uh
+    } else if lies_down(look) {
         let (bw, bh) = box_size(look, e.sheet.pictures[n - 1].cx, e.sheet.pictures[n - 1].cy)
         let across = w * per / bw.to_f64().to_f32()
         let down = h * per / bh.to_f64().to_f32()
         wide = e.sheet.pictures[n - 1].cx.to_f64().to_f32() / per * down
         tall = e.sheet.pictures[n - 1].cy.to_f64().to_f32() / per * across
     }
-    let next_xml = if old.is_empty() { "" } else if lies_down(look) { with_room(resized_xml(old, wide, tall)) } else { resized_xml(old, wide, tall) }
+    let next_xml = if old.is_empty() { "" } else if leans(look.rot) { with_room(resized_xml(old, wide, tall)) } else { resized_xml(old, wide, tall) }
     let picture = Picture {
         cx: (wide * per).to_f64().to_u64(),
         cy: (tall * per).to_f64().to_u64(),
         rid: e.sheet.pictures[n - 1].rid.clone(),
         data: e.sheet.pictures[n - 1].data.clone(),
+        source: e.sheet.pictures[n - 1].source.clone(),
         look: pic_look(next_xml),
         xml: move next_xml,
     }
@@ -226,8 +254,9 @@ pub fn Editor.reshape_float(mut e: Editor, n: u64, w: f32, h: f32, h_off: f32, v
     let .Some((p, runs, r)) = e.float_run(n) else { return 0 }
     if para >= e.paragraphs.len() { return 0 }
     let look = pic_look(runs[r])
-    // `w` and `h` are what shows; a picture that lies down is stored the other way up.
-    let sized = if lies_down(look) { with_room(resized_xml(runs[r], h, w)) } else { resized_xml(runs[r], w, h) }
+    // `w` and `h` are the box that shows; what is turned is stored at its own size.
+    let (uw, uh) = unturned_size(look, w, h)
+    let sized = if leans(look.rot) { with_room(resized_xml(runs[r], uw, uh)) } else { resized_xml(runs[r], w, h) }
     let run = moved_xml(sized, h_off, v_off)
     e.checkpoint(false)
     if para == p {
@@ -294,6 +323,13 @@ pub fn inline_area(s: State, at: Pos) -> Option<Area> {
 
 /// What the pointer does to a picture: `stage` 1 takes hold, 2 moves, 3 lets go.
 pub fn shape_pointer(mut s: State, grab: u8, stage: u8, x: f32, y: f32, float: u64, at: Pos) {
+    if grab == GRAB_TYPE {
+        s.shaping = GRAB_NONE
+        enter_box(mut s, if float != 0 { float } else { s.picked })
+        return
+    }
+    // A second click on a picked text box types in it.
+    if stage == 1u8 { s.repick = grab == GRAB_BODY && float != 0 && s.picked == float }
     if stage == 1u8 && grab == GRAB_NEW {
         s.picked = 0
         s.shaping = grab
@@ -340,7 +376,11 @@ pub fn shape_pointer(mut s: State, grab: u8, stage: u8, x: f32, y: f32, float: u
     s.shape_to = Area { x: x, y: y }
     if stage == 2u8 { return }
     // A click picks and changes nothing.
-    if apart(x, s.shape_from.x) >= 3.0 || apart(y, s.shape_from.y) >= 3.0 { finish_shape(mut s, at) }
+    if apart(x, s.shape_from.x) >= 3.0 || apart(y, s.shape_from.y) >= 3.0 {
+        finish_shape(mut s, at)
+    } else if s.repick && s.ed.box_of(s.picked) is .Some(_) {
+        enter_box(mut s, s.picked)
+    }
     s.shaping = GRAB_NONE
 }
 
@@ -366,6 +406,10 @@ pub fn finish_shape(mut s: State, drop: Pos) {
         return
     }
     let .Some(area) = shape_area(s) else { return }
+    if s.shaping == GRAB_TURN {
+        picture_do(mut s, PictureAct.Turn { to: turn_toward(area, s.shape_to.x, s.shape_to.y) })
+        return
+    }
     let next = dragged(area, s.shaping, dx, dy)
     s.stale = true
     if s.picked == 0 {
@@ -403,9 +447,10 @@ pub fn finish_shape(mut s: State, drop: Pos) {
     bare.v_align = ""
     bare.v_off = 0.0
     // What lies down leans from its unturned corner by the new size.
-    if lies_down(bare.look) {
-        bare.shift_x = (next.h - next.w) / 2.0
-        bare.shift_y = (next.w - next.h) / 2.0
+    if leans(bare.look.rot) {
+        let (uw, uh) = unturned_size(bare.look, next.w, next.h)
+        bare.shift_x = (uw - next.w) / 2.0
+        bare.shift_y = (uh - next.h) / 2.0
     }
     let (base_x, base_y) = float_place(bare, page, 0.0)
     let v_off = y - base_y

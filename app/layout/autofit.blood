@@ -1,0 +1,59 @@
+namespace redink
+
+// How wide the text of a table's columns is, for AutoFit Contents
+// (docs/evidence/experiment_table_design.ps1): a column is at most as wide as its longest
+// line and at least as wide as its longest word, with the cell's margins and a border.
+
+/// A border of half a point, in twentieths of a point.
+priv const EDGE_TWIPS: u64 = 10
+
+priv fn twips_up(px: f32) -> u64 {
+    if px <= 0.0 { return 0 }
+    (px * 15.0 + 0.999).to_f64().to_i64().to_u64()
+}
+
+/// The least and the most each of the `columns` of the table in the paragraphs `from..to`
+/// asks for. Only cells of one column say; a column with none keeps `grid`'s width.
+pub fn column_needs(text: Rich, looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, from: u64, to: u64, grid: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let least: Vec<u64> = []
+    let most: Vec<u64> = []
+    for _ in 0..grid.len() {
+        least.push(0)
+        most.push(0)
+    }
+    for p in from..to {
+        let cell = text.cell_of(p) - 1
+        let col = text.sheet.tables.cells[cell].col
+        if text.sheet.tables.cells[cell].span != 1 || col >= grid.len() { continue }
+        let look = looks[p]
+        let line = text.paragraphs[p]
+        let around = look.pad_l + look.pad_r + look.right
+        let longest: f32 = 0.0
+        let widest: f32 = 0.0
+        let start: u64 = 0
+        let word: u64 = 0
+        for k in 0..line.len() + 1 {
+            let byte = if k < line.len() { line.byte(k) } else { 10u8 }
+            if byte == ' ' || byte == '\t' || byte == '\n' {
+                if k > word { widest = larger(widest, pen_at(text.paragraphs, inks, p, word, k, 0.0, Tabs {}, w) + look.left) }
+                word = k + 1
+            }
+            if byte == '\n' {
+                let begins = look.left + if start == 0 { look.first } else { 0.0 }
+                longest = larger(longest, pen_at(text.paragraphs, inks, p, start, k, begins, look.tabs, w))
+                start = k + 1
+            }
+        }
+        let low = twips_up(widest + around) + EDGE_TWIPS
+        let high = twips_up(larger(longest, widest) + around) + EDGE_TWIPS
+        if low > least[col] { least[col] = low }
+        if high > most[col] { most[col] = high }
+    }
+    for c in 0..grid.len() {
+        if most[c] == 0 {
+            least[c] = grid[c]
+            most[c] = grid[c]
+        }
+    }
+    (least, most)
+}

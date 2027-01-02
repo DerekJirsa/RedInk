@@ -63,18 +63,130 @@ priv fn screen_image(data: [u8]) -> Option<image.Image> {
     }
 }
 
+/// The picture as the window takes it, none when it cannot be read.
+priv fn uploaded(picture: Picture, mut sh: ui.Window) -> ui.ImageId needs { ui.WindowHost } {
+    if screen_image(picture.data.view_of()) is .Some(small) {
+        let ready = baked(move small, picture.look, picture.cx, picture.cy)
+        return sh.upload_image(ready.pixels.view_of(), ready.w.to_u64(), ready.h.to_u64())
+    }
+    ui.ImageId.none()
+}
+
+/// Uploads those of `pictures`, drawn while something else is being edited.
+priv fn upload_others(mut s: State, pictures: Vec<Picture>, mut sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..pictures.len() {
+        let key = image_key(pictures[i])
+        if s.other_keys.contains(key.clone()) { continue }
+        let id = uploaded(pictures[i], mut sh)
+        s.other_textures.push(id)
+        s.other_keys.push(move key)
+    }
+}
+
+/// Draws the watermark anew when it or the pages have changed.
+priv fn upload_watermark(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let page = s.view.page
+    let key = if s.heads.mark.text.is_empty() { "" } else { "${s.heads.mark.xml} ${page.left} ${page.top} ${page.text_w} ${page.text_h} ${s.fonts.len()}" }
+    if key == s.mark_key { return }
+    if !s.mark_texture.is_none() { sh.release_image(s.mark_texture) }
+    s.mark_texture = ui.ImageId.none()
+    let alpha: u64 = if s.heads.mark.faded { 128 } else { 255 }
+    let picture = watermark_raster(watermark_outline(s.heads.mark, page, s.fonts), s.heads.mark.color, alpha)
+    if picture.w > 0 {
+        s.mark_texture = sh.upload_image(picture.pixels.view_of(), picture.w, picture.h)
+        s.mark_x = picture.x
+        s.mark_y = picture.y
+        s.mark_w = picture.w.to_f64().to_f32()
+        s.mark_h = picture.h.to_f64().to_f32()
+    }
+    s.mark_key = move key
+}
+
+/// Draws anew the letters of turned text boxes that have changed, and drops the rest.
+priv fn upload_spun(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    // Only the turned ones are copied: this runs with every frame.
+    let count = if s.part == 0 { s.view.floats.len() } else { s.behind.floats.len() }
+    let turned: Vec<(u64, Drawn)> = []
+    for i in 0..count {
+        let spins = if s.part == 0 { s.view.floats[i].turn != 0 && !s.view.floats[i].paragraphs.is_empty() } else { s.behind.floats[i].turn != 0 && !s.behind.floats[i].paragraphs.is_empty() }
+        if spins { turned.push((i, if s.part == 0 { s.view.floats[i].clone() } else { s.behind.floats[i].clone() })) }
+    }
+    if turned.is_empty() && s.spun.is_empty() { return }
+    let z = s.zoom.to_u64().to_f64().to_f32() / 100.0
+    let automatic: u32 = if s.dark_paper() { 0xE8E8E8u32 } else { 0u32 }
+    let kept: Vec<Spun> = []
+    for n in 0..turned.len() {
+        let i = turned[n].0
+        let d = turned[n].1.clone()
+        let key = "${d.text_mark} ${d.turn} ${d.flat_x} ${d.flat_y} ${d.flat_w} ${d.flat_h} ${z} ${automatic} ${s.fonts.len()}"
+        let found = false
+        for k in 0..s.spun.len() {
+            if s.spun[k].float != i || s.spun[k].key != key { continue }
+            found = true
+            let had = s.spun[k].clone()
+            kept.push(move had)
+        }
+        if found { continue }
+        let inked = text_outlines(d, automatic, s.view.widths, s.fonts)
+        let mid_x = d.x + d.cx / 2.0
+        let mid_y = d.y + d.cy / 2.0
+        for c in 0..inked.len() {
+            let picture = watermark_raster(turned_outline(inked[c].shape, d.turn, mid_x, mid_y, z), inked[c].color, 255)
+            if picture.w == 0 { continue }
+            let id = sh.upload_image(picture.pixels.view_of(), picture.w, picture.h)
+            kept.push(Spun { float: i, key: key.clone(), id: id, x: picture.x, y: picture.y, w: picture.w.to_f64().to_f32(), h: picture.h.to_f64().to_f32() })
+        }
+    }
+    for k in 0..s.spun.len() {
+        let stays = false
+        for n in 0..kept.len() {
+            if kept[n].id == s.spun[k].id { stays = true }
+        }
+        if !stays && !s.spun[k].id.is_none() { sh.release_image(s.spun[k].id) }
+    }
+    s.spun = move kept
+}
+
+/// Draws the charts and diagrams that have no picture yet.
+priv fn draw_charts(mut s: State) {
+    if s.fonts.is_empty() { return }
+    for i in 0..s.ed.sheet.pictures.len() {
+        if s.ed.sheet.pictures[i].source.is_empty() || !s.ed.sheet.pictures[i].data.is_empty() { continue }
+        let wide = (s.ed.sheet.pictures[i].cx / EMU_PER_PX).to_f64().to_f32()
+        let tall = (s.ed.sheet.pictures[i].cy / EMU_PER_PX).to_f64().to_f32()
+        let source = s.ed.sheet.pictures[i].source.clone()
+        let made: Option<Vec<u8>> = .None
+        if source.contains("<dsp:drawing") {
+            made = smart_png(source, wide, tall, s.fonts)
+        } else if parse_chart(source) is .Some(data) {
+            made = chart_png(data, wide, tall, s.fonts)
+        }
+        if made is .Some(png) { s.ed.sheet.pictures[i].data = png.clone() }
+    }
+}
+
 /// Gives the window every picture it does not have yet.
 priv fn upload_pictures(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
-    // Only the body's pictures are shown.
-    if s.part != 0 { return }
+    draw_charts(mut s)
+    upload_watermark(mut s, mut sh)
+    // The gallery of icons is drawn the first time it is opened.
+    if s.menu == MENU_ICONS && s.icon_textures.is_empty() {
+        for n in 0..ICON_COUNT { s.icon_textures.push(sh.upload_image(icon_pixels(n, 48, 0xE1E1E1u32).view_of(), 48, 48)) }
+    }
+    upload_spun(mut s, mut sh)
+    for i in 0..s.heads.stories.len() {
+        if !s.heads.stories[i].used || s.part == i + 1 { continue }
+        let pictures = s.heads.stories[i].text.sheet.pictures.clone()
+        upload_others(mut s, pictures, mut sh)
+    }
+    if s.part != 0 {
+        let pictures = s.body.sheet.pictures.clone()
+        upload_others(mut s, pictures, mut sh)
+    }
     for i in 0..s.ed.sheet.pictures.len() {
-        let key = "${s.ed.sheet.pictures[i].rid} ${s.ed.sheet.pictures[i].data.len()} ${look_key(s.ed.sheet.pictures[i].look)}"
+        let key = image_key(s.ed.sheet.pictures[i])
         if i < s.texture_keys.len() && s.texture_keys[i] == key { continue }
-        let id = ui.ImageId.none()
-        if screen_image(s.ed.sheet.pictures[i].data.view_of()) is .Some(small) {
-            let ready = baked(move small, s.ed.sheet.pictures[i].look, s.ed.sheet.pictures[i].cx, s.ed.sheet.pictures[i].cy)
-            id = sh.upload_image(ready.pixels.view_of(), ready.w.to_u64(), ready.h.to_u64())
-        }
+        let id = uploaded(s.ed.sheet.pictures[i], mut sh)
         if i < s.textures.len() {
             if !s.textures[i].is_none() { sh.release_image(s.textures[i]) }
             s.textures[i] = id
@@ -107,7 +219,7 @@ priv fn recovery_dir() -> Option<str> needs { std.sys.Env } {
 }
 
 /// Runs the window while holding a recovery slot, when one can be had.
-pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom, WinClip, WinWindow } {
+pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Random, std.Unsafe, WinCom, WinClip, WinWindow, WinPrint } {
     let .Some(dir) = recovery_dir() else { return run_window("") }
     match take_slot(dir) {
         .Some(slot) => {
@@ -121,8 +233,16 @@ pub fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.s
     }
 }
 
-priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.Unsafe, WinCom, WinClip, WinWindow } {
+priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Random, std.Unsafe, WinCom, WinClip, WinWindow, WinPrint } {
     let s = blank()
+    // For the passwords set in this window.
+    if (try std.sys.Random.bytes(32)) is .Ok(random) { s.guard.seed = random.clone() }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
+        s.recent_file = "${local}/RedInk/recent.txt"
+        read_recent(mut s)
+    }
+    // A file opened from the start needs the time for its date fields.
+    s.clock = local_moment()
     // As Word does, new comments carry the Windows user's name.
     if std.sys.Env.var("USERNAME") is .Some(name) {
         if !name.is_empty() { s.author = name.clone() }
@@ -169,6 +289,7 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
         if blink != 0u32 && blink != 4294967295u32 { r.sh.every("blink", std.time.millis(blink.to_i64()), Msg.Blink) }
         if drag.is_none() { drag = new_sizing(hooked) }
         if drag.is_some() { r.sh.every("sizing", std.time.millis(8), Msg.EdgeStep) }
+        if s.guard.focus { r.sh.every("password", std.time.millis(30), Msg.FocusPassword) }
         if s.spell.left && !s.spell.off { r.sh.every("spelling", std.time.millis(30), Msg.SpellMore) }
         r.reconcile_windows()
         if !opened {
@@ -232,6 +353,12 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                                 if !follow_sizing(hooked, held) { drag = .None }
                             }
                         }
+                        .FocusPassword => {
+                            if s.guard.field is .Some(id) {
+                                sink.focus(id)
+                                s.guard.focus = false
+                            }
+                        }
                         .Clip { what, top, page } => {
                             s.menu = 0u8
                             if clipboard(mut s, what, host) is .Some(act) {
@@ -240,6 +367,20 @@ priv fn run_window(recovery: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, 
                             if page is .Some(id) { sink.focus(id) }
                         }
                         other => update(mut s, move other, mut sink),
+                    }
+                    // Printing needs Windows calls that only this loop holds.
+                    if s.printing.list {
+                        s.printing.list = false
+                        s.printing.printers = printers()
+                    }
+                    if s.printing.job is .Some(job) {
+                        let sheets = s.printing.sheets
+                        s.status = match print_sheets(job, sheets, s.fonts) {
+                            .Some(wrong) => wrong
+                            .None => "Sent to ${job.printer}"
+                        }
+                        s.printing.job = .None
+                        s.printing.sheets = PageSheets {}
                     }
                     pump = r.end_on_any(slot, move sink)
                 }

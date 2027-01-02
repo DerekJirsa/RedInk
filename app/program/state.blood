@@ -4,7 +4,7 @@ namespace redink
 
 /// The command waiting for an answer about unsaved changes.
 @derive(Copy)
-pub enum Pending { Nothing, New, Open, Close }
+pub enum Pending { Nothing, New, Open, Recent, Close }
 
 /// Spelling: what was last checked, and the menu about one word.
 pub struct SpellUi {
@@ -114,6 +114,13 @@ pub struct State {
     pub pending: Pending = Pending.Nothing,
     /// Where this window keeps its recovery copy (no ending), empty to keep none.
     pub recovery: str = "",
+    /// Where the list of recent files is kept (empty to keep none), and the list itself.
+    pub recent_file: str = "",
+    pub recent: Vec<str> = [],
+    /// The file picked from that list, waiting to be opened.
+    pub wanted: str = "",
+    pub guard: Guard = Guard {},
+    pub printing: Printing = Printing {},
     /// What the recovery copy holds, without paragraphs when there is no copy.
     pub kept: Rich,
     /// True while the copy's `.original` and `.source` are those of this document.
@@ -121,6 +128,28 @@ pub struct State {
     /// The window's copy of each picture, in registry order, and which file each is of.
     pub textures: Vec<ui.ImageId> = [],
     pub texture_keys: Vec<str> = [],
+    /// The pictures of the headers, footers and the body behind them, by what they are.
+    pub other_textures: Vec<ui.ImageId> = [],
+    pub other_keys: Vec<str> = [],
+    /// The watermark's picture, what it was made from, and where it goes on a page.
+    pub mark_texture: ui.ImageId = ui.ImageId.none(),
+    pub mark_key: str = "",
+    pub mark_x: f32 = 0.0,
+    pub mark_y: f32 = 0.0,
+    pub mark_w: f32 = 0.0,
+    pub mark_h: f32 = 0.0,
+    /// The text box being typed in, as `floats_of` numbers them, or 0. Its text is `ed`,
+    /// the body's is `body`, and `part` is `BOX_PART`.
+    pub boxing: u64 = 0,
+    /// The pointer went down on the object already picked.
+    pub repick: bool = false,
+    /// The box's paragraphs as last written back, and whether the body has a step for them.
+    pub box_held: str = "",
+    pub box_changed: bool = false,
+    /// The letters of turned text boxes, as pictures.
+    pub spun: Vec<Spun> = [],
+    /// The pictures of the Icons gallery, once it has been opened.
+    pub icon_textures: Vec<ui.ImageId> = [],
     /// The last Cut or Copy, with its formatting.
     pub copied: Fragment = Fragment {},
     /// The fonts loaded so far, and how many the window has been given.
@@ -236,11 +265,19 @@ pub fn blank() -> State {
     State { ed: Editor.open(paragraphs), saved: Rich.plain(paragraphs), kept: Rich.plain(none), view: empty_view(), heads: no_heads(), saved_heads: no_heads(), kept_heads: no_heads(), behind: empty_view() }
 }
 
+/// True when the pages are dark, so that automatic ink is drawn light.
+pub fn State.dark_paper(s: State) -> bool {
+    let color = s.ed.sheet.look.page_color
+    if color == 0u32 { return s.dark_page }
+    let rgb = color - MARKED
+    (rgb / 65536u32) * 3u32 + (rgb / 256u32 % 256u32) * 6u32 + rgb % 256u32 < 1100u32
+}
+
 pub fn State.modified(s: State) -> bool {
     // The cheap answers first; the body is copied once for the rest.
-    if s.page() != s.saved_page { return true }
+    if s.page() != s.saved_page || s.guard.changed { return true }
     let body = s.body_rich()
-    if body.sheet.tracking != s.saved.sheet.tracking || body.sheet.last_section != s.saved.sheet.last_section { return true }
+    if body.sheet.tracking != s.saved.sheet.tracking || body.sheet.last_section != s.saved.sheet.last_section || !same_doc_look(body.sheet.look, s.saved.sheet.look) { return true }
     !same_rich(body, s.saved) || !s.heads_now().same_for(s.saved_heads, sections_of(body))
 }
 
@@ -255,6 +292,7 @@ pub fn State.page(s: State) -> PageSetup { if s.part == 0 { s.ed.page } else { s
 
 fn State.show(mut s: State, text: Rich) {
     s.part = 0
+    s.boxing = 0
     s.comment.mode = 0u8
     s.comment.chosen = ""
     s.body = Editor {}
@@ -293,4 +331,16 @@ pub fn go_to(mut s: State, at: Pos, end: Pos, head: bool) {
     s.goal = .None
     s.follow = !head
     if head { s.top = top_of(s.view, at, s.zoom.to_u64().to_f64().to_f32() / 100.0) }
+}
+
+/// A picture of one colour of a turned text box's letters, which the window holds. Its place
+/// is in screen pixels from the corner of its page's text area.
+pub struct Spun {
+    pub float: u64 = 0,
+    pub key: str = "",
+    pub id: ui.ImageId = ui.ImageId.none(),
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub w: f32 = 0.0,
+    pub h: f32 = 0.0,
 }

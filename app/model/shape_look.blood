@@ -16,6 +16,9 @@ pub struct ShapeLook {
     pub flip_v: bool = false,
     /// Clockwise, in 60000ths of a degree.
     pub rot: u64 = 0,
+    /// Its size before the turn, as the file states it.
+    pub wide: f32 = 0.0,
+    pub tall: f32 = 0.0,
     /// The colour of its text where a run states none.
     pub ink: Option<u32> = .None,
     /// Its text stands in the middle of its height.
@@ -42,7 +45,7 @@ priv fn hex_digits(value: str) -> u32 {
 }
 
 /// The part of `text` from `open` up to `close`, "" when it is not there.
-priv fn between(text: str, open: str, close: str) -> str {
+pub fn between(text: str, open: str, close: str) -> str {
     let from = text.find(open) catch { _ => return "" }
     let rest = text[from..text.len()]
     let to = rest.find(close) catch { _ => return "" }
@@ -58,9 +61,12 @@ priv fn darkened(rgb: u32, part: u64) -> u32 {
 }
 
 /// The first colour an element names.
-priv fn color_in(element: str) -> Option<u32> {
+pub fn color_in(element: str) -> Option<u32> {
     let direct = tag_value(start_tag(element, "a:srgbClr"), "val")
     if !direct.is_empty() { return .Some(hex_digits(direct)) }
+    let preset = tag_value(start_tag(element, "a:prstClr"), "val")
+    if preset == "black" { return .Some(0u32) }
+    if preset == "white" { return .Some(0xFFFFFFu32) }
     let scheme = tag_value(start_tag(element, "a:schemeClr"), "val")
     if scheme.is_empty() { return .None }
     let rgb = theme_color(scheme)
@@ -116,17 +122,19 @@ pub fn shape_look_of(run: str) -> Option<ShapeLook> {
     look.flip_h = turned.flip_h
     look.flip_v = turned.flip_v
     look.rot = turned.rot
+    look.wide = turned.wide.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
+    look.tall = turned.tall.to_f64().to_f32() / EMU_PER_PX.to_f64().to_f32()
     look.ink = color_in(between(styled, "<a:fontRef", "</a:fontRef>"))
     look.middle = tag_value(start_tag(shape, "wps:bodyPr"), "anchor") == "ctr"
     .Some(move look)
 }
 
 /// The pieces of a shape as it shows in a box `cx` by `cy`: mirrored and turned about the
-/// middle. A shape lying on its side was made the other way up.
+/// middle. `cx` by `cy` is the level box round it.
 pub fn figure_parts(look: ShapeLook, cx: f32, cy: f32) -> Vec<Part> {
-    let lies = (look.rot >= 2700000 && look.rot < 8100000) || (look.rot >= 13500000 && look.rot < 18900000)
-    let w = if lies { cy } else { cx }
-    let h = if lies { cx } else { cy }
+    let per = EMU_PER_PX.to_f64().to_f32()
+    let stated = PicLook { rot: look.rot, wide: (look.wide * per).to_f64().to_u64(), tall: (look.tall * per).to_f64().to_u64() }
+    let (w, h) = unturned_size(stated, cx, cy)
     let parts = shape_parts(look.prst, w, h)
     let angle = look.rot.to_f64().to_f32() / 60000.0 * 3.14159265 / 180.0
     let c = std.f32.cos(angle)
@@ -194,47 +202,6 @@ pub fn restyled(drawing: str, look: ShapeLook) -> str {
     "${drawing[0..from + after.len()]}${paint_xml(look)}${drawing[to..drawing.len()]}"
 }
 
-/// The text a shape holds, a line for each of its paragraphs.
-pub fn shape_text(drawing: str) -> str {
-    // Without the box's own tag, which starts as a text's does.
-    let held = between(drawing, "<w:txbxContent>", "</w:txbxContent>").replace("<w:txbxContent>", "")
-    let out = ""
-    let pieces = held.split("</w:p>")
-    for i in 0..pieces.len() {
-        let line = ""
-        let runs = pieces[i].split("</w:t>")
-        for k in 0..runs.len() {
-            if k + 1 == runs.len() { break }
-            let run = runs[k]
-            let at = run.find("<w:t") catch { _ => continue }
-            let rest = run[at..run.len()]
-            let open = rest.find(">") catch { _ => continue }
-            line.push(rest[open + 1..rest.len()])
-        }
-        if i + 1 == pieces.len() { break }
-        if i > 0 { out.push("\n") }
-        out.push(line.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"))
-    }
-    move out
-}
-
-/// `drawing` holding `text`, centred; no text box for none.
-pub fn with_words(drawing: str, text: str) -> str {
-    let look = shape_look_of(drawing) ?? ShapeLook {}
-    let out = drawing.clone()
-    let held = between(out, "<wps:txbx>", "</wps:txbx>")
-    if !held.is_empty() { out = out.replace(held, "") }
-    if text.is_empty() { return move out }
-    let color = if look.fill is .Some(_) { "FFFFFF" } else { "000000" }
-    let words = ""
-    let lines = text.split("\n")
-    for i in 0..lines.len() {
-        words.push("<w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:color w:val=\"${color}\"/></w:rPr><w:t xml:space=\"preserve\">${xml_escape(lines[i])}</w:t></w:r></w:p>")
-    }
-    let at = out.find("<wps:bodyPr") catch { _ => return move out }
-    "${out[0..at]}<wps:txbx><w:txbxContent>${words}</w:txbxContent></wps:txbx>${out[at..out.len()]}"
-}
-
 /// A run holding a new shape of preset `prst` (or `arrow`, `doubleArrow`), `w` by `h` at
 /// (`x`, `y`) from its column and paragraph, mirrored as asked.
 pub fn shape_run(prst: str, x: f32, y: f32, w: f32, h: f32, flip_h: bool, flip_v: bool, id: u64) -> str {
@@ -264,6 +231,40 @@ pub fn shape_run(prst: str, x: f32, y: f32, w: f32, h: f32, flip_h: bool, flip_v
     let inside = if liner { "<wps:bodyPr/>" } else { "<wps:bodyPr rot=\"0\" wrap=\"square\" lIns=\"91440\" tIns=\"45720\" rIns=\"91440\" bIns=\"45720\" anchor=\"ctr\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr>" }
     let height = 251659264u64 + id * 1024
     "<w:r><w:drawing><wp:anchor xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"${height}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>${across}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>${down}</wp:posOffset></wp:positionV><wp:extent cx=\"${cx}\" cy=\"${cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"${id}\" name=\"Shape ${id}\"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"${main}\"><a:graphicData uri=\"${shapes}\"><wps:wsp xmlns:wps=\"${shapes}\">${kind}<wps:spPr><a:xfrm${mirror}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${cx}\" cy=\"${cy}\"/></a:xfrm><a:prstGeom prst=\"${look.prst}\"><a:avLst/></a:prstGeom>${paint_xml(look)}</wps:spPr><wps:style>${refs}</wps:style>${inside}</wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+}
+
+/// A run holding a new, empty text box as Word writes one: no fill and a thin black edge.
+pub fn text_box_run(x: f32, y: f32, w: f32, h: f32, id: u64) -> str {
+    let run = shape_run("rect", x, y, w, h, false, false, id)
+    let from = run.find("<wps:cNvSpPr/>") catch { _ => return move run }
+    run = "${run[0..from]}<wps:cNvSpPr txBox=\"1\"/>${run[from + 14..run.len()]}".replace("name=\"Shape ${id}\"", "name=\"Text Box ${id}\"")
+    let paint = between(run, "</a:prstGeom>", "</wps:spPr>")
+    if !paint.is_empty() { run = run.replace(paint, "</a:prstGeom><a:noFill/><a:ln w=\"6350\"><a:solidFill><a:prstClr val=\"black\"/></a:solidFill></a:ln></wps:spPr>") }
+    let style = between(run, "<wps:style>", "</wps:style>")
+    if !style.is_empty() { run = run.replace(style, "") }
+    let body = between(run, "<wps:bodyPr", "</wps:bodyPr>")
+    if !body.is_empty() { run = run.replace(body, "<wps:txbx><w:txbxContent><w:p/></w:txbxContent></wps:txbx><wps:bodyPr rot=\"0\" wrap=\"square\" lIns=\"91440\" tIns=\"45720\" rIns=\"91440\" bIns=\"45720\" anchor=\"t\" anchorCtr=\"0\"><a:noAutofit/></wps:bodyPr>") }
+    move run
+}
+
+/// The looks the WordArt gallery offers: a name, the letters' colour and the effect.
+pub const WORDART_COUNT: u64 = 8
+pub const WORDART_NAMES: [str; 8] = ["Blue with Shadow", "Orange with Shadow", "Black with Shadow", "Blue with Glow", "Gold with Glow", "Green with Glow", "Outlined", "Embossed Grey"]
+pub const WORDART_COLORS: [str; 8] = ["4472C4", "ED7D31", "000000", "4472C4", "BF8F00", "548235", "000000", "7F7F7F"]
+const WORDART_EFFECTS: [u8; 8] = [FX_SHADOW, FX_SHADOW, FX_SHADOW, FX_GLOW, 13u8, 15u8, FX_OUTLINE, FX_EMBOSS]
+/// What a new piece of WordArt says.
+pub const WORDART_TEXT: str = "Your text here"
+
+/// A run holding new WordArt in look `look`: as Word's, a text box with no fill and no edge
+/// whose text is large and has effects.
+pub fn word_art_run(look: u64, x: f32, y: f32, w: f32, h: f32, id: u64) -> str {
+    let at = if look < WORDART_COUNT { look } else { 0 }
+    let rpr = with_effect("<w:rPr><w:b/><w:color w:val=\"${WORDART_COLORS[at]}\"/><w:sz w:val=\"72\"/></w:rPr>", WORDART_EFFECTS[at])
+    let words = "<w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:jc w:val=\"center\"/></w:pPr><w:r>${rpr}<w:t>${WORDART_TEXT}</w:t></w:r></w:p>"
+    let run = text_box_run(x, y, w, h, id).replace("<w:p/>", words).replace("name=\"Text Box ${id}\"", "name=\"WordArt ${id}\"")
+    let edge = between(run, "<a:ln w=", "</a:ln>")
+    if !edge.is_empty() { run = run.replace(edge, "<a:ln><a:noFill/></a:ln>") }
+    move run
 }
 
 /// The run without Word's wrapper for older readers, so that its drawing can be changed.

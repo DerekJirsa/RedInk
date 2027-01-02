@@ -61,6 +61,19 @@ pub const MENU_STYLES: u8 = 26
 pub const MENU_BULLETS: u8 = 27
 pub const MENU_NUMBERING: u8 = 28
 pub const MENU_MULTILEVEL: u8 = 29
+pub const MENU_TABLE_STYLES: u8 = 30
+pub const MENU_CELL_SHADE: u8 = 31
+pub const MENU_CELL_BORDER: u8 = 32
+pub const MENU_AUTOFIT: u8 = 33
+pub const MENU_PAGE_COLOR: u8 = 34
+pub const MENU_LINE_NUMBERS: u8 = 35
+pub const MENU_WATERMARK: u8 = 36
+pub const MENU_HYPHENATION: u8 = 37
+pub const MENU_WORDART: u8 = 38
+pub const MENU_ICONS: u8 = 39
+pub const MENU_CHART: u8 = 40
+pub const MENU_SMART: u8 = 41
+pub const MENU_RECENT: u8 = 42
 
 priv const GRID_ACROSS: u64 = 10
 priv const GRID_DOWN: u64 = 8
@@ -99,7 +112,7 @@ fn highlight_color(name: str) -> ui.Color {
 
 /// One row of a drop-down list, as Word draws them: an icon, then the name, and under it
 /// what `detail` says.
-priv fn menu_item(mut v: ui.View<Msg>, ix: u64, icon: Icon, name: str, detail: str, w: f32, on: bool, move msg: Msg) {
+fn menu_item(mut v: ui.View<Msg>, ix: u64, icon: Icon, name: str, detail: str, w: f32, on: bool, move msg: Msg) {
     let tall: f32 = if detail.is_empty() { 28.0 } else { 38.0 }
     let size: f32 = if detail.is_empty() { 16.0 } else { 28.0 }
     let look = pressable(mut v, on)
@@ -189,7 +202,7 @@ fn wrap_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     v.on_click(Msg.Menu { which: s.menu, page: page })
 }
 
-fn rotate_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+fn rotate_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, field: ui.Id) {
     let w: f32 = 200.0
     let left_at = if shape_chosen(s) { menu_left(s, 1, group_left(full_fold(TAB_SHAPE, false), 1) + 88.0, w, v.vp().w) } else { menu_left(s, 0, 94.0, w, v.vp().w) }
     let names: [str; 4] = ["Rotate Right 90\u{b0}", "Rotate Left 90\u{b0}", "Flip Vertical", "Flip Horizontal"]
@@ -205,6 +218,7 @@ fn rotate_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                 for i in 0..4u64 {
                     menu_item(mut v, i, .Rotate, names[i].clone(), "", w - 8.0, false, Msg.PictureDo { act: acts[i], page: page })
                 }
+                menu_item(mut v, 4, .Rotate, "More Rotation Options...", "", w - 8.0, false, Msg.DialogOpen { kind: DIALOG_TURN, field: field })
             }
         }
     }
@@ -327,7 +341,7 @@ priv fn swatch(mut v: ui.View<Msg>, ix: u64, color: ui.Color, cell: f32, tall: f
 }
 
 /// The band that names a part of the colours.
-priv fn band(mut v: ui.View<Msg>, key: str, text: str, w: f32) {
+fn band(mut v: ui.View<Msg>, key: str, text: str, w: f32) {
     let look = v.style(ui.Style { bg: .Some(grey(62u8)), color: .Some(grey(235u8)), font: ui.Font.sized(12.0, VIEW_FACE + 1u8) })
     v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: w }, h: ui.Sizing.Fixed { pt: 24.0 }, align: ui.Align.Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: look }) { mut v =>
         v.text_box("text", text, ui.Sizing.Fixed { pt: w - 8.0 }, ui.Sizing.Fixed { pt: 16.0 }, look)
@@ -346,17 +360,26 @@ priv fn colour_row(mut v: ui.View<Msg>, key: str, text: str, shown: ui.Color, w:
     v.on_click(move msg)
 }
 
-priv fn colour_act(shading: bool, hex: str) -> Act {
-    if shading { Act.Shade { fill: hex.clone() } } else { Act.Color { color: hex.clone() } }
+/// What picking `hex` does in the palette that menu `menu` opened.
+priv fn colour_act(menu: u8, hex: str) -> Act {
+    if menu == MENU_PAGE_COLOR { Act.PageColor { color: hex.clone() } } else if menu == MENU_CELL_SHADE { Act.CellShade { fill: hex.clone() } } else if menu == MENU_SHADE { Act.Shade { fill: hex.clone() } } else { Act.Color { color: hex.clone() } }
 }
 
 /// The colours to choose from: the text's, the shading's, or with `marker` the highlighter's.
 fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let marker = s.menu == MENU_MARKER
-    let shading = s.menu == MENU_SHADE
+    let celled = s.menu == MENU_CELL_SHADE
+    let paged = s.menu == MENU_PAGE_COLOR
+    let shading = s.menu == MENU_SHADE || celled || paged
     let cell: f32 = if marker { 28.0 } else { 22.0 }
     let w: f32 = if marker { 5.0 * cell + 8.0 } else { 10.0 * cell + 8.0 }
-    let left_at = menu_left(s, if shading { 2 } else { 1 }, if shading { SHADE_X } else if marker { MARKER_X } else { COLOR_X }, w, v.vp().w)
+    let left_at = if paged {
+        menu_left(s, 3, group_left(full_fold(TAB_LAYOUT, false), 3) + 88.0, w, v.vp().w)
+    } else if celled {
+        menu_left(s, 2, group_left(full_fold(TAB_DESIGN, false), 2) + 8.0, w, v.vp().w)
+    } else {
+        menu_left(s, if shading { 2 } else { 1 }, if shading { SHADE_X } else if marker { MARKER_X } else { COLOR_X }, w, v.vp().w)
+    }
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
@@ -386,7 +409,7 @@ fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     v.row("base", ui.Box {}) { mut v =>
                         for c in 0..10u64 {
                             let spec = theme_spec(s.ed.sheet.theme, c, 0)
-                            swatch(mut v, c, swatch_color(spec), cell, cell, Msg.Command { act: colour_act(shading, spec), page: page })
+                            swatch(mut v, c, swatch_color(spec), cell, cell, Msg.Command { act: colour_act(s.menu, spec), page: page })
                         }
                     }
                     v.col("shades", ui.Box {}) { mut v =>
@@ -394,16 +417,16 @@ fn palette(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                             v.row_ix(r, ui.Box {}) { mut v =>
                                 for c in 0..10u64 {
                                     let spec = theme_spec(s.ed.sheet.theme, c, r)
-                                    swatch(mut v, c, swatch_color(spec), cell, 16.0, Msg.Command { act: colour_act(shading, spec), page: page })
+                                    swatch(mut v, c, swatch_color(spec), cell, 16.0, Msg.Command { act: colour_act(s.menu, spec), page: page })
                                 }
                             }
                         }
                     }
                     band(mut v, "standard", "Standard Colors", w - 8.0)
                     v.row("standard_row", ui.Box {}) { mut v =>
-                        for c in 0..10u64 { swatch(mut v, c, swatch_color(STANDARD_COLORS[c]), cell, cell, Msg.Command { act: colour_act(shading, STANDARD_COLORS[c]), page: page }) }
+                        for c in 0..10u64 { swatch(mut v, c, swatch_color(STANDARD_COLORS[c]), cell, cell, Msg.Command { act: colour_act(s.menu, STANDARD_COLORS[c]), page: page }) }
                     }
-                    if shading { colour_row(mut v, "none", "No Color", grey(45u8), w - 8.0, Msg.Command { act: Act.Shade { fill: "" }, page: page }) }
+                    if shading { colour_row(mut v, "none", "No Color", grey(45u8), w - 8.0, Msg.Command { act: colour_act(s.menu, ""), page: page }) }
                 }
             }
         }
@@ -504,6 +527,8 @@ fn date_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     }
                     v.on_click(Msg.Command { act: Act.InsertDate { picture: DATE_FORMATS[i].clone() }, page: page })
                 }
+                menu_line(mut v, 10, w - 8.0)
+                menu_item(mut v, 11, Icon.New, "File name", "", w - 8.0, false, Msg.Command { act: Act.InsertFileName, page: page })
             }
         }
     }
@@ -513,11 +538,12 @@ fn date_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
 /// What the Page Number button offers. While a header or footer is edited, the number
 /// or the count can also go at the caret.
 fn numbers_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
-    let editing = s.part != 0
+    let editing = s.part != 0 && s.boxing == 0
     let count: u64 = if editing { 7 } else { 5 }
     let names: [str; 7] = ["Top of page", "Bottom of page", "Top: Page X of Y", "Bottom: Page X of Y", "Remove page numbers", "Number at the caret", "Page count at the caret"]
     let w: f32 = 210.0
     let left_at = menu_left(s, 5, 640.0, w, v.vp().w)
+    let field = v.scope_id().child("window").child("dialog").child("at").child("panel").child("first").child("f0")
     let backdrop = v.style(ui.Style { overlay: true })
     v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
         // An open menu keeps keys from the rest of the window.
@@ -539,6 +565,8 @@ fn numbers_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
                     if i == 4 || i == 5 { menu_line(mut v, 10 + i, w - 8.0) }
                     menu_item(mut v, i, icons[i % 7], names[i].clone(), "", w - 8.0, false, Msg.Command { act: move act, page: page })
                 }
+                menu_line(mut v, 30, w - 8.0)
+                menu_item(mut v, 8, Icon.PageNumber, "Format Page Numbers...", "", w - 8.0, false, Msg.DialogOpen { kind: DIALOG_PAGE_NUMBERS, field: field })
             }
         }
     }
@@ -634,6 +662,80 @@ priv fn hanging(s: State, mut v: ui.View<Msg>, page: ui.Id, left: f32, w: f32, k
 
 priv const GALLERY_ACROSS: u64 = 10
 priv const GALLERY_CELL: f32 = 28.0
+
+/// Insert, WordArt: each look by name, in its colour.
+fn word_art_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 220.0
+    let left = menu_left(s, 4, group_left(full_fold(TAB_INSERT, false), 4) + 82.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "wordart") { mut v =>
+        for i in 0..WORDART_COUNT {
+            menu_item(mut v, i, .FontLetter, WORDART_NAMES[i].clone(), "", w - 8.0, false, Msg.PlaceShape { kind: WORDART_KIND + i, page: page })
+        }
+    }
+}
+
+/// Insert, Chart: the four kinds.
+fn chart_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 160.0
+    let left = menu_left(s, 2, group_left(full_fold(TAB_INSERT, false), 2) + 200.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "charts") { mut v =>
+        for i in 0..4u64 {
+            menu_item(mut v, i, .Chart, CHART_NAMES[i].clone(), "", w - 8.0, false, Msg.PlaceShape { kind: CHART_KIND + i, page: page })
+        }
+    }
+}
+
+/// File, Recent: the files opened and saved lately, each with its folder.
+fn recent_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 360.0
+    let left = menu_left(s, 0, group_left(full_fold(TAB_FILE, false), 0) + 62.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "recents") { mut v =>
+        let shown = if s.recent.len() < SHOWN_RECENT { s.recent.len() } else { SHOWN_RECENT }
+        for i in 0..shown {
+            let parts = s.recent[i].replace("\\", "/").split("/")
+            let name = parts[parts.len() - 1].clone()
+            let folder = s.recent[i][0..s.recent[i].len() - name.len()].clone()
+            menu_item(mut v, i, .Open, name, folder, w - 8.0, false, Msg.OpenRecent { index: i, page: page })
+        }
+        if shown == 0 {
+            menu_item(mut v, 0u64, .Open, "No files yet", "", w - 8.0, false, Msg.Menu { which: MENU_RECENT, page: page })
+        } else {
+            menu_item(mut v, shown, .Open, "Clear this list", "", w - 8.0, false, Msg.ClearRecent { page: page })
+        }
+    }
+}
+
+/// Insert, SmartArt: the arrangements RedInk makes.
+fn smart_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let w: f32 = 180.0
+    let left = menu_left(s, 2, group_left(full_fold(TAB_INSERT, false), 2) + 260.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "smarts") { mut v =>
+        for i in 0..4u64 {
+            menu_item(mut v, i, .Diagram, SMART_NAMES[i].clone(), "", w - 8.0, false, Msg.PlaceShape { kind: SMART_KIND + i, page: page })
+        }
+    }
+}
+
+/// Insert, Icons: RedInk's own, six to a row.
+fn icon_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let cell: f32 = 40.0
+    let w = cell * 6.0 + 8.0
+    let left = menu_left(s, 2, group_left(full_fold(TAB_INSERT, false), 2) + 140.0, w, v.vp().w)
+    hanging(s, mut v, page, left, w, "icons") { mut v =>
+        for row in 0..ICON_COUNT / ICON_ACROSS {
+            v.row("row${row}", ui.Box { w: ui.Sizing.Hug }) { mut v =>
+                for col in 0..ICON_ACROSS {
+                    let n = row * ICON_ACROSS + col
+                    let look = pressable(mut v, false)
+                    v.col_ix(col, ui.Box { w: ui.Sizing.Fixed { pt: cell }, h: ui.Sizing.Fixed { pt: cell }, align: ui.Align.Center, justify: ui.Justify.Center, style: look }) { mut v =>
+                        if n < s.icon_textures.len() { v.image("art", ui.Size { w: 24.0, h: 24.0 }, s.icon_textures[n]) }
+                    }
+                    v.on_click(Msg.PlaceShape { kind: ICON_KIND + n, page: page })
+                }
+            }
+        }
+    }
+}
 
 /// Insert, Shapes: the presets in Word's groups.
 fn shapes_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {

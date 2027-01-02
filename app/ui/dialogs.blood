@@ -167,6 +167,113 @@ priv fn table_body(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn table_props_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "size") { mut v =>
+        dialog_label(mut v, "l", "Row height (in):", 130.0)
+        dialog_box(mut v, s, "f0", "Auto", TB_HEIGHT, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "Column width (in):", 130.0)
+        dialog_box(mut v, s, "f1", "Column width", TB_WIDTH, 70.0)
+    }
+    dialog_row(mut v, "margins") { mut v => dialog_label(mut v, "l", "Cell margins of the whole table (in)", 300.0) }
+    dialog_row(mut v, "sides") { mut v =>
+        dialog_label(mut v, "l", "Left:", 130.0)
+        dialog_box(mut v, s, "f2", "Left margin", TB_LEFT, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "Right:", 130.0)
+        dialog_box(mut v, s, "f3", "Right margin", TB_RIGHT, 70.0)
+    }
+    dialog_row(mut v, "ends") { mut v =>
+        dialog_label(mut v, "l", "Top:", 130.0)
+        dialog_box(mut v, s, "f4", "Top margin", TB_TOP, 70.0)
+        v.rect("gap", sized_box(20.0, 1.0))
+        dialog_label(mut v, "r", "Bottom:", 130.0)
+        dialog_box(mut v, s, "f5", "Bottom margin", TB_BOTTOM, 70.0)
+    }
+    dialog_row(mut v, "align") { mut v =>
+        dialog_label(mut v, "l", "Table alignment:", 130.0)
+        let names: [str; 3] = ["Left", "Centered", "Right"]
+        for i in 0..3u64 { dialog_choice(mut v, i, names[i].clone(), 80.0, d.pick[0] == i.to_u32().to_u8(), Msg.DialogPick { which: 0, value: i.to_u32().to_u8() }) }
+    }
+}
+
+priv fn page_numbers_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "format") { mut v => dialog_label(mut v, "l", "Number format:", 200.0) }
+    dialog_row(mut v, "styles") { mut v =>
+        let names: [str; 6] = ["1, 2, 3", "- 1 -", "a, b, c", "A, B, C", "i, ii, iii", "I, II, III"]
+        for i in 0..6u64 { dialog_choice(mut v, i, names[i].clone(), 72.0, d.pick[0] == i.to_u32().to_u8(), Msg.DialogPick { which: 0, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "first") { mut v =>
+        dialog_choice(mut v, 0, "Continue from previous section", 210.0, d.pick[1] == 0u8, Msg.DialogPick { which: 1, value: 0u8 })
+        dialog_choice(mut v, 1, "Start at:", 80.0, d.pick[1] == 1u8, Msg.DialogPick { which: 1, value: 1u8 })
+        dialog_box(mut v, s, "f0", "Start at", 0, 70.0)
+    }
+}
+
+priv fn watermark_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "words") { mut v =>
+        dialog_label(mut v, "l", "Text:", 76.0)
+        dialog_box(mut v, s, "f0", "Watermark text", 0, 300.0)
+    }
+    dialog_row(mut v, "colors") { mut v =>
+        dialog_label(mut v, "l", "Color:", 76.0)
+        dialog_choice(mut v, 0, "Silver", 74.0, d.pick[0] == 0u8, Msg.DialogPick { which: 0, value: 0u8 })
+        for i in 1..13u64 {
+            let on = d.pick[0] == i.to_u32().to_u8()
+            let look = v.style(ui.Style { bg: .Some(swatch_color(DIALOG_COLORS[i])), border: .Some(if on { accent() } else { grey(140u8) }), border_w: if on { 3.0 } else { 1.0 } })
+            v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 20.0 }, h: ui.Sizing.Fixed { pt: 20.0 }, style: look }) { mut v => v.rect("c", sized_box(1.0, 1.0)) }
+            v.on_click(Msg.DialogPick { which: 0, value: i.to_u32().to_u8() })
+        }
+    }
+    dialog_row(mut v, "layout") { mut v =>
+        dialog_label(mut v, "l", "Layout:", 76.0)
+        dialog_choice(mut v, 0, "Diagonal", 90.0, d.pick[1] == 0u8, Msg.DialogPick { which: 1, value: 0u8 })
+        dialog_choice(mut v, 1, "Horizontal", 90.0, d.pick[1] == 1u8, Msg.DialogPick { which: 1, value: 1u8 })
+    }
+    dialog_row(mut v, "paint") { mut v =>
+        dialog_label(mut v, "l", "Ink:", 76.0)
+        dialog_choice(mut v, 0, "Semitransparent", 130.0, d.pick[2] == 0u8, Msg.DialogPick { which: 2, value: 0u8 })
+        dialog_choice(mut v, 1, "Solid", 90.0, d.pick[2] == 1u8, Msg.DialogPick { which: 2, value: 1u8 })
+    }
+}
+
+priv fn page_borders_body(s: State, mut v: ui.View<Msg>) {
+    let d = s.dialog
+    dialog_row(mut v, "setting") { mut v =>
+        dialog_label(mut v, "l", "Setting:", 76.0)
+        let names: [str; 3] = ["None", "Box", "Shadow"]
+        for i in 0..3u64 { dialog_choice(mut v, i, names[i].clone(), 74.0, d.pick[0] == i.to_u32().to_u8(), Msg.DialogPick { which: 0, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "lines") { mut v =>
+        dialog_label(mut v, "l", "Style:", 76.0)
+        let names: [str; 5] = ["Single", "Double", "Dashed", "Dotted", "Triple"]
+        for i in 0..5u64 { dialog_choice(mut v, i, names[i].clone(), 72.0, d.pick[1] == i.to_u32().to_u8(), Msg.DialogPick { which: 1, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "widths") { mut v =>
+        dialog_label(mut v, "l", "Width (pt):", 76.0)
+        let names: [str; 8] = ["\u{00BD}", "\u{00BE}", "1", "1\u{00BD}", "2\u{00BC}", "3", "4\u{00BD}", "6"]
+        for i in 0..8u64 { dialog_choice(mut v, i, names[i].clone(), 42.0, d.pick[2] == i.to_u32().to_u8(), Msg.DialogPick { which: 2, value: i.to_u32().to_u8() }) }
+    }
+    dialog_row(mut v, "colors") { mut v =>
+        dialog_label(mut v, "l", "Color:", 76.0)
+        dialog_choice(mut v, 0, "Automatic", 74.0, d.pick[3] == 0u8, Msg.DialogPick { which: 3, value: 0u8 })
+        for i in 1..13u64 {
+            let on = d.pick[3] == i.to_u32().to_u8()
+            let look = v.style(ui.Style { bg: .Some(swatch_color(DIALOG_COLORS[i])), border: .Some(if on { accent() } else { grey(140u8) }), border_w: if on { 3.0 } else { 1.0 } })
+            v.col_ix(i, ui.Box { w: ui.Sizing.Fixed { pt: 20.0 }, h: ui.Sizing.Fixed { pt: 20.0 }, style: look }) { mut v => v.rect("c", sized_box(1.0, 1.0)) }
+            v.on_click(Msg.DialogPick { which: 3, value: i.to_u32().to_u8() })
+        }
+    }
+    dialog_row(mut v, "apply") { mut v => dialog_label(mut v, "l", "Apply to:", 200.0) }
+    dialog_row(mut v, "pages") { mut v =>
+        let names: [str; 4] = ["Whole document", "This section", "First page only", "All but first page"]
+        for i in 0..4u64 { dialog_choice(mut v, i, names[i].clone(), 112.0, d.pick[4] == i.to_u32().to_u8(), Msg.DialogPick { which: 4, value: i.to_u32().to_u8() }) }
+    }
+}
+
 priv fn rename_body(s: State, mut v: ui.View<Msg>) {
     dialog_row(mut v, "first") { mut v =>
         dialog_label(mut v, "l", "File name:", 80.0)
@@ -177,11 +284,95 @@ priv fn rename_body(s: State, mut v: ui.View<Msg>) {
     v.text_box("where", place, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 16.0 }, small)
 }
 
-priv fn shape_text_body(s: State, mut v: ui.View<Msg>) {
+priv fn turn_body(s: State, mut v: ui.View<Msg>) {
     dialog_row(mut v, "first") { mut v =>
-        dialog_label(mut v, "l", "Text:", 50.0)
-        dialog_box(mut v, s, "f0", "Text in the shape", 0, DIALOG_W - 90.0)
+        dialog_label(mut v, "l", "Rotation in degrees:", 140.0)
+        dialog_box(mut v, s, "f0", "Rotation in degrees", 0, 100.0)
     }
+}
+
+priv fn smart_body(s: State, mut v: ui.View<Msg>) {
+    for i in 0..SMART_MOST {
+        v.row_ix(i, ui.Box { h: ui.Sizing.Fixed { pt: 26.0 }, gap: 6.0 }) { mut v =>
+            dialog_label(mut v, "l", "Shape ${i + 1}:", 80.0)
+            dialog_box(mut v, s, "f${i}", "", i, 372.0)
+        }
+    }
+}
+
+priv fn chart_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Title:", 92.0)
+        dialog_box(mut v, s, "f0", "Chart title", 0, 360.0)
+    }
+    for r in 0..GRID_ROWS {
+        v.row_ix(r, ui.Box { h: ui.Sizing.Fixed { pt: 26.0 }, gap: 6.0 }) { mut v =>
+            for c in 0..GRID_COLS {
+                let at = 1 + r * GRID_COLS + c
+                if r == 0 && c == 0 {
+                    v.rect("corner", sized_box(92.0, 24.0))
+                } else {
+                    let name = if r == 0 { "Series" } else if c == 0 { "Category" } else { "0" }
+                    dialog_box(mut v, s, "f${at}", name, at, if c == 0 { 92.0 } else { 68.0 })
+                }
+            }
+        }
+    }
+}
+
+/// A box whose letters are not shown unless asked for: Blood's text box has no such kind,
+/// so the letters take the colour of the box and dots stand beside it.
+priv fn secret_box(mut v: ui.View<Msg>, s: State, key: str, name: str, which: u64) {
+    let shown = s.dialog.flag[0] == 1u8
+    let hidden = v.style(ui.Style { color: .Some(grey(60u8)), bg: .Some(grey(60u8)), border: .Some(grey(110u8)), border_w: 1.0, radius: 3.0 })
+    let spec = if shown {
+        ui.FieldSpec { w: ui.Sizing.Fixed { pt: 240.0 }, h: ui.Sizing.Fixed { pt: 24.0 } }
+    } else {
+        ui.FieldSpec { w: ui.Sizing.Fixed { pt: 240.0 }, h: ui.Sizing.Fixed { pt: 24.0 }, style: hidden }
+    }
+    v.field(key, name, s.dialog.text[which].clone(), spec, { move text => Msg.DialogText { which: which, text: text } })
+    let dots = ""
+    if !shown {
+        let count = letter_count(s.dialog.text[which])
+        for _ in 0..(if count < 20 { count } else { 20 }) { dots = "${dots}\u{2022}" }
+    }
+    dialog_label(mut v, "dots", dots, 110.0)
+}
+
+priv fn password_body(s: State, mut v: ui.View<Msg>) {
+    let setting = s.dialog.kind == DIALOG_SET_PASSWORD
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Password:", 110.0)
+        secret_box(mut v, s, "f0", "Password", 0)
+    }
+    if setting {
+        dialog_row(mut v, "second") { mut v =>
+            dialog_label(mut v, "l", "Reenter it:", 110.0)
+            secret_box(mut v, s, "f1", "Reenter password", 1)
+        }
+    }
+    dialog_check(mut v, 0, "Show password", 200.0, s.dialog.flag[0], 0u64)
+    let words = if !s.guard.note.is_empty() { s.guard.note.clone() } else if !setting { "This document is protected." } else if s.guard.lock is .Some(_) { "Leave both empty to remove the password." } else { "A forgotten password cannot be recovered." }
+    dialog_row(mut v, "note") { mut v => dialog_label(mut v, "l", words, DIALOG_W - 32.0) }
+}
+
+priv fn print_body(s: State, mut v: ui.View<Msg>) {
+    dialog_row(mut v, "first") { mut v =>
+        dialog_label(mut v, "l", "Copies:", 70.0)
+        dialog_box(mut v, s, "f0", "Copies", PR_COPIES, 60.0)
+        v.rect("gap", sized_box(16.0, 1.0))
+        dialog_label(mut v, "r", "Pages:", 52.0)
+        dialog_box(mut v, s, "f1", "All, or 1-3, 5", PR_PAGES, 200.0)
+    }
+    dialog_row(mut v, "heading") { mut v => dialog_label(mut v, "l", "Printer:", 120.0) }
+    for i in 0..PRINTERS_SHOWN {
+        if i >= s.printing.printers.len() { break }
+        v.row_ix(i, ui.Box { h: ui.Sizing.Fixed { pt: 26.0 } }) { mut v =>
+            dialog_choice(mut v, 0, s.printing.printers[i].clone(), DIALOG_W - 32.0, s.dialog.pick[0] == i.to_u32().to_u8(), Msg.DialogPick { which: 0, value: i.to_u32().to_u8() })
+        }
+    }
+    let words = if !s.printing.note.is_empty() { s.printing.note.clone() } else if s.printing.printers.is_empty() { "No printer is set up in Windows." } else { "Paper size and orientation are the document's." }
+    dialog_row(mut v, "note") { mut v => dialog_label(mut v, "l", words, DIALOG_W - 32.0) }
 }
 
 priv fn goto_body(s: State, mut v: ui.View<Msg>) {
@@ -245,12 +436,21 @@ priv fn style_swatch(mut v: ui.View<Msg>, ix: u64, color: ui.Color, picked: u8, 
 fn dialog_view(s: State, mut v: ui.View<Msg>, page: ui.Id) {
     let font = s.dialog.kind == DIALOG_FONT
     let table = s.dialog.kind == DIALOG_TABLE
+    let sizing = s.dialog.kind == DIALOG_TABLE_PROPS
+    let numbering = s.dialog.kind == DIALOG_PAGE_NUMBERS
     let renaming = s.dialog.kind == DIALOG_RENAME
-    let wording = s.dialog.kind == DIALOG_SHAPE_TEXT
+    let turning = s.dialog.kind == DIALOG_TURN
+    let charting = s.dialog.kind == DIALOG_CHART
+    let diagramming = s.dialog.kind == DIALOG_SMART
     let going = s.dialog.kind == DIALOG_GOTO
+    let printing = s.dialog.kind == DIALOG_PRINT
+    let opening = s.dialog.kind == DIALOG_OPEN_PASSWORD
+    let locking = s.dialog.kind == DIALOG_SET_PASSWORD
     let naming = s.dialog.kind == DIALOG_NEW_STYLE
+    let edging = s.dialog.kind == DIALOG_PAGE_BORDERS
+    let stamping = s.dialog.kind == DIALOG_WATERMARK
     let styling = s.dialog.kind == DIALOG_STYLE
-    let tall: f32 = if font { 470.0 } else if table { 180.0 } else if wording || going || naming { 130.0 } else { 380.0 }
+    let tall: f32 = if printing { 420.0 } else if opening { 170.0 } else if locking { 210.0 } else if diagramming { 360.0 } else if charting { 420.0 } else if font { 470.0 } else if table { 180.0 } else if sizing { 280.0 } else if going || naming || turning { 130.0 } else if numbering { 200.0 } else if edging { 300.0 } else if stamping { 220.0 } else { 380.0 }
     let across = v.vp().w
     let down = v.vp().h
     let left = if across > DIALOG_W { (across - DIALOG_W) * 0.5 } else { 0.0 }
@@ -265,8 +465,8 @@ fn dialog_view(s: State, mut v: ui.View<Msg>, page: ui.Id) {
             let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(130u8)), border_w: 1.0, radius: 6.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.6 })
             v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: DIALOG_W }, pad: ui.Insets.all(16.0), gap: 6.0, style: panel }) { mut v =>
                 let title = v.style(ui.Style { color: .Some(grey(245u8)), font: ui.Font.sized(15.0, VIEW_FACE + 1u8) })
-                v.text_box("title", if naming { "New Style" } else if styling { "Modify Style" } else if going { "Go To" } else if renaming { "Rename" } else if font { "Font" } else if table { "Insert Table" } else if wording { "Add Text" } else { "Paragraph" }, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
-                if naming { new_style_body(s, mut v) } else if styling { style_body(s, mut v) } else if going { goto_body(s, mut v) } else if renaming { rename_body(s, mut v) } else if font { font_body(s, mut v) } else if table { table_body(s, mut v) } else if wording { shape_text_body(s, mut v) } else { paragraph_body(s, mut v) }
+                v.text_box("title", if printing { "Print" } else if opening { "Password" } else if locking { "Encrypt Document" } else if diagramming { "SmartArt Text" } else if charting { "Chart Data" } else if naming { "New Style" } else if styling { "Modify Style" } else if going { "Go To" } else if renaming { "Rename" } else if font { "Font" } else if table { "Insert Table" } else if sizing { "Table Properties" } else if numbering { "Page Number Format" } else if edging { "Page Borders" } else if stamping { "Custom Watermark" } else if turning { "Rotation" } else { "Paragraph" }, ui.Sizing.Fixed { pt: DIALOG_W - 32.0 }, ui.Sizing.Fixed { pt: 22.0 }, title)
+                if printing { print_body(s, mut v) } else if opening || locking { password_body(s, mut v) } else if diagramming { smart_body(s, mut v) } else if charting { chart_body(s, mut v) } else if turning { turn_body(s, mut v) } else if naming { new_style_body(s, mut v) } else if styling { style_body(s, mut v) } else if going { goto_body(s, mut v) } else if renaming { rename_body(s, mut v) } else if font { font_body(s, mut v) } else if table { table_body(s, mut v) } else if sizing { table_props_body(s, mut v) } else if numbering { page_numbers_body(s, mut v) } else if edging { page_borders_body(s, mut v) } else if stamping { watermark_body(s, mut v) } else { paragraph_body(s, mut v) }
                 dialog_row(mut v, "buttons") { mut v =>
                     v.rect("push", sized_box(DIALOG_W - 200.0, 1.0))
                     dialog_choice(mut v, 0, "OK", 76.0, false, Msg.DialogOk { page: page })

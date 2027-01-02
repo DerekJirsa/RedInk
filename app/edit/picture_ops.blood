@@ -24,9 +24,20 @@ priv fn Editor.add_drawing(mut e: Editor, n: u64, drawing: str) -> u64 {
         cy: if cy > 0 { cy } else { e.sheet.pictures[n - 1].cy },
         rid: e.sheet.pictures[n - 1].rid.clone(),
         data: e.sheet.pictures[n - 1].data.clone(),
+        source: e.sheet.pictures[n - 1].source.clone(),
         xml: drawing.clone(),
         look: pic_look(drawing),
     }
+    // A diagram of RedInk's is arranged again for its new size.
+    let resized = picture.cx != e.sheet.pictures[n - 1].cx || picture.cy != e.sheet.pictures[n - 1].cy
+    if resized && parse_smart(picture.source) is .Some(art) {
+        let made = smart_picture(art, picture.cx, picture.cy, 400000 + e.sheet.pictures.len())
+        picture.rid = made.rid.clone()
+        picture.source = made.source.clone()
+        picture.xml = drawing.replace("r:dm=\"${e.sheet.pictures[n - 1].rid}", "r:dm=\"${made.rid}").replace("r:lo=\"${e.sheet.pictures[n - 1].rid}", "r:lo=\"${made.rid}").replace("r:qs=\"${e.sheet.pictures[n - 1].rid}", "r:qs=\"${made.rid}").replace("r:cs=\"${e.sheet.pictures[n - 1].rid}", "r:cs=\"${made.rid}")
+    }
+    // A chart of another size is drawn again.
+    if !picture.source.is_empty() && (picture.cx != e.sheet.pictures[n - 1].cx || picture.cy != e.sheet.pictures[n - 1].cy) { picture.data = [] }
     e.sheet.pictures.push(move picture)
     e.sheet.pictures.len()
 }

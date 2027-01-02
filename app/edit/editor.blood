@@ -196,10 +196,14 @@ pub fn Editor.forget_other_formatting(mut e: Editor) {
     let note_floor = e.sheet.note_floor
     let changes = e.sheet.changes.clone()
     let tracking = e.sheet.tracking
+    let look = e.sheet.look
     let reviser = e.sheet.reviser.clone()
-    e.sheet = builtin_sheet()
+    let fresh = builtin_sheet()
+    keep_table_styles(mut fresh, e.sheet, tables)
+    e.sheet = move fresh
     e.sheet.changes = move changes
     e.sheet.tracking = tracking
+    e.sheet.look = look
     e.sheet.reviser = move reviser
     e.sheet.notes = move notes
     e.sheet.note_floor = note_floor
@@ -427,7 +431,7 @@ pub fn Editor.ordered(e: Editor) -> (Pos, Pos) {
 }
 
 fn Editor.snapshot(e: Editor) -> Snapshot {
-    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone(), last_section: e.sheet.last_section.clone() }
+    Snapshot { paragraphs: e.paragraphs.clone(), styles: e.styles.clone(), props: e.props.clone(), caret: e.caret, anchor: e.anchor, page: e.page, last_start: e.sheet.last_start.clone(), last_section: e.sheet.last_section.clone(), look: e.sheet.look }
 }
 
 priv fn Editor.restore(mut e: Editor, s: Snapshot) {
@@ -441,6 +445,7 @@ priv fn Editor.restore(mut e: Editor, s: Snapshot) {
     e.page = s.page
     e.sheet.last_start = s.last_start.clone()
     e.sheet.last_section = s.last_section.clone()
+    e.sheet.look = s.look
     if !s.sheet_styles.is_empty() {
         e.sheet.list = s.sheet_styles.clone()
         e.sheet.styled = s.styled.clone()
@@ -456,6 +461,13 @@ fn Editor.checkpoint(mut e: Editor, typed: bool) {
     }
     e.redone.clear()
     e.typing = typed
+}
+
+/// Changes the page colour or the hyphenation, as one step to undo.
+pub fn Editor.set_doc_look(mut e: Editor, look: DocLook) {
+    if same_doc_look(e.sheet.look, look) { return }
+    e.checkpoint(false)
+    e.sheet.look = look
 }
 
 /// Changes the paper or the margins, as one step to undo.
@@ -478,22 +490,71 @@ priv fn Editor.with_styles_of(e: Editor, move step: Snapshot) -> Snapshot {
     move step
 }
 
+/// Records a change to the headers and footers, which are kept outside the editor, as one
+/// undo step: `before` is how they were.
+pub fn Editor.record_heads(mut e: Editor, move before: Heads) {
+    let step = e.snapshot()
+    step.heads = .Some(move before)
+    e.undone.push(move step)
+    e.redone.clear()
+    e.typing = false
+}
+
+/// What the text was before each of the steps that can be undone, the oldest first.
+pub fn Editor.earlier_texts(e: Editor) -> Vec<Rich> {
+    let walk = e.clone()
+    let newest_first: Vec<Rich> = []
+    while walk.undone.len() > 0 {
+        walk.undo()
+        newest_first.push(walk.rich())
+    }
+    let out: Vec<Rich> = []
+    for i in 0..newest_first.len() { out.push(newest_first[newest_first.len() - 1 - i].clone()) }
+    move out
+}
+
 pub fn Editor.undo(mut e: Editor) {
-    let .Some(last) = e.undone.pop() else { return }
+    let heads = no_heads()
+    let _ = e.undo_with(mut heads)
+}
+
+/// Undo, with the headers and footers for a step that changed them. True when it did.
+pub fn Editor.undo_with(mut e: Editor, mut heads: Heads) -> bool {
+    let .Some(last) = e.undone.pop() else { return false }
     let now = e.snapshot()
     if !last.sheet_styles.is_empty() { now = e.with_styles_of(move now) }
+    let changed = false
+    if last.heads is .Some(before) {
+        now.heads = .Some(heads.duplicate())
+        heads = before.duplicate()
+        changed = true
+    }
     e.redone.push(move now)
     e.restore(last)
+    changed
 }
 
 pub fn Editor.can_redo(e: Editor) -> bool { e.redone.len() > 0 }
 
 pub fn Editor.redo(mut e: Editor) {
-    let .Some(next) = e.redone.pop() else { return }
+    let heads = no_heads()
+    let _ = e.redo_with(mut heads)
+}
+
+/// Redo, as `undo_with`.
+pub fn Editor.redo_with(mut e: Editor, mut heads: Heads) -> bool {
+    let .Some(next) = e.redone.pop() else { return false }
     let now = e.snapshot()
     if !next.sheet_styles.is_empty() { now = e.with_styles_of(move now) }
+    let changed = false
+    if next.heads is .Some(after) {
+        now.heads = .Some(heads.duplicate())
+        heads = after.duplicate()
+        changed = true
+    }
     e.undone.push(move now)
     e.restore(next)
+    changed
 }
 
 /// The formats `row[from..to]`.
@@ -742,6 +803,82 @@ pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max
         if span > CELL_PAD * 2 { wide = (span - CELL_PAD * 2) * EMU_PER_TWIP }
     }
     let .Some(picture) = new_picture(move data, wide, max_cy) else { return false }
+    e.place_picture(move picture)
+    true
+}
+
+/// Puts icon `n` at the caret, one inch square as Word does.
+pub fn Editor.insert_icon(mut e: Editor, n: u64) -> bool {
+    let .Some(png) = icon_png(n) else { return false }
+    let .Some(picture) = new_picture(move png, 914400, 914400) else { return false }
+    // Each icon has its own PNG, so the name made from it is the SVG's name too.
+    picture.svg = icon_svg(n)
+    e.place_picture(move picture)
+    true
+}
+
+/// Puts a new chart of `kind` at the caret, at Word's size or the room there is.
+pub fn Editor.insert_chart(mut e: Editor, kind: u8, max_cx: u64) {
+    let part = chart_part(new_chart(kind))
+    let cx = CHART_CX
+    let cy = CHART_CY
+    if max_cx > 0 && cx > max_cx {
+        cy = cy * max_cx / cx
+        cx = max_cx
+    }
+    let rid = chart_name(part)
+    let xml_text = chart_drawing(rid, cx, cy, 300000 + e.sheet.pictures.len())
+    e.place_picture(Picture { cx: cx, cy: cy, rid: move rid, xml: move xml_text, source: move part })
+}
+
+/// Puts a new diagram of `kind` at the caret, at Word's size or the room there is.
+pub fn Editor.insert_smart(mut e: Editor, kind: u8, max_cx: u64) {
+    let cx = CHART_CX
+    let cy = CHART_CY
+    if max_cx > 0 && cx > max_cx {
+        cy = cy * max_cx / cx
+        cx = max_cx
+    }
+    e.place_picture(smart_picture(new_smart(kind), cx, cy, 400000 + e.sheet.pictures.len()))
+}
+
+/// Gives the diagram in line at `at` other words, as new parts: Undo finds the old ones.
+pub fn Editor.reword_smart(mut e: Editor, at: Pos, data: SmartData) -> bool {
+    if at.para >= e.paragraphs.len() || !is_picture_at(e.paragraphs[at.para], at.off) { return false }
+    let n = e.formats[e.styles[at.para][at.off].to_u64()].pic
+    if n == 0 || n > e.sheet.pictures.len() || parse_smart(e.sheet.pictures[n - 1].source) is .None { return false }
+    let was = e.sheet.pictures[n - 1].clone()
+    let picture = smart_picture(data, was.cx, was.cy, 400000 + e.sheet.pictures.len())
+    e.checkpoint(false)
+    e.put_picture_at(at, move picture)
+    true
+}
+
+priv fn Editor.put_picture_at(mut e: Editor, at: Pos, move picture: Picture) {
+    e.sheet.pictures.push(move picture)
+    let row = e.styles[at.para].clone()
+    let next = e.formats[row[at.off].to_u64()].clone()
+    next.pic = e.sheet.pictures.len()
+    let id = intern(mut e.formats, move next)
+    for k in at.off..at.off + PICTURE.len() { row[k] = id }
+    e.styles[at.para] = move row
+}
+
+/// Gives the chart in line at `at` other data, as a new part: Undo finds the old one.
+pub fn Editor.rechart(mut e: Editor, at: Pos, data: ChartData) -> bool {
+    if at.para >= e.paragraphs.len() || !is_picture_at(e.paragraphs[at.para], at.off) { return false }
+    let n = e.formats[e.styles[at.para][at.off].to_u64()].pic
+    if n == 0 || n > e.sheet.pictures.len() || e.sheet.pictures[n - 1].source.is_empty() { return false }
+    let part = chart_part(data)
+    let rid = chart_name(part)
+    let was = e.sheet.pictures[n - 1].clone()
+    let picture = Picture { cx: was.cx, cy: was.cy, rid: rid.clone(), xml: was.xml.replace("r:id=\"${was.rid}\"", "r:id=\"${rid}\""), source: move part, look: was.look }
+    e.checkpoint(false)
+    e.put_picture_at(at, move picture)
+    true
+}
+
+priv fn Editor.place_picture(mut e: Editor, move picture: Picture) {
     let typed = e.typing_format()
     let base = e.outside_fields(typed).to_u64()
     e.checkpoint(false)
@@ -753,7 +890,6 @@ pub fn Editor.insert_picture(mut e: Editor, move data: Vec<u8>, max_cx: u64, max
     let start = e.caret
     e.splice(PICTURE, id)
     e.track_new(start, e.caret)
-    true
 }
 
 /// The selection as plain text, one line per paragraph, with Windows line ends.

@@ -1,0 +1,133 @@
+namespace redink
+
+priv fn look_lines() -> Rich {
+    let paragraphs: Vec<str> = ["First line", "Second line", "Third line"]
+    let out = Rich.plain(paragraphs)
+    out.sheet = builtin_sheet()
+    out
+}
+
+priv fn look_part(data: [u8], path: str) -> str {
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    part_text(archive, path) ?? ""
+}
+
+test "the page colour and hyphenation are written and read back" {
+    let text = look_lines()
+    text.sheet.look = DocLook { page_color: MARKED + 0xE2EFDAu32, hyphens: true, whole_capitals: true, hyphen_limit: 2 }
+    let data = new_docx(text)?
+    let document = look_part(data.view_of(), "word/document.xml")
+    assert document.contains("<w:background w:color=\"E2EFDA\"/><w:body")
+    let settings = look_part(data.view_of(), "word/settings.xml")
+    assert settings.contains("<w:autoHyphenation/><w:consecutiveHyphenLimit w:val=\"2\"/><w:doNotHyphenateCaps/>")
+    assert settings.contains("<w:displayBackgroundShape/>")
+    let back = read_docx(data.view_of())?
+    assert same_doc_look(back.rich().sheet.look, text.sheet.look)
+
+    // Taken away again.
+    let plain = back.rich()
+    plain.sheet.look = DocLook {}
+    let again = save_docx(data.view_of(), plain)?
+    assert !look_part(again.view_of(), "word/document.xml").contains("<w:background")
+    assert !look_part(again.view_of(), "word/settings.xml").contains("autoHyphenation")
+    assert same_doc_look(read_docx(again.view_of())?.rich().sheet.look, DocLook {})
+}
+
+test "line numbering and a page border are written in the section" {
+    let section = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:cols w:space=\"720\"/></w:sectPr>"
+    let numbered = with_line_numbering(section, .Some(NUMBER_SECTION))
+    assert numbered.contains("<w:lnNumType w:countBy=\"1\" w:restart=\"newSection\"/><w:cols")
+    let how = line_numbering_of(numbered)
+    assert how.count_by == 1 && how.start == 1 && how.restart == NUMBER_SECTION
+    assert line_numbering_of(with_line_numbering(numbered, .None)).count_by == 0
+
+    let boxed = with_page_borders(numbered, "double", 12, MARKED + 0xFF0000u32, false, PAGES_FIRST)
+    assert boxed.contains("</w:pgBorders><w:lnNumType")
+    let back = page_borders_of(boxed)
+    assert back.any() && !back.from_text && back.display == PAGES_FIRST
+    assert back.sides[2].style == "double" && back.sides[2].width == 12 && back.sides[2].space == 24
+    assert back.sides[2].color == MARKED + 0xFF0000u32
+    assert !page_borders_of(with_page_borders(boxed, "", 4, 0u32, false, PAGES_ALL)).any()
+}
+
+test "lines are numbered in the margin, but not those left out" {
+    let text = look_lines()
+    let ed = Editor.open_rich(text)
+    ed.number_section_lines(.Some(NUMBER_ON))
+    ed.place(Pos { para: 1, off: 0 }, false)
+    ed.set_paragraph(ParaChange { unnumbered: .Some(true) })
+    let now = ed.rich()
+    let plan = section_plan(now, ed.page, no_heads(), [])
+    let (looks, inks) = rich_looks_in(now, [])
+    let w = helvetica_widths()
+    let made = break_pages(now, mut looks, inks, w, plan.pages[0], [])
+    number_lines(plan, looks, mut made.lines, 6.0)
+    assert made.lines[0].number == 1u32 && made.lines[1].number == 0u32 && made.lines[2].number == 2u32
+    assert made.lines[0].number_x < 0.0 - 24.0
+
+    let data = new_docx(now)?
+    // Saving puts the sections' settings in after the body is written.
+    let whole = write_heads(data.view_of(), no_heads(), sections_of(now))?
+    assert line_numbering_of(read_docx(whole.view_of())?.rich().sheet.last_section).restart == NUMBER_ON
+}
+
+test "a watermark goes into the header, is read from there and comes out again" {
+    let text = look_lines()
+    let data = new_docx(text)?
+    let heads = no_heads()
+    heads.mark = made_watermark("DRAFT <1>", 0xFF0000u32, true, true, 468.0)
+    heads.hold_mark(sections_of(text))
+    assert heads.stories[HEADER].used
+    let marked = write_heads(data.view_of(), heads, sections_of(text))?
+    let header = look_part(marked.view_of(), "word/header1.xml")
+    assert header.contains("PowerPlusWaterMarkObject") && header.contains("string=\"DRAFT &lt;1&gt;\"") && header.contains("xmlns:v=")
+    let back = read_heads(marked.view_of())
+    assert back.mark.text == "DRAFT <1>" && back.mark.color == 0xFF0000u32 && back.mark.diagonal && back.mark.faded
+    // The header itself is free to edit.
+    assert back.stories[HEADER].used && !back.stories[HEADER].locked
+    assert back.stories[HEADER].text.paragraphs[0] == ""
+
+    // Typing in the header keeps it, once.
+    let paragraphs: Vec<str> = ["Title"]
+    back.stories[HEADER].text = Rich.plain(paragraphs)
+    let typed = write_heads(marked.view_of(), back, sections_of(text))?
+    let again = look_part(typed.view_of(), "word/header1.xml")
+    let .Ok(at) = try again.find("PowerPlusWaterMarkObject1") else { assert false }
+    assert !again[at + 5..again.len()].contains("PowerPlusWaterMarkObject")
+    assert read_heads(typed.view_of()).stories[HEADER].text.paragraphs[0] == "Title"
+
+    back.mark = Watermark {}
+    let gone = write_heads(typed.view_of(), back, sections_of(text))?
+    assert !look_part(gone.view_of(), "word/header1.xml").contains("w:pict")
+    assert read_heads(gone.view_of()).mark.text == ""
+}
+
+test "words are broken where the patterns and the exceptions say" {
+    let table = english_hyphenator()
+    let places = table.breaks("requirements")
+    assert places.len() > 0 && places[0] == 2
+    let listed = table.breaks("associate")
+    assert listed.len() == 2 && listed[0] == 2 && listed[1] == 4
+    assert table.breaks("cat").is_empty() && table.breaks("hello").len() <= 1
+}
+
+test "a hyphenated paragraph takes fewer lines and says where it broke" {
+    let paragraphs: Vec<str> = ["administration responsibilities characteristics requirements ".repeat(12)]
+    let text = Rich.plain(paragraphs)
+    text.sheet = builtin_sheet()
+    let (looks, inks) = rich_looks_in(text, [])
+    let w = helvetica_widths()
+    let page = geometry(PageSetup {})
+    let plain = break_pages(text, mut looks, inks, w, page, [])
+    for i in 0..plain.lines.len() { assert !plain.lines[i].hyphen }
+    text.sheet.look = DocLook { hyphens: true }
+    let broken = break_pages(text, mut looks, inks, w, page, [])
+    let seen = false
+    for i in 0..broken.lines.len() {
+        if !broken.lines[i].hyphen { continue }
+        seen = true
+        let end = broken.lines[i].end
+        assert text.paragraphs[0].byte(end - 1) != ' ' && text.paragraphs[0].byte(end) != ' '
+    }
+    assert seen && broken.lines.len() <= plain.lines.len()
+}

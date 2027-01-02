@@ -59,12 +59,12 @@ priv fn write_copy(mut s: State, body: Rich, heads: Heads) -> bool needs { std.s
         if s.original.is_empty() {
             drop_file("${s.recovery}.original")
         } else {
-            if (try std.sys.Fs.write("${s.recovery}.original", s.original)) is .Err(_) { return false }
+            if (try std.sys.Fs.write("${s.recovery}.original", sealed_copy(s, s.original))) is .Err(_) { return false }
         }
         if (try std.sys.Fs.write("${s.recovery}.source", std.bytes.of_str(s.path))) is .Err(_) { return false }
         s.kept_original = true
     }
-    (try std.sys.Fs.write("${s.recovery}.docx", text)) is .Ok(_)
+    (try std.sys.Fs.write("${s.recovery}.docx", sealed_copy(s, text))) is .Ok(_)
 }
 
 /// Makes the recovery copy match the document.
@@ -76,8 +76,11 @@ pub fn sync_recovery(mut s: State) needs { std.sys.Fs } {
     }
     let body = s.body_rich()
     let heads = s.heads_now()
-    if same_rich(body, s.kept) && heads.same(s.kept_heads) && s.page() == s.kept_page { return }
+    if !s.guard.stale_copy && same_rich(body, s.kept) && heads.same(s.kept_heads) && s.page() == s.kept_page { return }
+    // A new password means the opened file is sealed afresh as well.
+    if s.guard.stale_copy { s.kept_original = false }
     if write_copy(mut s, body, heads) {
+        s.guard.stale_copy = false
         s.kept = move body
         s.kept_heads = move heads
         s.kept_page = s.page()
@@ -89,17 +92,50 @@ pub fn sync_recovery(mut s: State) needs { std.sys.Fs } {
 /// Brings back the work left in this window's slot, if there is any.
 pub fn restore(mut s: State) needs { std.sys.Fs } {
     if s.recovery.is_empty() || !present("${s.recovery}.docx") { return }
-    let failed = "Unsaved work was found but could not be read: ${s.recovery}.docx"
     let .Ok(data) = try std.sys.Fs.read("${s.recovery}.docx") else {
-        s.status = failed
+        s.status = "Unsaved work was found but could not be read: ${s.recovery}.docx"
         s.recovery = ""
         return
     }
+    if is_protected(data.view_of()) {
+        let locked = data.clone()
+        ask_password(mut s, move locked, "${s.recovery}.docx", true)
+        return
+    }
+    let original: Vec<u8> = []
+    if (try std.sys.Fs.read("${s.recovery}.original")) is .Ok(bytes) { original = bytes.clone() }
+    if !restore_work(mut s, data.clone(), original) { return }
+    // An .odt is held here as a .docx: is the file itself still the one that was opened?
+    if ending_of_document(s.path) == "odt" && (try std.sys.Fs.read(s.path)) is .Ok(file) {
+        if (try odt_to_docx(file.view_of())) is .Ok(made) {
+            if std.bytes.eq(made.view_of(), s.original.view_of()) { s.guard.disk = file.clone() }
+        }
+    }
+}
+
+/// Brings back the work of a document with a password, which has just been given.
+pub fn restore_locked(mut s: State, package: Vec<u8>, move lock: DocLock, password: str) needs { std.sys.Fs } {
+    let original: Vec<u8> = []
+    if (try std.sys.Fs.read("${s.recovery}.original")) is .Ok(bytes) {
+        if (try unprotect(bytes.view_of(), password)) is .Ok(opened) { original = opened.package.clone() }
+    }
+    if !restore_work(mut s, package, original) { return }
+    s.guard.lock = .Some(lock)
+    // Is the file itself still the one that was opened, and under this password?
+    if !s.path.is_empty() && (try std.sys.Fs.read(s.path)) is .Ok(file) {
+        if (try unprotect(file.view_of(), password)) is .Ok(opened) {
+            if std.bytes.eq(opened.package.view_of(), s.original.view_of()) { s.guard.disk = file.clone() }
+        }
+    }
+    s.guard.changed = s.guard.disk.is_empty()
+}
+
+priv fn restore_work(mut s: State, data: Vec<u8>, original: Vec<u8>) -> bool needs { std.sys.Fs } {
     let .Ok(doc) = try read_docx(data.view_of()) else {
         // Leave the files alone for the user to look at.
-        s.status = failed
+        s.status = "Unsaved work was found but could not be read: ${s.recovery}.docx"
         s.recovery = ""
-        return
+        return false
     }
     let path = ""
     match try std.sys.Fs.read("${s.recovery}.source") {
@@ -107,29 +143,31 @@ pub fn restore(mut s: State) needs { std.sys.Fs } {
         // Without it the work is still restored, as a document with no file yet.
         .Err(_) => {}
     }
-    match try std.sys.Fs.read("${s.recovery}.original") {
-        .Ok(bytes) => {
-            match try read_docx(bytes.view_of()) {
-                .Ok(before) => {
-                    s.original = bytes.clone()
-                    s.saved_page = before.page
-                    s.saved = before.rich()
-                    s.partial = before.has_other_content
-                }
-                .Err(_) => {}
+    if !original.is_empty() {
+        match try read_docx(original.view_of()) {
+            .Ok(before) => {
+                s.original = original.clone()
+                s.saved_page = before.page
+                s.saved = before.rich()
+                s.partial = before.has_other_content
             }
+            .Err(_) => {}
         }
-        .Err(_) => {}
     }
     s.ed = Editor.open_rich(doc.rich())
     s.heads = read_heads(data.view_of())
+    refresh_story_dates(mut s.heads, s.clock)
     s.kept_heads = s.heads.duplicate()
-    if !s.original.is_empty() { s.saved_heads = read_heads(s.original.view_of()) }
+    if !s.original.is_empty() {
+        s.saved_heads = read_heads(s.original.view_of())
+        refresh_story_dates(mut s.saved_heads, s.clock)
+    }
     s.ed.page = doc.page
     s.kept_page = doc.page
     s.path = move path
     s.kept = s.ed.rich()
     s.status = "Recovered unsaved work from last time. Save it to keep it."
+    true
 }
 
 /// A slot no running window holds: its number and the lock file.

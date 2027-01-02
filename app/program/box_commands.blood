@@ -1,0 +1,82 @@
+namespace redink
+
+// Typing in a text box on the page. The box's paragraphs become the text being edited and
+// the body waits behind, as for a header; each change is written back at once, so that
+// saving and recovery need nothing of their own.
+
+/// Starts typing in the box of floating object `n`.
+pub fn enter_box(mut s: State, n: u64) {
+    if s.part != 0 { leave_story(mut s) }
+    let floats = floats_of(s.ed.rich())
+    if n == 0 || n > floats.len() { return }
+    let depth = s.ed.undone.len()
+    if !s.ed.open_box(n) { return }
+    let opened = s.ed.undone.len() != depth
+    let words = s.ed.box_of(n) ?? ""
+    if !box_editable(words) {
+        s.status = "This text box has content RedInk cannot edit yet"
+        return
+    }
+    let text = box_text(Float { words: words.clone() }, s.ed.sheet)
+    // A box with nothing in it keeps the alignment of its first paragraph.
+    let story = Editor.open_rich(text)
+    story.sheet.tracking = false
+    story.page = s.ed.page
+    let last = story.paragraphs.len() - 1
+    story.caret = Pos { para: last, off: story.paragraphs[last].len() }
+    story.anchor = story.caret
+    s.body = s.ed.clone()
+    s.ed = move story
+    s.part = BOX_PART
+    s.boxing = n
+    s.box_held = move words
+    s.box_changed = opened
+    s.picked = 0
+    s.cropping = false
+    s.stale = true
+    s.follow = false
+    s.goal = .None
+    s.dragging = false
+    s.status = "Typing in a text box. Click outside it or press Esc to finish."
+}
+
+/// Writes what has been typed back into the box.
+pub fn sync_box(mut s: State) {
+    if s.boxing == 0 { return }
+    let .Some(words) = box_words(s.box_held, s.ed.rich()) else {
+        s.ed.undo()
+        s.status = "That cannot be put in a text box yet"
+        return
+    }
+    if words == s.box_held { return }
+    if !box_editable(words) {
+        s.ed.undo()
+        s.status = "Tables and pictures cannot be put in a text box yet"
+        return
+    }
+    if !s.box_changed {
+        s.body.checkpoint(false)
+        s.box_changed = true
+    }
+    s.body.set_box_words(s.boxing, words)
+    s.box_held = move words
+    s.stale = true
+}
+
+/// Goes back to the body, with the box picked.
+pub fn leave_box(mut s: State) {
+    if s.boxing == 0 { return }
+    sync_box(mut s)
+    let n = s.boxing
+    s.ed = s.body.clone()
+    s.body = Editor {}
+    s.part = 0
+    s.boxing = 0
+    s.box_held = ""
+    s.picked = n
+    s.status = ""
+    s.stale = true
+    s.follow = false
+    s.goal = .None
+    s.dragging = false
+}

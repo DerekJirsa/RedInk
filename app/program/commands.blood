@@ -18,17 +18,15 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
     // Letting go of the mouse moves nothing, so the view stays where it was scrolled to.
     if act is .Release { s.follow = false }
     let goal: Option<f32> = .None
-    // A header or footer holds text only: no page breaks or tables.
+    // A header or footer has no pages of its own to break.
     let body_only = match act {
         .PageBreak => true,
         .ColumnBreak => true,
         .SectionBreak { .. } => true,
-        .Table { .. } => true,
-        .InsertTable { .. } => true,
         _ => false,
     }
     if body_only && s.part != 0 {
-        s.status = "Page breaks and tables go in the body"
+        s.status = "Page and section breaks go in the body"
         return
     }
     let changes = !moves
@@ -85,6 +83,7 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
         .Contents { update } => if update { update_toc(mut s) } else { insert_toc(mut s) },
         .UpdateFields => update_fields(mut s),
         .InsertDate { picture } => insert_date(mut s, picture),
+        .InsertFileName => insert_file_name(mut s),
         .Color { color } => {
             if color != "auto" { s.font_color = color.clone() }
             s.ed.set_color(color)
@@ -246,6 +245,35 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             }
         }
         .InsertTable { rows, columns, column } => add_table(mut s, rows, columns, column),
+        .TableStyle { entry } => s.ed.use_table_style(entry),
+        .TableOption { option } => s.ed.toggle_table_option(option),
+        .CellShade { fill } => s.ed.shade_cells(fill),
+        .PageColor { color } => {
+            let look = s.ed.sheet.look
+            look.page_color = match rgb_of(spec_rgb(color)) {
+                .Some(rgb) => MARKED + rgb,
+                .None => 0u32,
+            }
+            if s.part == 0 { s.ed.set_doc_look(look) }
+        }
+        .Watermark { text, color, diagonal, faded } => {
+            let across = s.page().text_twips().to_f64().to_f32() / 20.0
+            set_watermark(mut s, if text.is_empty() { Watermark {} } else { made_watermark(text, color, diagonal, faded, across) })
+        }
+        .Hyphenation { on, whole_capitals, limit } => {
+            let look = s.ed.sheet.look
+            look.hyphens = on
+            look.whole_capitals = whole_capitals
+            look.hyphen_limit = limit
+            if s.part == 0 { s.ed.set_doc_look(look) }
+        }
+        .Unhyphenate { on } => if s.part == 0 { s.ed.set_paragraph(ParaChange { no_hyphens: .Some(on) }) }
+        .LineNumbers { restart } => if s.part == 0 { s.ed.number_section_lines(restart) }
+        .Unnumber { on } => if s.part == 0 { s.ed.set_paragraph(ParaChange { unnumbered: .Some(on) }) }
+        .CellBorder { what } => s.ed.border_cells(what),
+        .CellAlign { across, down } => s.ed.align_cells(across, down),
+        .AutoFit { how } => auto_fit(mut s, how),
+        .DistributeColumns => s.ed.distribute_columns(),
         .PickCell { para } => s.ed.pick_cell(para),
         .PickRow { para } => s.ed.pick_row(para),
         .PickColumn { para } => s.ed.pick_column(para),
@@ -256,9 +284,10 @@ pub fn apply(mut s: State, top: u64, move act: Act) {
             goal = s.goal
             nudge(mut s, dx, dy)
         }
-        .Undo => s.ed.undo(),
+        // The body's history holds the changes to headers and footers too, as Word's does.
+        .Undo => if s.part != 0 { s.ed.undo() } else if s.ed.undo_with(mut s.heads) { s.stale = true },
         // With nothing to redo, Word's Ctrl+Y repeats.
-        .Redo => if s.ed.can_redo() { s.ed.redo() } else { repeat_last(mut s) },
+        .Redo => if !s.ed.can_redo() { repeat_last(mut s) } else if s.part != 0 { s.ed.redo() } else if s.ed.redo_with(mut s.heads) { s.stale = true },
         .Scroll { to } => {
             s.top = to
             s.follow = false
@@ -291,6 +320,8 @@ priv fn repeatable(s: State, act: Act) -> Option<Act> {
         .Toggle { .. } | .Emphasize { .. } | .Border { .. } | .Shade { .. } | .Size { .. } | .SizeTo { .. } | .Style { .. } | .Font { .. } => .Some(act.clone()),
         .Align { .. } | .Indent { .. } | .Hang { .. } | .Spacing { .. } | .List { .. } | .PickList { .. } | .RestartList | .ContinueList | .Color { .. } | .Highlight { .. } => .Some(act.clone()),
         .ChangeCase { .. } | .Effect { .. } | .UpdateStyle { .. } | .DeleteStyle { .. } | .ClearFormatting | .ResetCharacters | .PasteFormat | .InsertTable { .. } => .Some(act.clone()),
+        .TableStyle { .. } | .TableOption { .. } | .CellShade { .. } | .CellBorder { .. } | .CellAlign { .. } => .Some(act.clone()),
+        .PageColor { .. } | .Hyphenation { .. } | .Unhyphenate { .. } | .Watermark { .. } | .LineNumbers { .. } | .Unnumber { .. } => .Some(act.clone()),
         _ => .None,
     }
 }
@@ -359,6 +390,23 @@ priv fn go_back(mut s: State) {
     let at = s.edits[n - 1 - s.back % n]
     s.back += 1
     s.ed.place(at, false)
+}
+
+/// The AutoFit menu's three choices on the caret's table.
+priv fn auto_fit(mut s: State, how: u8) {
+    let .Some(table) = s.ed.table_at(s.ed.caret.para) else { return }
+    let room = (geometry(s.page()).text_w * 15.0).to_f64().to_u64()
+    if how == 1u8 {
+        s.ed.autofit_window(room)
+    } else if how == 2u8 {
+        s.ed.autofit_fixed()
+    } else {
+        let text = s.ed.rich()
+        let (looks, inks) = rich_looks_in(text, s.fonts)
+        let (from, to) = s.ed.table_range(s.ed.caret.para)
+        let (least, most) = column_needs(text, looks, inks, s.view.widths, from, to, s.ed.sheet.tables.list[table].grid)
+        s.ed.autofit_contents(least, most, room)
+    }
 }
 
 /// A new table at the caret, its columns `column` twips wide, or with 0 sharing the

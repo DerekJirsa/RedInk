@@ -1,0 +1,105 @@
+namespace redink
+
+// The letters of a text box as outlines, for text that is drawn turned: the window's own
+// text cannot be (docs/word-analysis.md section 71).
+
+/// The outlines of one colour.
+pub struct Inked {
+    pub color: u32 = 0,
+    pub shape: Outline = Outline {},
+}
+
+/// The face a piece of text is drawn from: its own, or for the built-in face the first
+/// loaded called Arial.
+priv fn face_of(library: Vec<Family>, face: u64) -> Option<(u64, u64)> {
+    if face != 0 {
+        if (face - 1) / 4 >= library.len() { return .None }
+        return .Some(((face - 1) / 4, (face - 1) % 4))
+    }
+    for i in 0..library.len() {
+        if std.text.ascii_lower_str(library[i].name) == "arial" { return .Some((i, 0)) }
+    }
+    if library.is_empty() { return .None }
+    .Some((0, 0))
+}
+
+priv fn add_corner(mut out: Outline, x: f32, y: f32) { out.points.push(Dot { x: x, y: y }) }
+
+/// `glyphs`, in the font's units, set with their origin at (`x`, `baseline`).
+priv fn add_glyphs(mut out: Outline, glyphs: Outline, scale: f32, x: f32, baseline: f32) {
+    let base = out.points.len()
+    for i in 0..glyphs.points.len() { add_corner(mut out, x + glyphs.points[i].x * scale, baseline - glyphs.points[i].y * scale) }
+    for i in 0..glyphs.ends.len() { out.ends.push(base + glyphs.ends[i]) }
+}
+
+priv fn at_color(mut out: Vec<Inked>, color: u32) -> u64 {
+    for i in 0..out.len() {
+        if out[i].color == color { return i }
+    }
+    out.push(Inked { color: color })
+    out.len() - 1
+}
+
+/// The letters and underlines of `drawn`, one entry a colour, in the measure of its place
+/// on the page and before any turn. `automatic` stands for the colour of text that states
+/// none.
+pub fn text_outlines(drawn: Drawn, automatic: u32, w: Widths, library: Vec<Family>) -> Vec<Inked> {
+    let out: Vec<Inked> = []
+    for k in 0..drawn.lines.len() {
+        let line = drawn.lines[k]
+        let whole = drawn.paragraphs[line.para].clone()
+        let pen = line.indent
+        let off = line.start
+        while off < line.end {
+            let end = next_off(whole, off)
+            let now = ink_at(drawn.inks, line.para, off)
+            let next = step_at(pen, whole, drawn.inks, line.para, off, end, line.tabs, w)
+            let x = drawn_x(line, whole, pen, off)
+            let far = drawn_x(line, whole, next, end)
+            pen = next
+            let piece = whole[off..end].clone()
+            off = end
+            if piece == "\t" || now.pic_w > 0.0 { continue }
+            let color = if now.color == 0u32 { automatic } else { now.color }
+            // A shadow is a second copy under the letters, listed before their colour.
+            if now.fx.shade != 0u32 && piece != " " && face_of(library, now.face) is .Some(found) {
+                let under = at_color(mut out, now.fx.shade % 0x1000000u32)
+                let face = library[found.0].faces[found.1].line_outline(piece)
+                let scale = size_px(now.size) / library[found.0].faces[found.1].upm.to_f64().to_f32()
+                add_glyphs(mut out[under].shape, face, scale, x + now.fx.dx, line.y + line.raise + line.up - now.lift + now.fx.dy)
+            }
+            let at = at_color(mut out, color)
+            let baseline = line.y + line.raise + line.up - now.lift
+            let size = size_px(now.size)
+            if now.under != 0u8 {
+                let low = baseline + size * 0.1
+                let thick = size / 16.0
+                add_corner(mut out[at].shape, x, low)
+                add_corner(mut out[at].shape, far, low)
+                add_corner(mut out[at].shape, far, low + thick)
+                add_corner(mut out[at].shape, x, low + thick)
+                out[at].shape.ends.push(out[at].shape.points.len())
+            }
+            if piece == " " { continue }
+            let .Some((family, style)) = face_of(library, now.face) else { continue }
+            let shown = if now.upper { std.text.ascii_upper_str(piece) } else { piece.clone() }
+            let glyphs = library[family].faces[style].line_outline(shown)
+            let scale = size / library[family].faces[style].upm.to_f64().to_f32()
+            add_glyphs(mut out[at].shape, glyphs, scale, x, baseline)
+        }
+    }
+    move out
+}
+
+/// `shape` turned clockwise by `rot` about (`x`, `y`), then made `z` times larger.
+pub fn turned_outline(shape: Outline, rot: u64, x: f32, y: f32, z: f32) -> Outline {
+    let c = std.f32.cos(turn_radians(rot))
+    let s = std.f32.sin(turn_radians(rot))
+    let out = Outline { points: [], ends: shape.ends.clone() }
+    for i in 0..shape.points.len() {
+        let dx = shape.points[i].x - x
+        let dy = shape.points[i].y - y
+        out.points.push(Dot { x: (x + dx * c - dy * s) * z, y: (y + dx * s + dy * c) * z })
+    }
+    move out
+}

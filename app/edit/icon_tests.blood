@@ -1,0 +1,33 @@
+namespace redink
+
+// Icons put in a document (docs/word-analysis.md section 71).
+
+test "every icon has outlines, a PNG and an SVG" {
+    for n in 0..ICON_COUNT {
+        let outline = icon_outline(n)
+        assert !outline.ends.is_empty()
+        for i in 0..outline.points.len() {
+            let p = outline.points[i]
+            assert p.x >= 0.0 && p.x <= 96.0 && p.y >= 0.0 && p.y <= 96.0
+        }
+        assert icon_svg(n).contains("<path d=\"M")
+    }
+    let png = icon_png(0) ?? []
+    assert image_kind(png.view_of()) == "png"
+    // The hole of the clock is clear, its hand is not.
+    let clock = icon_pixels(10, 96, 0u32)
+    assert clock[(48 * 96 + 25) * 4 + 3] == 0u8 && clock[(35 * 96 + 47) * 4 + 3] == 255u8
+}
+
+test "an icon is saved with its SVG beside its PNG" {
+    let e = Editor.open([""])
+    assert e.insert_icon(1)
+    let file = new_docx(e.rich())?
+    let back = Editor.open_rich(read_docx(file.view_of())?.rich())
+    assert back.paragraphs[0] == PICTURE && back.sheet.pictures.len() == 1
+    assert back.sheet.pictures[0].cx == 914400 && back.sheet.pictures[0].cy == 914400
+    assert back.sheet.pictures[0].xml.contains("svgBlip")
+    // A second save keeps both files.
+    let again = save_docx(file.view_of(), back.rich())?
+    assert read_docx(again.view_of())?.rich().sheet.pictures[0].xml.contains("svgBlip")
+}

@@ -4,7 +4,7 @@ namespace redink
 // editing rules in editor.blood, line breaking in layout.blood, the page in page_draw.blood.
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, std.Unsafe, WinCom, WinClip, WinWindow } {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, std.Unsafe, WinCom, WinClip, WinWindow, WinPrint } {
         run_app()
     }
 }

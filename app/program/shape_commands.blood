@@ -16,10 +16,31 @@ pub fn shape_chosen(s: State) -> bool { chosen_shape(s) is .Some(_) }
 /// Waits for the drag that draws shape `kind` (one more than its place), or stops waiting.
 pub fn start_shape(mut s: State, kind: u64) {
     s.menu = 0u8
-    s.placing = if kind <= SHAPE_COUNT { kind } else { 0 }
+    if kind >= SMART_KIND {
+        s.follow = true
+        let room = geometry(s.page())
+        s.ed.insert_smart((kind - SMART_KIND).to_u32().to_u8(), room.text_w.to_f64().to_u64() * EMU_PER_PX)
+        return
+    }
+    if kind >= CHART_KIND {
+        s.follow = true
+        let room = geometry(s.page())
+        s.ed.insert_chart((kind - CHART_KIND).to_u32().to_u8(), room.text_w.to_f64().to_u64() * EMU_PER_PX)
+        return
+    }
+    if kind >= ICON_KIND {
+        s.follow = true
+        if !s.ed.insert_icon(kind - ICON_KIND) { s.status = "The icon could not be made" }
+        return
+    }
+    if kind >= WORDART_KIND {
+        insert_word_art(mut s, kind - WORDART_KIND)
+        return
+    }
+    s.placing = if kind <= TEXT_BOX_KIND { kind } else { 0 }
     s.picked = 0
     s.cropping = false
-    s.status = if s.placing == 0 { "" } else { "Drag on the page to draw the shape, or click for one an inch wide. Esc cancels." }
+    s.status = if s.placing == 0 { "" } else if s.placing == TEXT_BOX_KIND { "Drag on the page to draw the text box. Esc cancels." } else { "Drag on the page to draw the shape, or click for one an inch wide. Esc cancels." }
 }
 
 /// The preset and the box a drag from `s.shape_from` to `s.shape_to` draws, and whether
@@ -43,6 +64,9 @@ pub fn drawn_box(s: State) -> (str, Area, bool, bool) {
 /// Puts the shape that was dragged out into the text, beside the nearest line, and picks it.
 pub fn insert_shape(mut s: State) {
     let (prst, area, flip_h, flip_v) = drawn_box(s)
+    let wording = s.placing == TEXT_BOX_KIND
+    if wording && area.w < 40.0 { area.w = 192.0 }
+    if wording && area.h < 24.0 { area.h = 96.0 }
     s.placing = 0
     s.status = ""
     let page = s.view.page
@@ -68,11 +92,34 @@ pub fn insert_shape(mut s: State) {
     }
     let x = area.x - moved_by(s.view.leaves, page, on, true).0
     let id = 300000 + floats_of(s.body_rich()).len() + 1
-    let n = s.ed.add_shape(para, shape_run(prst, x, y - top, area.w, area.h, flip_h, flip_v, id))
+    let run = if wording { text_box_run(x, y - top, area.w, area.h, id) } else { shape_run(prst, x, y - top, area.w, area.h, flip_h, flip_v, id) }
+    let n = s.ed.add_shape(para, run)
+    if n != 0 && wording {
+        s.tab = TAB_HOME
+        enter_box(mut s, n)
+        return
+    }
     if n != 0 {
         s.picked = n
         s.tab = TAB_SHAPE
         s.stale = true
+    }
+}
+
+/// Puts new WordArt beside the caret's paragraph, in the middle of the text's width, and
+/// selects its words so that typing replaces them.
+priv fn insert_word_art(mut s: State, look: u64) {
+    if s.part != 0 { leave_story(mut s) }
+    s.placing = 0
+    let wide: f32 = 360.0
+    let x = (s.view.page.text_w - wide) / 2.0
+    let id = 300000 + floats_of(s.body_rich()).len() + 1
+    let n = s.ed.add_shape(s.ed.caret.para, word_art_run(look, x, 0.0, wide, 72.0, id))
+    if n == 0 { return }
+    s.tab = TAB_HOME
+    enter_box(mut s, n)
+    if s.boxing != 0 {
+        s.ed.anchor = Pos { para: 0, off: 0 }
     }
 }
 
@@ -98,14 +145,4 @@ pub fn shape_do(mut s: State, act: ShapeAct) {
             repaint(mut s, look)
         }
     }
-}
-
-/// OK of the dialog that types a shape's text.
-pub fn shape_text_ok(mut s: State) {
-    let text = s.dialog.text[0].clone()
-    let changed = s.dialog.text[0] != s.dialog.was_text[0]
-    s.dialog = Dialog {}
-    if !changed || !shape_chosen(s) { return }
-    let drawing = s.ed.float_drawing(s.picked)
-    if s.ed.redraw_float(s.picked, with_words(drawing, text)) { s.stale = true }
 }

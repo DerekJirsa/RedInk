@@ -149,11 +149,7 @@ priv fn numbered(code: str, page: str) -> str {
 /// RedInk does not work out. `pages` is each paragraph's page.
 priv fn result_of(s: State, code: str, p: u64, pages: Vec<str>) -> Option<str> {
     let name = field_name(code)
-    if name == "date" || name == "time" {
-        let picture = argument(code, "\\@")
-        let shown = if !picture.is_empty() { picture } else if name == "date" { "M/d/yyyy" } else { "h:mm am/pm" }
-        return .Some(date_text(shown, s.clock))
-    }
+    if clock_result(code, s.clock) is .Some(value) { return .Some(value) }
     if name == "numpages" { return .Some(numbered(code, "${s.page_count()}")) }
     if name == "numwords" { return .Some("${word_count(without_deletions(s.body_rich()))}") }
     if name == "filename" { return .Some(if s.path.is_empty() { "Document1" } else { file_name(s.path, "docx") }) }
@@ -199,11 +195,49 @@ pub fn Editor.caret_field(e: Editor) -> u64 {
     field
 }
 
-/// A `DATE` field with the format `picture`, at the caret.
-pub fn insert_date(mut s: State, picture: str) {
-    let value = date_text(picture, s.clock)
+/// What a `DATE` or `TIME` field says at `moment`; none for another field.
+priv fn clock_result(code: str, moment: Moment) -> Option<str> {
+    let name = field_name(code)
+    if name != "date" && name != "time" { return .None }
+    let picture = argument(code, "\\@")
+    let shown = if !picture.is_empty() { picture } else if name == "date" { "M/d/yyyy" } else { "h:mm am/pm" }
+    .Some(date_text(shown, moment))
+}
+
+/// The `DATE` and `TIME` fields of the headers and footers as they read at `moment`: Word
+/// brings these up to date when it opens a file, and leaves the others as saved.
+pub fn refresh_story_dates(mut heads: Heads, moment: Moment) {
+    for i in 0..heads.stories.len() {
+        if !heads.stories[i].used || heads.stories[i].locked || heads.stories[i].text.sheet.fields.is_empty() { continue }
+        let e = Editor.open_rich(heads.stories[i].text)
+        let changed = false
+        for p in 0..e.paragraphs.len() {
+            let off: u64 = 0
+            while off < e.paragraphs[p].len() {
+                let field = e.field_at(p, off)
+                if field == 0 {
+                    off += 1
+                    continue
+                }
+                let end = off + 1
+                while end < e.paragraphs[p].len() && e.field_at(p, end) == field { end += 1 }
+                if clock_result(instruction(e.sheet.fields[field - 1].head), moment) is .Some(value) && !value.is_empty() && e.paragraphs[p][off..end] != value {
+                    e.put_result(p, off, end, value)
+                    changed = true
+                    off += value.len()
+                    continue
+                }
+                off = end
+            }
+        }
+        if changed { heads.stories[i].text = e.rich() }
+    }
+}
+
+/// Puts `value` at the caret as the result of a field with the instruction `code`.
+priv fn insert_field(mut s: State, code: str, value: str) {
     s.ed.insert(value)
-    let head = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> DATE \\@ \"${picture}\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+    let head = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
     // Not `adopted_field`: two alike side by side would be written as one.
     s.ed.sheet.fields.push(DocField { head: move head, tail: "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>" })
     let field = s.ed.sheet.fields.len()
@@ -213,6 +247,18 @@ pub fn insert_date(mut s: State, picture: str) {
         s.ed.styles[p][i] = s.ed.in_field(format, field)
     }
     s.stale = true
+}
+
+/// A `DATE` field with the format `picture`, at the caret.
+pub fn insert_date(mut s: State, picture: str) {
+    let value = date_text(picture, s.clock)
+    insert_field(mut s, "DATE \\@ \"${picture}\"", value)
+}
+
+/// A `FILENAME` field at the caret. Like Word's, it keeps its text until F9.
+pub fn insert_file_name(mut s: State) {
+    let value = if s.path.is_empty() { "Document1" } else { file_name(s.path, "docx") }
+    insert_field(mut s, "FILENAME", value)
 }
 
 /// F9: the fields in the selection, or the one at the caret, and the table of contents

@@ -10,8 +10,9 @@ priv const LONGEST_NAME: u64 = 200
 /// What the document is called, without its ending.
 pub fn document_name(path: str) -> str {
     if path.is_empty() { return "Document1" }
-    let name = file_name(path, "docx")
-    name[0..name.len() - 5].clone()
+    let ending = ending_of_document(path)
+    let name = file_name(path, ending)
+    name[0..name.len() - ending.len() - 1].clone()
 }
 
 /// The folder part of `path`, with its last separator.
@@ -35,6 +36,7 @@ priv fn is_device(name: str) -> bool {
 pub fn usable_name(typed: str) -> Option<str> {
     let name = typed.trim().clone()
     if std.text.ascii_lower_str(name.clone()).ends_with(".docx") { name = name[0..name.len() - 5].trim().clone() }
+    else if std.text.ascii_lower_str(name.clone()).ends_with(".odt") || std.text.ascii_lower_str(name.clone()).ends_with(".doc") { name = name[0..name.len() - 4].trim().clone() }
     if name.is_empty() || name.len() > LONGEST_NAME || name.ends_with(".") || is_device(name) { return .None }
     for i in 0..name.len() {
         if name.byte(i) < 0x20u8 { return .None }
@@ -47,7 +49,8 @@ pub fn usable_name(typed: str) -> Option<str> {
 
 /// Gives the saved file another name in its folder. The dialog stays when it cannot.
 pub fn rename_file(mut s: State, name: str) needs { std.sys.Fs } {
-    let target = "${folder_part(s.path)}${name}.docx"
+    let ending = ending_of_document(s.path)
+    let target = "${folder_part(s.path)}${name}.${ending}"
     if target == s.path {
         s.dialog.kind = DIALOG_NONE
         return
@@ -55,14 +58,16 @@ pub fn rename_file(mut s: State, name: str) needs { std.sys.Fs } {
     // Windows takes names that differ only in case for the same file.
     let recased = std.text.ascii_lower_str(target.clone()) == std.text.ascii_lower_str(s.path.clone())
     if !recased && !((try std.sys.Fs.exists(target)) is .Ok(false)) {
-        s.status = "Not renamed: ${name}.docx is already in that folder"
+        s.status = "Not renamed: ${name}.${ending} is already in that folder"
         return
     }
     if (try std.sys.Fs.rename(s.path, target)) is .Err(_) {
         s.status = "Could not rename the file. Is it open in another program?"
         return
     }
+    forget_file(mut s, s.path.clone())
     s.path = move target
+    remember_file(mut s, s.path.clone())
     // The recovery copy, when there is one, must lead to the new name.
     if !s.recovery.is_empty() && (try std.sys.Fs.exists("${s.recovery}.source")) is .Ok(true) {
         if (try std.sys.Fs.write("${s.recovery}.source", std.bytes.of_str(s.path))) is .Err(_) {
@@ -71,7 +76,7 @@ pub fn rename_file(mut s: State, name: str) needs { std.sys.Fs } {
             return
         }
     }
-    s.status = "Renamed to ${name}.docx"
+    s.status = "Renamed to ${name}.${ending}"
     s.dialog.kind = DIALOG_NONE
 }
 

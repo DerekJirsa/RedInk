@@ -1,0 +1,67 @@
+namespace redink
+
+// What typing in a text box on the page needs of the document: the box's paragraphs as a
+// text of their own, and putting them back (docs/word-analysis.md section 71).
+
+/// The `State.part` of a text box being typed in.
+pub const BOX_PART: u64 = 1000
+
+priv const BOX_OPEN: str = "<w:txbxContent>"
+priv const BOX_CLOSE: str = "</w:txbxContent>"
+
+/// `words` with the paragraphs of `text` in place of its own. None when they hold what
+/// cannot be written back.
+pub fn box_words(words: str, text: Rich) -> Option<str> {
+    let held = if words.is_empty() { "<w:p/>" } else { words.clone() }
+    let document = "<w:document xmlns:w=\"${WORD_NS}\"><w:body>${held}</w:body></w:document>"
+    let data = std.bytes.of_str(document)
+    let .Ok(next) = try rewrite_body(data.view_of(), text) else { return .None }
+    let .Ok(out) = try std.text.from_utf8_slice(next.view_of()) else { return .None }
+    let from = (out.find("<w:body>") catch { _ => return .None }) + 8
+    let to = out.find("</w:body>") catch { _ => return .None }
+    if to < from { return .None }
+    .Some(out[from..to].clone())
+}
+
+/// True for a box whose paragraphs can be typed in: no tables, pictures or drawings.
+pub fn box_editable(words: str) -> bool { !words.contains("<w:tbl>") && !words.contains("<w:drawing") && !words.contains("<w:pict") && !words.contains("<w:object") }
+
+/// The paragraphs in the box of floating object `n`, and whether it has one.
+pub fn Editor.box_of(e: Editor, n: u64) -> Option<str> {
+    let .Some((_, runs, r)) = e.float_run(n) else { return .None }
+    let run = bare_shape_run(runs[r])
+    if run.contains("<w:txbxContent/>") { return .Some("") }
+    let from = (run.find(BOX_OPEN) catch { _ => return .None }) + BOX_OPEN.len()
+    let to = run.find(BOX_CLOSE) catch { _ => return .None }
+    if to < from { return .None }
+    .Some(run[from..to].clone())
+}
+
+/// Gives shape `n` an empty box to type in, when it has none.
+pub fn Editor.open_box(mut e: Editor, n: u64) -> bool {
+    if e.box_of(n) is .Some(_) { return true }
+    let .Some((p, runs, r)) = e.float_run(n) else { return false }
+    let run = bare_shape_run(runs[r])
+    if !run.contains("<wps:wsp") { return false }
+    let at = run.find("<wps:bodyPr") catch { _ => return false }
+    e.checkpoint(false)
+    runs[r] = "${run[0..at]}<wps:txbx>${BOX_OPEN}<w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr></w:p>${BOX_CLOSE}</wps:txbx>${run[at..run.len()]}"
+    e.set_anchors(p, joined_runs(runs, runs.len()))
+    true
+}
+
+/// Puts `words` in the box of floating object `n`, as part of the step already taken.
+pub fn Editor.set_box_words(mut e: Editor, n: u64, words: str) {
+    let .Some((p, runs, r)) = e.float_run(n) else { return }
+    // Only the drawing for current readers is kept: the other would show the old text.
+    let run = bare_shape_run(runs[r])
+    if run.contains("<w:txbxContent/>") {
+        runs[r] = run.replace("<w:txbxContent/>", "${BOX_OPEN}${words}${BOX_CLOSE}")
+    } else {
+        let from = (run.find(BOX_OPEN) catch { _ => return }) + BOX_OPEN.len()
+        let to = run.find(BOX_CLOSE) catch { _ => return }
+        if to < from { return }
+        runs[r] = "${run[0..from]}${words}${run[to..run.len()]}"
+    }
+    e.set_anchors(p, joined_runs(runs, runs.len()))
+}

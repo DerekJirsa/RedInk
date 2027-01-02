@@ -396,6 +396,9 @@ fn add_part(mut archive: zip.Archive, path: str, text: str) fails { DocxError } 
 priv const STYLES_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"
 priv const STYLES_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 priv const LISTS_TYPE: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+priv const CHART_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+priv const PACKAGE_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package"
+priv const CHART_TYPE: str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
 priv const IMAGE_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 priv const LISTS_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
 
@@ -518,18 +521,78 @@ pub fn add_missing_links(mut archive: zip.Archive, body_path: str, text: Rich) f
     add_part(mut archive, body_path, "${body[0..end]} xmlns:r=\"${RELATIONSHIPS}\"${body[end..body.len()]}")?
 }
 
+/// Adds the part and the workbook of a chart RedInk made, unless the package has it.
+priv fn add_chart(mut archive: zip.Archive, folder: str, rels: str, chart: Picture) fails { DocxError } {
+    let rid = chart.rid.clone()
+    if (part_text(archive, rels) ?? "").contains("Id=\"${rid}\"") { return }
+    // One read from another file has parts of its own that this one lacks.
+    let .Some(data) = parse_chart(chart.source) else { fail DocxError.Unsupported }
+    let ours = rid == chart_name(chart.source)
+    let part = if ours { chart.source.clone() } else { chart_part(data) }
+    let file = "charts/${rid}.xml"
+    add_part(mut archive, "${folder}${file}", part)?
+    let book = chart_workbook(data)?
+    zip.Archive.put(mut archive, "${folder}embeddings/${rid}.xlsx", book.view_of(), .Stored) catch { _ => fail DocxError.NotAPackage }
+    add_relationship(mut archive, rels_path("${folder}${file}"), "<Relationship Id=\"rId1\" Type=\"${PACKAGE_LINK}\" Target=\"../embeddings/${rid}.xlsx\"/>")?
+    add_relationship(mut archive, rels, "<Relationship Id=\"${rid}\" Type=\"${CHART_LINK}\" Target=\"${file}\"/>")?
+    add_content_type(mut archive, "<Override PartName=\"/${folder}${file}\" ContentType=\"${CHART_TYPE}\"/>")?
+    let .Some(types) = part_text(archive, "[Content_Types].xml") else { fail DocxError.Unsupported }
+    if !types.contains("Extension=\"xlsx\"") { add_content_type(mut archive, "<Default Extension=\"xlsx\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\"/>")? }
+}
+
+/// Adds the five parts of a diagram RedInk made, unless the package has them.
+priv fn add_smart(mut archive: zip.Archive, folder: str, rels: str, art: Picture) fails { DocxError } {
+    let rid = art.rid.clone()
+    if (part_text(archive, rels) ?? "").contains("Id=\"${rid}\"") { return }
+    // One of another's has parts that this package lacks.
+    let .Some(data) = parse_smart(art.source) else { fail DocxError.Unsupported }
+    add_diagram_part(mut archive, folder, rels, "${rid}", "data", smart_data_part(data, "${rid}D"), "diagramData", "drawingml.diagramData")?
+    add_diagram_part(mut archive, folder, rels, "${rid}L", "layout", smart_layout_part(data.kind), "diagramLayout", "drawingml.diagramLayout")?
+    add_diagram_part(mut archive, folder, rels, "${rid}Q", "quickStyle", smart_style_part(), "diagramQuickStyle", "drawingml.diagramStyle")?
+    add_diagram_part(mut archive, folder, rels, "${rid}C", "colors", smart_colors_part(), "diagramColors", "drawingml.diagramColors")?
+    let file = "diagrams/drawing${rid}.xml"
+    add_part(mut archive, "${folder}${file}", art.source)?
+    add_relationship(mut archive, rels, "<Relationship Id=\"${rid}D\" Type=\"http://schemas.microsoft.com/office/2007/relationships/diagramDrawing\" Target=\"${file}\"/>")?
+    add_content_type(mut archive, "<Override PartName=\"/${folder}${file}\" ContentType=\"application/vnd.ms-office.drawingml.diagramDrawing+xml\"/>")?
+}
+
+priv fn add_diagram_part(mut archive: zip.Archive, folder: str, rels: str, id: str, name: str, part: str, link: str, content: str) fails { DocxError } {
+    let file = "diagrams/${name}${id}.xml"
+    add_part(mut archive, "${folder}${file}", part)?
+    add_relationship(mut archive, rels, "<Relationship Id=\"${id}\" Type=\"${OFFICE_LINKS}/${link}\" Target=\"${file}\"/>")?
+    add_content_type(mut archive, "<Override PartName=\"/${folder}${file}\" ContentType=\"application/vnd.openxmlformats-officedocument.${content}+xml\"/>")?
+}
+
+/// Adds the SVG of an icon, which goes with its PNG.
+priv fn add_vector(mut archive: zip.Archive, folder: str, rels: str, rid: str, svg: str) fails { DocxError } {
+    let file = "media/${rid}.svg"
+    zip.Archive.put(mut archive, "${folder}${file}", std.bytes.of_str(svg), .Stored) catch { _ => fail DocxError.NotAPackage }
+    add_relationship(mut archive, rels, "<Relationship Id=\"${rid}Svg\" Type=\"${IMAGE_LINK}\" Target=\"${file}\"/>")?
+    let .Some(types) = part_text(archive, "[Content_Types].xml") else { fail DocxError.Unsupported }
+    if !types.contains("Extension=\"svg\"") { add_content_type(mut archive, "<Default Extension=\"svg\" ContentType=\"image/svg+xml\"/>")? }
+}
+
 /// Adds the image files of the pictures RedInk put in `text`, unless an earlier save did.
-priv fn add_missing_pictures(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
+fn add_missing_pictures(mut archive: zip.Archive, body_path: str, text: Rich) fails { DocxError } {
     let used = used_pictures(text)
     let folder = folder_of(body_path)
     let rels = rels_path(body_path)
     for i in 0..used.len() {
         let n = used[i] - 1
+        if !smart_rid(text.sheet.pictures[n].xml).is_empty() {
+            add_smart(mut archive, folder, rels, text.sheet.pictures[n])?
+            continue
+        }
+        if !text.sheet.pictures[n].source.is_empty() {
+            add_chart(mut archive, folder, rels, text.sheet.pictures[n])?
+            continue
+        }
         if !text.sheet.pictures[n].xml.is_empty() { continue }
         let rid = text.sheet.pictures[n].rid.clone()
         let kind = image_kind(text.sheet.pictures[n].data.view_of())
         if kind.is_empty() { fail DocxError.Unsupported }
         if (part_text(archive, rels) ?? "").contains("Id=\"${rid}\"") { continue }
+        if !text.sheet.pictures[n].svg.is_empty() { add_vector(mut archive, folder, rels, rid, text.sheet.pictures[n].svg)? }
         let file = "media/${rid}.${kind}"
         zip.Archive.put(mut archive, "${folder}${file}", text.sheet.pictures[n].data.view_of(), .Stored) catch { _ => fail DocxError.NotAPackage }
         let link = "<Relationship Id=\"${rid}\" Type=\"${IMAGE_LINK}\" Target=\"${file}\"/>"
@@ -584,6 +647,70 @@ priv fn sync_tracking(mut archive: zip.Archive, body_path: str, on: bool) fails 
     add_part(mut archive, path, "${part[0..at]}<w:trackRevisions/>${part[at..part.len()]}")?
 }
 
+/// The order the schema gives the settings.
+priv const SETTINGS_ORDER: str = "writeProtection view zoom removePersonalInformation removeDateAndTime doNotDisplayPageBoundaries displayBackgroundShape printPostScriptOverText printFractionalCharacterWidth printFormsData embedTrueTypeFonts embedSystemFonts saveSubsetFonts saveFormsData mirrorMargins alignBordersAndEdges bordersDoNotSurroundHeader bordersDoNotSurroundFooter gutterAtTop hideSpellingErrors hideGrammaticalErrors activeWritingStyle proofState formsDesign attachedTemplate linkStyles stylePaneFormatFilter stylePaneSortMethod documentType mailMerge revisionView trackRevisions doNotTrackMoves doNotTrackFormatting documentProtection autoFormatOverride styleLockTheme styleLockQFSet defaultTabStop autoHyphenation consecutiveHyphenLimit hyphenationZone doNotHyphenateCaps showEnvelope summaryLength clickAndTypeStyle defaultTableStyle evenAndOddHeaders bookFoldRevPrinting bookFoldPrinting bookFoldPrintingSheets drawingGridHorizontalSpacing drawingGridVerticalSpacing displayHorizontalDrawingGridEvery displayVerticalDrawingGridEvery doNotUseMarginsForDrawingGridOrigin drawingGridHorizontalOrigin drawingGridVerticalOrigin doNotShadeFormData noPunctuationKerning characterSpacingControl printTwoOnOne strictFirstAndLastChars noLineBreaksAfter noLineBreaksBefore savePreviewPicture doNotValidateAgainstSchema saveInvalidXml ignoreMixedContent alwaysShowPlaceholderText doNotDemarcateInvalidXml saveXmlDataOnly useXSLTWhenSaving saveThroughXslt showXMLTags alwaysMergeEmptyNamespace updateFields hdrShapeDefaults footnotePr endnotePr compat docVars rsids mathPr attachedSchema themeFontLang clrSchemeMapping doNotIncludeSubdocsInStats doNotAutoCompressPictures forceUpgrade captions readModeInkLockDown smartTagType schemaLibrary shapeDefaults doNotEmbedSmartTags decimalSymbol listSeparator"
+
+/// `body` with the page colour `color`, before `w:body`, or with none without one.
+priv fn with_background(body: str, color: u32) -> str {
+    let text = body.clone()
+    if (try text.find("<w:background")) is .Ok(from) {
+        let rest = text[from..text.len()]
+        let end: u64 = 0
+        if (try rest.find(">")) is .Ok(gt) {
+            end = gt + 1
+            if !rest[0..gt].ends_with("/") {
+                if (try rest.find("</w:background>")) is .Ok(close) { end = close + 15 }
+            }
+        }
+        text = "${text[0..from]}${text[from + end..text.len()]}"
+    }
+    if color == 0u32 { return move text }
+    let .Ok(at) = try text.find("<w:body") else { return move text }
+    "${text[0..at]}<w:background w:color=\"${hex_of(color - MARKED)}\"/>${text[at..text.len()]}"
+}
+
+/// `settings` with its root's child `name` replaced by `fresh`, or taken out.
+priv fn with_setting(settings: str, name: str, fresh: str) -> str {
+    let .Ok(root) = try settings.find("<w:settings") else { return settings.clone() }
+    let rest = settings[root..settings.len()]
+    let .Ok(gt) = try rest.find(">") else { return settings.clone() }
+    let open_end = root + gt + 1
+    let empty = rest[0..gt].ends_with("/")
+    let inner = ""
+    let tail = ""
+    if !empty {
+        let .Ok(close) = try settings.find("</w:settings>") else { return settings.clone() }
+        inner = settings[open_end..close].clone()
+        tail = settings[close + 13..settings.len()].clone()
+    }
+    let made = with_ordered("<w:settings>${inner}</w:settings>", "settings", name, fresh, SETTINGS_ORDER)
+    let head = if empty { "${settings[0..open_end - 2]}>" } else { settings[0..open_end].clone() }
+    "${head}${made[12..made.len()]}${tail}"
+}
+
+/// Writes the page colour and the hyphenation, where they differ from what the file says.
+priv fn sync_look(mut archive: zip.Archive, body_path: str, look: DocLook) fails { DocxError } {
+    let .Some(body) = part_text(archive, body_path) else { fail DocxError.Unsupported }
+    let found = related(archive, body_path, "/settings")
+    let settings = ""
+    if found is .Some(path) {
+        if part_text(archive, path) is .Some(text) { settings = text.clone() }
+    }
+    let was = doc_look_of(body, settings)
+    if same_doc_look(was, look) { return }
+    if was.page_color != look.page_color { add_part(mut archive, body_path, with_background(body, look.page_color))? }
+    let next = if settings.is_empty() { "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:settings xmlns:w=\"${WORD_NS}\"></w:settings>" } else { settings.clone() }
+    if look.page_color != 0u32 && was.page_color == 0u32 { next = with_setting(next, "displayBackgroundShape", "<w:displayBackgroundShape/>") }
+    if was.hyphens != look.hyphens { next = with_setting(next, "autoHyphenation", if look.hyphens { "<w:autoHyphenation/>" } else { "" }) }
+    if was.hyphen_limit != look.hyphen_limit { next = with_setting(next, "consecutiveHyphenLimit", if look.hyphen_limit > 0 { "<w:consecutiveHyphenLimit w:val=\"${look.hyphen_limit}\"/>" } else { "" }) }
+    if was.whole_capitals != look.whole_capitals { next = with_setting(next, "doNotHyphenateCaps", if look.whole_capitals { "<w:doNotHyphenateCaps/>" } else { "" }) }
+    if found is .Some(path) {
+        add_part(mut archive, path, next)?
+    } else {
+        add_linked_part(mut archive, body_path, "settings.xml", SETTINGS_TYPE, SETTINGS_LINK, "rIdRedInkSettings", next)?
+    }
+}
+
 /// Returns a copy of the .docx `original` holding `text`. Other parts are untouched,
 /// except for a style the text uses and the document lacks.
 pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
@@ -602,6 +729,7 @@ pub fn save_docx(original: [u8], text: Rich) -> Vec<u8> fails { DocxError } {
     }
     sync_styles(mut archive, path, text.sheet)?
     sync_tracking(mut archive, path, text.sheet.tracking)?
+    sync_look(mut archive, path, text.sheet.look)?
     declare_effects(zip.Archive.to_bytes(archive))?
 }
 
@@ -641,7 +769,16 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     // Tables are written from the text itself, without what a new file may lack.
     let carried = Rich { paragraphs: text.paragraphs.clone(), styles: text.styles.clone(), formats: text.formats.clone(), props: text.props.clone(), paras: text.paras.clone(), sheet: text.sheet.clone() }
     carried.sheet.tables = plain_tables(text.sheet.tables)
-    for i in 0..carried.sheet.pictures.len() { carried.sheet.pictures[i].xml = "" }
+    keep_table_styles(mut carried.sheet, text.sheet, carried.sheet.tables)
+    // A chart or diagram RedInk made keeps its drawing, from which its parts are written
+    // anew; another's parts are not here, so its picture goes instead.
+    for i in 0..carried.sheet.pictures.len() {
+        let ours = !carried.sheet.pictures[i].source.is_empty() && carried.sheet.pictures[i].rid.starts_with("rIdRedInk")
+        if !ours {
+            carried.sheet.pictures[i].xml = ""
+            carried.sheet.pictures[i].source = ""
+        }
+    }
     let no_marks: Vec<Marker> = []
     push_blocks(mut body, "w", carried, styled, 0, text.paragraphs.len(), no_marks)
     if text.paragraphs.is_empty() { body.push_str("<w:p/>") }
@@ -676,7 +813,8 @@ pub fn new_docx_for(text: Rich, page: PageSetup) -> Vec<u8> fails { DocxError } 
     }
     sync_notes(mut archive, "word/document.xml", carried)?
     sync_tracking(mut archive, "word/document.xml", text.sheet.tracking)?
-    sync_styles(mut archive, "word/document.xml", text.sheet)?
+    sync_look(mut archive, "word/document.xml", text.sheet.look)?
+    sync_styles(mut archive, "word/document.xml", carried.sheet)?
     add_theme(mut archive, "word/document.xml", text.sheet.theme)?
     declare_effects(zip.Archive.to_bytes(archive))?
 }

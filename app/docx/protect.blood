@@ -1,0 +1,364 @@
+namespace redink
+
+// A password-protected .docx, as Word 2013 and later write it ([MS-OFFCRYPTO], agile
+// encryption): a compound file holding the .docx enciphered with a random key, and that key
+// enciphered with one made from the password. Measured in Word: AES-256, SHA-512, 100,000
+// turns of the hash (evidence/experiment_files.ps1).
+
+pub enum ProtectError { WrongPassword, Unsupported, Damaged }
+
+/// What is made from a password once and used for every save: the slow part.
+pub struct DocLock {
+    salt: Vec<u8> = [],
+    /// The password and salt after all the turns of the hash.
+    turned: Vec<u8> = [],
+    spin: u64 = 100000,
+}
+
+pub const SPIN: u64 = 100000
+/// A file may ask for more turns than this; RedInk will not wait for them.
+priv const MOST_SPIN: u64 = 10000000
+priv const SEGMENT: u64 = 4096
+
+// The purposes a key is made for.
+priv const FOR_INPUT: u64 = 0xFEA7D2763B4B9E79u64
+priv const FOR_VALUE: u64 = 0xD7AA0F6D3061344Eu64
+priv const FOR_KEY: u64 = 0x146E0BE7ABACD0D6u64
+priv const FOR_HMAC_KEY: u64 = 0x5FB2AD010CB9E1F6u64
+priv const FOR_HMAC_VALUE: u64 = 0xA0677F02B22C8433u64
+
+priv const NAMESPACE: str = "http://schemas.microsoft.com/office/2006/encryption"
+
+priv fn sha_of(data: Vec<u8>) -> Vec<u8> {
+    let made = std.crypto.sha512(data.view_of())
+    let out: Vec<u8> = []
+    for i in 0..64u64 { out.push(made[i]) }
+    out
+}
+
+priv fn glued(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let out = a.clone()
+    for i in 0..b.len() { out.push(b[i]) }
+    out
+}
+
+priv fn head_of(data: Vec<u8>, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push(if i < data.len() { data[i] } else { 0x36u8 }) }
+    out
+}
+
+priv fn block_of(purpose: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..8u64 { out.push(((purpose >> (56u64 - i * 8)) & 255u64).to_u8()) }
+    out
+}
+
+priv fn le32_bytes(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_le32(mut out, (value & 0xFFFFFFFFu64).to_u32())
+    out
+}
+
+/// The password as UTF-16.
+priv fn password_bytes(password: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in password.chars() {
+        let code: u32 = c
+        if code > 0xFFFFu32 {
+            let rest = code - 0x10000u32
+            push_le16(mut out, 0xD800u32 + rest / 1024u32)
+            push_le16(mut out, 0xDC00u32 + rest % 1024u32)
+        } else {
+            push_le16(mut out, code)
+        }
+    }
+    out
+}
+
+priv fn turn(password: str, salt: Vec<u8>, spin: u64) -> Vec<u8> {
+    let at = sha_of(glued(salt, password_bytes(password)))
+    for i in 0..spin { at = sha_of(glued(le32_bytes(i), at)) }
+    at
+}
+
+/// A lock for `password` with a salt of its own.
+pub fn new_lock(password: str, random: Vec<u8>) -> DocLock {
+    let salt = head_of(sha_of(glued(random, block_of(1u64))), 16)
+    DocLock { salt: salt.clone(), turned: turn(password, salt, SPIN), spin: SPIN }
+}
+
+priv fn key_for(lock: DocLock, purpose: u64, bits: u64) -> AesKey {
+    let bytes = head_of(sha_of(glued(lock.turned, block_of(purpose))), if bits == 128 { 16 } else { 32 })
+    aes_key(bytes.view_of())
+}
+
+// Reading.
+
+priv fn digit_of(c: u8) -> Option<u32> {
+    if c >= 'A' && c <= 'Z' { return .Some((c - 'A').to_u32()) }
+    if c >= 'a' && c <= 'z' { return .Some((c - 'a').to_u32() + 26u32) }
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32() + 52u32) }
+    if c == '+' { return .Some(62u32) }
+    if c == '/' { return .Some(63u32) }
+    .None
+}
+
+priv fn base64(data: Vec<u8>) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let three = 0u32
+        for k in 0..3u64 { three = (three << 8u32) | (if at + k < data.len() { data[at + k].to_u32() } else { 0u32 }) }
+        let have = if data.len() - at < 3 { data.len() - at } else { 3 }
+        for k in 0..4u64 {
+            let six = ((three >> (18u32 - k.to_u32() * 6u32)) & 63u32).to_u64()
+            out.push_byte(if k <= have { letters.byte(six) } else { 61u8 })
+        }
+        at += 3
+    }
+    out.into_str_lossy()
+}
+
+priv fn base64_read(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let held = 0u32
+    let bits = 0u32
+    for i in 0..text.len() {
+        let .Some(value) = digit_of(text.byte(i)) else { continue }
+        held = ((held << 6u32) | value) & 0xFFFFFFu32
+        bits += 6u32
+        if bits >= 8u32 {
+            bits -= 8u32
+            out.push(((held >> bits) & 255u32).to_u8())
+        }
+    }
+    out
+}
+
+/// The value of attribute `name` in the first element whose start is `open`.
+priv fn xml_attribute(xml: str, open: str, name: str) -> Option<str> {
+    let parts = xml.split(open)
+    if parts.len() < 2 { return .None }
+    let inside = parts[1].split(">")
+    let found = inside[0].split(" ${name}=\"")
+    if found.len() < 2 { return .None }
+    let value = found[1].split("\"")
+    .Some(value[0].clone())
+}
+
+priv fn info_figure(xml: str, open: str, name: str) -> Option<u64> {
+    let text = xml_attribute(xml, open, name)?
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' || value > MOST_SPIN { return .None }
+        value = value * 10 + (c - '0').to_u64()
+    }
+    .Some(value)
+}
+
+priv fn info_bytes(xml: str, open: str, name: str) -> Option<Vec<u8>> {
+    let text = xml_attribute(xml, open, name)?
+    .Some(base64_read(text))
+}
+
+/// True when `data` is a document that asks for a password.
+pub fn is_protected(data: [u8]) -> bool {
+    if !is_cfb(data) { return false }
+    let .Some(streams) = cfb_read(data) else { return false }
+    cfb_stream(streams, "EncryptionInfo") is .Some(_)
+}
+
+/// A protected file opened: the .docx in it and the lock that saves it again.
+pub struct Opened {
+    pub package: Vec<u8>,
+    pub lock: DocLock,
+}
+
+/// Opens a protected file with `password`.
+pub fn unprotect(data: [u8], password: str) -> Opened fails { ProtectError } {
+    let .Some(streams) = cfb_read(data) else { fail ProtectError.Damaged }
+    let .Some(info) = cfb_stream(streams, "EncryptionInfo") else { fail ProtectError.Damaged }
+    let .Some(sealed) = cfb_stream(streams, "EncryptedPackage") else { fail ProtectError.Damaged }
+    // Version 4.4 is the agile kind; older files use another scheme.
+    if info.len() < 8 || le16(info.view_of(), 0) != 4u32 || le16(info.view_of(), 2) != 4u32 { fail ProtectError.Unsupported }
+    let text = std.bytes.Bytes.new()
+    for i in 8..info.len() { text.push_byte(info[i]) }
+    let xml = text.into_str_lossy()
+    let data_tag = "<keyData"
+    let key_tag = "<p:encryptedKey"
+    let check_tag = "<dataIntegrity"
+    for tag in [data_tag.clone(), key_tag.clone()] {
+        let .Some(cipher) = xml_attribute(xml, tag, "cipherAlgorithm") else { fail ProtectError.Damaged }
+        let .Some(chaining) = xml_attribute(xml, tag, "cipherChaining") else { fail ProtectError.Damaged }
+        let .Some(algorithm) = xml_attribute(xml, tag, "hashAlgorithm") else { fail ProtectError.Damaged }
+        if cipher != "AES" || chaining != "ChainingModeCBC" || algorithm != "SHA512" { fail ProtectError.Unsupported }
+    }
+    let .Some(bits) = info_figure(xml, key_tag, "keyBits") else { fail ProtectError.Damaged }
+    let .Some(data_bits) = info_figure(xml, data_tag, "keyBits") else { fail ProtectError.Damaged }
+    if (bits != 128 && bits != 256) || (data_bits != 128 && data_bits != 256) { fail ProtectError.Unsupported }
+    let .Some(spin) = info_figure(xml, key_tag, "spinCount") else { fail ProtectError.Unsupported }
+    if spin > MOST_SPIN { fail ProtectError.Unsupported }
+    let .Some(salt) = info_bytes(xml, key_tag, "saltValue") else { fail ProtectError.Damaged }
+    let .Some(input) = info_bytes(xml, key_tag, "encryptedVerifierHashInput") else { fail ProtectError.Damaged }
+    let .Some(value) = info_bytes(xml, key_tag, "encryptedVerifierHashValue") else { fail ProtectError.Damaged }
+    let .Some(wrapped) = info_bytes(xml, key_tag, "encryptedKeyValue") else { fail ProtectError.Damaged }
+    let .Some(data_salt) = info_bytes(xml, data_tag, "saltValue") else { fail ProtectError.Damaged }
+    if salt.len() < 16 || data_salt.len() < 16 || wrapped.len() < 16 { fail ProtectError.Damaged }
+
+    let lock = DocLock { salt: salt.clone(), turned: turn(password, salt, spin), spin: spin }
+    let shown = cbc_decrypt(key_for(lock, FOR_INPUT, bits), salt.view_of(), input.view_of())
+    let expected = cbc_decrypt(key_for(lock, FOR_VALUE, bits), salt.view_of(), value.view_of())
+    let got = sha_of(head_of(shown, 16))
+    if expected.len() < 64 { fail ProtectError.Damaged }
+    for i in 0..64u64 { if got[i] != expected[i] { fail ProtectError.WrongPassword } }
+
+    let secret_bytes = head_of(cbc_decrypt(key_for(lock, FOR_KEY, bits), salt.view_of(), wrapped.view_of()), data_bits / 8)
+    let secret = aes_key(secret_bytes.view_of())
+
+    // The file as a whole must be as it was written.
+    if info_bytes(xml, check_tag, "encryptedHmacKey") is .Some(held_key) {
+        let .Some(held_value) = info_bytes(xml, check_tag, "encryptedHmacValue") else { fail ProtectError.Damaged }
+        let mac_key = head_of(cbc_decrypt(secret, head_of(sha_of(glued(data_salt, block_of(FOR_HMAC_KEY))), 16).view_of(), held_key.view_of()), 64)
+        let claimed = cbc_decrypt(secret, head_of(sha_of(glued(data_salt, block_of(FOR_HMAC_VALUE))), 16).view_of(), held_value.view_of())
+        let made = std.crypto.hmac_sha512(mac_key.view_of(), sealed.view_of())
+        if claimed.len() < 64 { fail ProtectError.Damaged }
+        for i in 0..64u64 { if claimed[i] != made[i] { fail ProtectError.Damaged } }
+    }
+
+    if sealed.len() < 8 { fail ProtectError.Damaged }
+    let length = le32(sealed.view_of(), 0).to_u64()
+    if length > sealed.len() - 8 { fail ProtectError.Damaged }
+    let package: Vec<u8> = []
+    let at: u64 = 8
+    let index: u64 = 0
+    while package.len() < length && at < sealed.len() {
+        let piece: Vec<u8> = []
+        let k: u64 = 0
+        while k < SEGMENT && at + k < sealed.len() {
+            piece.push(sealed[at + k])
+            k += 1
+        }
+        let iv = head_of(sha_of(glued(data_salt, le32_bytes(index))), 16)
+        let clear = cbc_decrypt(secret, iv.view_of(), piece.view_of())
+        for i in 0..clear.len() { if package.len() < length { package.push(clear[i]) } }
+        at += SEGMENT
+        index += 1
+    }
+    if package.len() != length { fail ProtectError.Damaged }
+    Opened { package: package, lock: lock }
+}
+
+// Writing.
+
+/// A length and then that many bytes of UTF-16, filled to a multiple of four.
+priv fn push_unicode(mut out: Vec<u8>, text: str) {
+    let bytes = password_bytes(text)
+    push_le32(mut out, (bytes.len() & 0xFFFFFFFFu64).to_u32())
+    for i in 0..bytes.len() { out.push(bytes[i]) }
+    while out.len() % 4 != 0 { out.push(0u8) }
+}
+
+priv fn push_versions(mut out: Vec<u8>) {
+    // Reader, updater and writer, each 1.0.
+    for _ in 0..3u64 { push_le32(mut out, 1u32) }
+}
+
+/// The streams that say how the package is sealed, as Word writes them.
+priv fn data_spaces() -> Vec<CfbStream> {
+    let version: Vec<u8> = []
+    push_unicode(mut version, "Microsoft.Container.DataSpaces")
+    push_versions(mut version)
+
+    let entry: Vec<u8> = []
+    push_le32(mut entry, 1u32)
+    push_le32(mut entry, 0u32)
+    push_unicode(mut entry, "EncryptedPackage")
+    push_unicode(mut entry, "StrongEncryptionDataSpace")
+    let map: Vec<u8> = []
+    push_le32(mut map, 8u32)
+    push_le32(mut map, 1u32)
+    push_le32(mut map, (entry.len() & 0xFFFFu64).to_u32() + 4u32)
+    for i in 0..entry.len() { map.push(entry[i]) }
+
+    let space: Vec<u8> = []
+    push_le32(mut space, 8u32)
+    push_le32(mut space, 1u32)
+    push_unicode(mut space, "StrongEncryptionTransform")
+
+    let named: Vec<u8> = []
+    push_unicode(mut named, "{FF9A3F03-56EF-4613-BDD5-5A41C1D07246}")
+    let primary: Vec<u8> = []
+    push_le32(mut primary, (named.len() & 0xFFFFu64).to_u32() + 8u32)
+    push_le32(mut primary, 1u32)
+    for i in 0..named.len() { primary.push(named[i]) }
+    push_unicode(mut primary, "Microsoft.Container.EncryptionTransform")
+    push_versions(mut primary)
+    push_le32(mut primary, 0u32)
+    push_le32(mut primary, 0u32)
+    push_le32(mut primary, 0u32)
+    push_le32(mut primary, 4u32)
+
+    [
+        CfbStream { path: "\u{6}DataSpaces/Version", data: version },
+        CfbStream { path: "\u{6}DataSpaces/DataSpaceMap", data: map },
+        CfbStream { path: "\u{6}DataSpaces/DataSpaceInfo/StrongEncryptionDataSpace", data: space },
+        CfbStream { path: "\u{6}DataSpaces/TransformInfo/StrongEncryptionTransform/\u{6}Primary", data: primary },
+    ]
+}
+
+/// `package`, a .docx, sealed with `lock`. `random` must not be guessable and must differ
+/// from call to call, or at least the package must.
+pub fn protect(package: Vec<u8>, lock: DocLock, random: Vec<u8>) -> Vec<u8> {
+    // Everything random in this file comes from the secret and what is being written.
+    let stem = glued(random, sha_of(package))
+    let secret_bytes = head_of(sha_of(glued(stem, block_of(2u64))), 32)
+    let data_salt = head_of(sha_of(glued(stem, block_of(3u64))), 16)
+    let shown = head_of(sha_of(glued(stem, block_of(4u64))), 16)
+    let mac_key = sha_of(glued(stem, block_of(5u64)))
+    let secret = aes_key(secret_bytes.view_of())
+    let salt = lock.salt.clone()
+
+    let sealed: Vec<u8> = []
+    push_le32(mut sealed, (package.len() & 0xFFFFFFFFu64).to_u32())
+    push_le32(mut sealed, 0u32)
+    let at: u64 = 0
+    let index: u64 = 0
+    while at < package.len() {
+        let piece: Vec<u8> = []
+        let k: u64 = 0
+        while k < SEGMENT && at + k < package.len() {
+            piece.push(package[at + k])
+            k += 1
+        }
+        let iv = head_of(sha_of(glued(data_salt, le32_bytes(index))), 16)
+        let cipher = cbc_encrypt(secret, iv.view_of(), piece.view_of())
+        for i in 0..cipher.len() { sealed.push(cipher[i]) }
+        at += SEGMENT
+        index += 1
+    }
+
+    let input = cbc_encrypt(key_for(lock, FOR_INPUT, 256), salt.view_of(), shown.view_of())
+    let value = cbc_encrypt(key_for(lock, FOR_VALUE, 256), salt.view_of(), sha_of(shown).view_of())
+    let wrapped = cbc_encrypt(key_for(lock, FOR_KEY, 256), salt.view_of(), secret_bytes.view_of())
+    let made = std.crypto.hmac_sha512(mac_key.view_of(), sealed.view_of())
+    let mac: Vec<u8> = []
+    for i in 0..64u64 { mac.push(made[i]) }
+    let held_key = cbc_encrypt(secret, head_of(sha_of(glued(data_salt, block_of(FOR_HMAC_KEY))), 16).view_of(), mac_key.view_of())
+    let held_value = cbc_encrypt(secret, head_of(sha_of(glued(data_salt, block_of(FOR_HMAC_VALUE))), 16).view_of(), mac.view_of())
+
+    let common = "saltSize=\"16\" blockSize=\"16\" keyBits=\"256\" hashSize=\"64\" cipherAlgorithm=\"AES\" cipherChaining=\"ChainingModeCBC\" hashAlgorithm=\"SHA512\""
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<encryption xmlns=\"${NAMESPACE}\" xmlns:p=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\" xmlns:c=\"http://schemas.microsoft.com/office/2006/keyEncryptor/certificate\"><keyData ${common} saltValue=\"${base64(data_salt)}\"/><dataIntegrity encryptedHmacKey=\"${base64(held_key)}\" encryptedHmacValue=\"${base64(held_value)}\"/><keyEncryptors><keyEncryptor uri=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\"><p:encryptedKey spinCount=\"${lock.spin}\" ${common} saltValue=\"${base64(salt)}\" encryptedVerifierHashInput=\"${base64(input)}\" encryptedVerifierHashValue=\"${base64(value)}\" encryptedKeyValue=\"${base64(wrapped)}\"/></keyEncryptor></keyEncryptors></encryption>"
+    let info: Vec<u8> = []
+    push_le16(mut info, 4u32)
+    push_le16(mut info, 4u32)
+    push_le32(mut info, 0x40u32)
+    for i in 0..xml.len() { info.push(xml.byte(i)) }
+
+    let streams = data_spaces()
+    streams.push(CfbStream { path: "EncryptionInfo", data: info })
+    streams.push(CfbStream { path: "EncryptedPackage", data: sealed })
+    cfb_write(streams)
+}

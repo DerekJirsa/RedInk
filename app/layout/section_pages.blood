@@ -56,6 +56,9 @@ pub struct Plan {
     pub of_para: Vec<u64> = [],
     /// What each section's pages show at their top and foot.
     pub shown: Vec<Shown> = [],
+    /// Each section's line numbering and page border.
+    pub numbering: Vec<LineNumbering> = [],
+    pub borders: Vec<PageBorders> = [],
 }
 
 /// `last` is the body's own section, as it is set now.
@@ -67,9 +70,13 @@ pub fn section_plan(text: Rich, last: PageSetup, heads: Heads, library: Vec<Fami
         let element = text.formats[text.styles[p][text.paragraphs[p].len()].to_u64()].section.clone()
         if element.is_empty() { continue }
         plan.pages.push(geometry(body_setup_of(setup_of(element, last), heads, plan.shown[section], library)))
+        plan.numbering.push(line_numbering_of(element))
+        plan.borders.push(page_borders_of(element))
         section += 1
     }
     plan.pages.push(geometry(body_setup_of(last, heads, plan.shown[section], library)))
+    plan.numbering.push(line_numbering_of(text.sheet.last_section))
+    plan.borders.push(page_borders_of(text.sheet.last_section))
     move plan
 }
 
@@ -80,6 +87,7 @@ pub fn fit_looks(plan: Plan, mut looks: Vec<ParaLook>, canon: Geometry) {
         let page = plan.pages[s]
         let across = page.column_width()
         looks[p].area = if across == canon.text_w { 0.0 } else { across }
+        if looks[p].table_share > 0.0 { looks[p].cell_x += (across - looks[p].table_w) * looks[p].table_share }
         looks[p].cols = page.cols
         looks[p].pitch = if page.cols > 1 { across + page.gap } else { 0.0 }
         // Where columns start or end, the text goes on under the deepest column.

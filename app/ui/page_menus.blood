@@ -1,0 +1,87 @@
+namespace redink
+
+// The Layout tab's lists for the look of the pages: line numbers, and the panel that each
+// of them opens in.
+
+/// Where the Line Numbers button is along Page Setup.
+priv const LINE_NUMBERS_X: f32 = 286.0
+
+/// A list of the Layout tab, `w` wide, under the button `at_full` along group `group`.
+priv fn dropped(s: State, mut v: ui.View<Msg>, page: ui.Id, group: u64, at_full: f32, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    let left_at = menu_left(s, group, at_full, w, v.vp().w)
+    let backdrop = v.style(ui.Style { overlay: true })
+    v.col("backdrop", ui.Box { w: ui.Sizing.Fixed { pt: v.vp().w }, h: ui.Sizing.Fixed { pt: v.vp().h }, style: backdrop }) { mut v =>
+        // An open menu keeps keys from the rest of the window.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Menu { which: s.menu, page: page })
+        v.rect("above", sized_box(1.0, TOP_H + RIBBON_H - 6.0))
+        v.row("at", ui.Box {}) { mut v =>
+            v.rect("before", sized_box(left_at, 1.0))
+            let panel = v.style(ui.Style { bg: .Some(grey(45u8)), border: .Some(grey(120u8)), border_w: 1.0, radius: 4.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
+            v.col("panel", ui.Box { w: ui.Sizing.Fixed { pt: w }, pad: ui.Insets.all(4.0), style: panel }) { mut v => body(mut v) }
+        }
+    }
+    v.on_click(Msg.Menu { which: s.menu, page: page })
+}
+
+/// Word's Line Numbers list, for the section the caret is in.
+fn line_numbers_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let now = line_numbering_of(s.ed.section_text(s.ed.section_number(s.ed.caret.para)))
+    let left_out = s.ed.look_of(s.ed.caret.para).unnumbered
+    let w: f32 = 250.0
+    dropped(s, mut v, page, 0, LINE_NUMBERS_X, w + 8.0) { mut v =>
+        let names: [str; 4] = ["None", "Continuous", "Restart Each Page", "Restart Each Section"]
+        let kinds: [u8; 4] = [0u8, NUMBER_ON, NUMBER_PAGE, NUMBER_SECTION]
+        for i in 0..4u64 {
+            let restart: Option<u8> = if i == 0 { .None } else { .Some(kinds[i % 4]) }
+            let used = if i == 0 { now.count_by == 0 } else { now.count_by != 0 && now.restart == kinds[i % 4] }
+            menu_item(mut v, i, if used { Icon.Checked } else { Icon.Unchecked }, names[i % 4].clone(), "", w, used, Msg.Command { act: Act.LineNumbers { restart: restart }, page: page })
+        }
+        menu_line(mut v, 10, w)
+        menu_item(mut v, 11, if left_out { Icon.Checked } else { Icon.Unchecked }, "Suppress for Current Paragraph", "", w, left_out, Msg.Command { act: Act.Unnumber { on: !left_out }, page: page })
+    }
+}
+
+/// Where the Watermark button is along Page Background.
+const WATERMARK_AT: f32 = 8.0
+
+/// The watermarks to pick from, the way to type one, and the way to take it away.
+fn watermark_menu(s: State, mut v: ui.View<Msg>, page: ui.Id, field: ui.Id) {
+    let now = s.heads.mark.text
+    let w: f32 = 230.0
+    dropped(s, mut v, page, 3, group_left(full_fold(TAB_LAYOUT, false), 3) + WATERMARK_AT, w + 8.0) { mut v =>
+        let names: [str; 5] = ["CONFIDENTIAL", "DRAFT", "SAMPLE", "DO NOT COPY", "URGENT"]
+        for i in 0..5u64 {
+            let used = now == names[i % 5]
+            menu_item(mut v, i, if used { Icon.Checked } else { Icon.Unchecked }, names[i % 5].clone(), "", w, used, Msg.Command { act: Act.Watermark { text: names[i % 5].clone(), color: 0xC0C0C0u32, diagonal: true, faded: true }, page: page })
+        }
+        menu_line(mut v, 10, w)
+        menu_item(mut v, 11, Icon.Watermark, "Custom Watermark...", "", w, false, Msg.DialogOpen { kind: DIALOG_WATERMARK, field: field })
+        menu_item(mut v, 12, Icon.Eraser, "Remove Watermark", "", w, false, Msg.Command { act: Act.Watermark { text: "", color: 0u32, diagonal: false, faded: false }, page: page })
+    }
+}
+
+/// Where the Hyphenation button is along Page Setup.
+const HYPHENATION_X: f32 = 378.0
+
+priv fn ticked(on: bool) -> Icon { if on { Icon.Checked } else { Icon.Unchecked } }
+
+/// Word's Hyphenation list, with its options beside it.
+fn hyphenation_menu(s: State, mut v: ui.View<Msg>, page: ui.Id) {
+    let now = s.ed.sheet.look
+    let left_out = s.ed.look_of(s.ed.caret.para).no_hyphens
+    let w: f32 = 250.0
+    dropped(s, mut v, page, 0, HYPHENATION_X, w + 8.0) { mut v =>
+        menu_item(mut v, 0, ticked(!now.hyphens), "None", "", w, !now.hyphens, Msg.Command { act: Act.Hyphenation { on: false, whole_capitals: now.whole_capitals, limit: now.hyphen_limit }, page: page })
+        menu_item(mut v, 1, ticked(now.hyphens), "Automatic", "", w, now.hyphens, Msg.Command { act: Act.Hyphenation { on: true, whole_capitals: now.whole_capitals, limit: now.hyphen_limit }, page: page })
+        menu_line(mut v, 10, w)
+        menu_item(mut v, 11, ticked(left_out), "Don't Hyphenate Paragraph", "", w, left_out, Msg.Command { act: Act.Unhyphenate { on: !left_out }, page: page })
+        menu_item(mut v, 12, ticked(!now.whole_capitals), "Hyphenate Words in CAPS", "", w, !now.whole_capitals, Msg.Command { act: Act.Hyphenation { on: now.hyphens, whole_capitals: !now.whole_capitals, limit: now.hyphen_limit }, page: page })
+        menu_line(mut v, 20, w)
+        band(mut v, "limit", "Hyphens in a row", w)
+        let names: [str; 4] = ["No Limit", "At Most 1", "At Most 2", "At Most 3"]
+        for i in 0..4u64 {
+            let used = now.hyphen_limit == i
+            menu_item(mut v, 21 + i, ticked(used), names[i % 4].clone(), "", w, used, Msg.Command { act: Act.Hyphenation { on: now.hyphens, whole_capitals: now.whole_capitals, limit: i }, page: page })
+        }
+    }
+}

@@ -162,10 +162,10 @@ pub fn float_of(run: str) -> Option<Float> {
     if !anchored { return .None }
     f.look = pic_look(run)
     f.figure = shape_look_of(run)
-    if lies_down(f.look) {
-        let (wide, tall) = (f.cy, f.cx)
-        f.shift_x = (tall - wide) / 2.0
-        f.shift_y = (wide - tall) / 2.0
+    if leans(f.look.rot) {
+        let (wide, tall) = turned_box(f.look.rot, f.cx, f.cy)
+        f.shift_x = (f.cx - wide) / 2.0
+        f.shift_y = (f.cy - tall) / 2.0
         f.cx = wide
         f.cy = tall
     }
@@ -338,6 +338,15 @@ pub struct Drawn {
     pub shape: u64 = 0,
     /// For a shape, its preset and paint.
     pub figure: Option<ShapeLook> = .None,
+    /// For what is drawn level and then turned about its middle: the angle, in 60000ths
+    /// of a degree, and the level box. 0 for everything else, and `flat` is then unused.
+    pub turn: u64 = 0,
+    pub flat_x: f32 = 0.0,
+    pub flat_y: f32 = 0.0,
+    pub flat_w: f32 = 0.0,
+    pub flat_h: f32 = 0.0,
+    /// Tells one text of a box from another.
+    pub text_mark: u64 = 0,
 }
 
 /// The text of a text box, with the document's styles.
@@ -355,6 +364,20 @@ pub fn box_text(f: Float, sheet: Sheet) -> Rich {
     out
 }
 
+/// Where a box's text starts from its corner, and the width it has.
+pub fn box_room(wide: f32) -> (f32, f32, f32) {
+    (BOX_SIDE, BOX_TOP, if wide > BOX_SIDE * 2.0 + 10.0 { wide - BOX_SIDE * 2.0 } else { 10.0 })
+}
+
+/// Gives the laid text of a shape's box the shape's text colour, and stands its lines in
+/// the middle of the height `tall` under `top` when the shape says so.
+pub fn dress_box(figure: ShapeLook, mut inks: Vec<Vec<Ink>>, mut lines: Vec<Line>, top: f32, tall: f32) {
+    let d = Drawn { inks: inks.clone(), lines: lines.clone() }
+    dress(mut d, figure, top, tall)
+    inks = d.inks.clone()
+    lines = d.lines.clone()
+}
+
 /// Everything to draw for the floats that were placed.
 pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: Geometry, library: Vec<Family>, w: Widths) -> Vec<Drawn> {
     let out: Vec<Drawn> = []
@@ -362,17 +385,32 @@ pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: 
         let at = placed[i]
         let n = at.float
         let d = Drawn { page: at.page, x: at.x, y: at.y, cx: floats[n].cx, cy: floats[n].cy, behind: floats[n].behind, pic: floats[n].pic, shape: n + 1 }
+        // Text turns with its shape, and is upside down in one flipped over. A picture at
+        // a free angle is drawn level and turned too.
+        let look = floats[n].look
+        let spin = (look.rot + if look.flip_v && !floats[n].words.is_empty() { 10800000 } else { 0 }) % 21600000
+        let (uw, uh) = unturned_size(look, floats[n].cx, floats[n].cy)
+        let level_x = at.x + (floats[n].cx - uw) / 2.0
+        let level_y = at.y + (floats[n].cy - uh) / 2.0
+        if !floats[n].words.is_empty() || (floats[n].pic != 0 && free_turn(look.rot)) {
+            d.turn = spin
+            d.flat_x = level_x
+            d.flat_y = level_y
+            d.flat_w = uw
+            d.flat_h = uh
+        }
         if !floats[n].words.is_empty() {
             let words = box_text(floats[n], text.sheet)
+            d.text_mark = hash_of(std.bytes.of_str(floats[n].words))
             let inside = sheet
-            inside.text_w = if floats[n].cx > BOX_SIDE * 2.0 + 10.0 { floats[n].cx - BOX_SIDE * 2.0 } else { 10.0 }
+            inside.text_w = if uw > BOX_SIDE * 2.0 + 10.0 { uw - BOX_SIDE * 2.0 } else { 10.0 }
             let laid = lay_story(words, inside, library, 1, w)
             for k in 0..laid.lines.len() {
                 let line = laid.lines[k]
                 // What does not fit in the box is not shown.
-                if BOX_TOP + line.y + line.h > floats[n].cy + 0.05 { continue }
-                line.cell_x += at.x + BOX_SIDE
-                line.y += at.y + BOX_TOP
+                if BOX_TOP + line.y + line.h > uh + 0.05 { continue }
+                line.cell_x += level_x + BOX_SIDE
+                line.y += level_y + BOX_TOP
                 line.page = at.page
                 d.lines.push(line)
             }
@@ -382,7 +420,7 @@ pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: 
             }
             d.inks = laid.inks.clone()
             d.paragraphs = words.paragraphs.clone()
-            if floats[n].figure is .Some(figure) { dress(mut d, figure, floats[n].cy) }
+            if floats[n].figure is .Some(figure) { dress(mut d, figure, level_y, uh) }
         }
         if floats[n].figure is .Some(figure) { d.figure = .Some(figure.clone()) }
         out.push(move d)
@@ -392,7 +430,7 @@ pub fn drawn_floats(text: Rich, floats: Vec<Float>, placed: Vec<Placed>, sheet: 
 
 /// A shape's text takes the shape's text colour where it states none, and stands in the
 /// middle of the shape's height when the shape says so.
-priv fn dress(mut d: Drawn, figure: ShapeLook, tall: f32) {
+priv fn dress(mut d: Drawn, figure: ShapeLook, top: f32, tall: f32) {
     if figure.ink is .Some(rgb) {
         for i in 0..d.inks.len() {
             let row = d.inks[i].clone()
@@ -404,7 +442,7 @@ priv fn dress(mut d: Drawn, figure: ShapeLook, tall: f32) {
     }
     if !figure.middle || d.lines.is_empty() { return }
     let last = d.lines[d.lines.len() - 1]
-    let spare = tall - (last.y + last.h - d.y - BOX_TOP) - BOX_TOP * 2.0
+    let spare = tall - (last.y + last.h - top - BOX_TOP) - BOX_TOP * 2.0
     if spare <= 0.0 { return }
     for i in 0..d.lines.len() { d.lines[i].y += spare / 2.0 }
 }

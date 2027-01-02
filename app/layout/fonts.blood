@@ -304,3 +304,173 @@ pub fn load_families(mut library: Vec<Family>, names: Vec<str>, windows: str, cl
         }
     }
 }
+
+// ---------- letter shapes
+
+/// A point of an outline, in font units, up being positive.
+@derive(Copy)
+pub struct Dot {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// The closed outlines of a glyph, each a run of points, with curves made into lines.
+/// `ends` holds where each one stops in `points`.
+pub struct Outline {
+    pub points: Vec<Dot> = [],
+    pub ends: Vec<u64> = [],
+}
+
+/// Where the glyph's data starts and ends.
+priv fn glyph_span(data: [u8], base: u64, glyph: u64) -> (u64, u64) {
+    let head = table(data, base, 0x68656164)
+    let loca = table(data, base, 0x6C6F6361)
+    let glyf = table(data, base, 0x676C7966)
+    if head == 0 || loca == 0 || glyf == 0 { return (0, 0) }
+    if be(data, head + 50, 2) == 0 { return (glyf + be(data, loca + 2 * glyph, 2) * 2, glyf + be(data, loca + 2 * glyph + 2, 2) * 2) }
+    (glyf + be(data, loca + 4 * glyph, 4), glyf + be(data, loca + 4 * glyph + 4, 4))
+}
+
+/// Adds the curve from `a` to `b` bending towards `c`, without its first point.
+priv fn add_curve(mut out: Vec<Dot>, a: Dot, c: Dot, b: Dot) {
+    for i in 1..7u64 {
+        let t = i.to_f64().to_f32() / 6.0
+        let u = 1.0 - t
+        out.push(Dot { x: a.x * u * u + c.x * 2.0 * u * t + b.x * t * t, y: a.y * u * u + c.y * 2.0 * u * t + b.y * t * t })
+    }
+}
+
+/// One contour of the file: points on the curve and points that bend it.
+priv fn add_contour(mut out: Outline, at: Vec<Dot>, on: Vec<bool>, from: u64, to: u64) {
+    let n = to - from
+    if n < 2 { return }
+    // Start on the curve: at an on point, or half way between two that bend.
+    let first: u64 = 0
+    while first < n && !on[from + first] { first += 1 }
+    let start = if first < n { at[from + first] } else { Dot { x: (at[from].x + at[to - 1].x) * 0.5, y: (at[from].y + at[to - 1].y) * 0.5 } }
+    let skip = if first < n { first + 1 } else { 0 }
+    out.points.push(start)
+    let pen = start
+    let bend = false
+    let control = start
+    for k in 0..n {
+        let i = from + (skip + k) % n
+        let p = at[i]
+        if on[i] {
+            if bend { add_curve(mut out.points, pen, control, p) } else { out.points.push(p) }
+            pen = p
+            bend = false
+        } else {
+            if bend {
+                let middle = Dot { x: (control.x + p.x) * 0.5, y: (control.y + p.y) * 0.5 }
+                add_curve(mut out.points, pen, control, middle)
+                pen = middle
+            }
+            control = p
+            bend = true
+        }
+    }
+    if bend { add_curve(mut out.points, pen, control, start) }
+    out.ends.push(out.points.len())
+}
+
+/// Adds `glyph`, moved by (`dx`, `dy`).
+priv fn add_glyph(mut out: Outline, data: [u8], base: u64, glyph: u64, dx: f32, dy: f32, depth: u64) {
+    let (from, to) = glyph_span(data, base, glyph)
+    if to <= from || depth > 4 { return }
+    let count = be(data, from, 2)
+    if count >= 32768 {
+        // Made of other glyphs, as accented letters are.
+        let at = from + 10
+        loop {
+            let flags = be(data, at, 2)
+            let part = be(data, at + 2, 2)
+            at += 4
+            let x: f32 = 0.0
+            let y: f32 = 0.0
+            if flags % 2 == 1 {
+                x = signed(be(data, at, 2))
+                y = signed(be(data, at + 2, 2))
+                at += 4
+            } else {
+                let a = be(data, at, 1)
+                let b = be(data, at + 1, 1)
+                x = signed(if a >= 128 { a + 65280 } else { a })
+                y = signed(if b >= 128 { b + 65280 } else { b })
+                at += 2
+            }
+            if (flags / 8) % 2 == 1 { at += 2 } else if (flags / 64) % 2 == 1 { at += 4 } else if (flags / 128) % 2 == 1 { at += 8 }
+            if (flags / 2) % 2 == 1 { add_glyph(mut out, data, base, part, dx + x, dy + y, depth + 1) }
+            if (flags / 32) % 2 == 0 || at >= to { break }
+        }
+        return
+    }
+    let ends: Vec<u64> = []
+    for c in 0..count { ends.push(be(data, from + 10 + 2 * c, 2) + 1) }
+    if ends.is_empty() { return }
+    let total = ends[ends.len() - 1]
+    if total > 4000 { return }
+    let at = from + 10 + 2 * count
+    at += 2 + be(data, at, 2)
+    let flags: Vec<u64> = []
+    while flags.len() < total && at < to {
+        let flag = be(data, at, 1)
+        at += 1
+        flags.push(flag)
+        if (flag / 8) % 2 == 1 {
+            let times = be(data, at, 1)
+            at += 1
+            for _ in 0..times {
+                if flags.len() < total { flags.push(flag) }
+            }
+        }
+    }
+    if flags.len() < total { return }
+    let points: Vec<Dot> = []
+    let on: Vec<bool> = []
+    // A short step is a byte with its sign in the flags; a long one is two bytes; or none.
+    let x = dx
+    for i in 0..total {
+        if (flags[i] / 2) % 2 == 1 {
+            let step = be(data, at, 1).to_f64().to_f32()
+            x += if (flags[i] / 16) % 2 == 1 { step } else { 0.0 - step }
+            at += 1
+        } else if (flags[i] / 16) % 2 == 0 {
+            x += signed(be(data, at, 2))
+            at += 2
+        }
+        points.push(Dot { x: x, y: 0.0 })
+        on.push(flags[i] % 2 == 1)
+    }
+    let y = dy
+    for i in 0..total {
+        if (flags[i] / 4) % 2 == 1 {
+            let step = be(data, at, 1).to_f64().to_f32()
+            y += if (flags[i] / 32) % 2 == 1 { step } else { 0.0 - step }
+            at += 1
+        } else if (flags[i] / 32) % 2 == 0 {
+            y += signed(be(data, at, 2))
+            at += 2
+        }
+        points[i] = Dot { x: points[i].x, y: y }
+    }
+    let start: u64 = 0
+    for c in 0..ends.len() {
+        if ends[c] > total || ends[c] < start { break }
+        add_contour(mut out, points, on, start, ends[c])
+        start = ends[c]
+    }
+}
+
+/// The outlines of `text` set on one line, without kerning.
+pub fn Face.line_outline(f: Face, text: str) -> Outline {
+    let out = Outline {}
+    let pen: f32 = 0.0
+    for c in text.chars() {
+        let code: u32 = c
+        let glyph = f.glyph(code.to_u64())
+        add_glyph(mut out, f.data.view_of(), f.base, glyph, pen, 0.0, 0)
+        pen += f.advance(glyph).to_f64().to_f32()
+    }
+    move out
+}

@@ -302,6 +302,17 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
         let apart = now.under == LINE_WORDS && (piece == " " || spaced_out)
         spaced_out = piece == " "
         // A check box that the font lacks is drawn, so it ends the word.
+        // A word broken at the end of the line takes its hyphen.
+        if done && line.hyphen && !word.is_empty() {
+            if look.face == 0 {
+                word.push_byte('-')
+            } else {
+                let glyph = library[(look.face - 1) / 4].faces[(look.face - 1) % 4].glyph(45)
+                use_glyph(mut used, look.face, glyph, 45)
+                push_hex(mut word, glyph)
+            }
+            end_x += size_px(look.size) * 0.333
+        }
         let boxed = box_kind(piece)
         if boxed != 0u8 && (now.face != 0 && library[(now.face - 1) / 4].faces[(now.face - 1) % 4].glyph(box_code(boxed)) != 0) { boxed = 0 }
         let gap = done || piece == "\t" || spread || kerned || apart || boxed != 0u8
@@ -381,8 +392,8 @@ priv fn draw_text(mut page: std.bytes.Bytes, text: Rich, inks: Vec<Vec<Ink>>, li
 priv fn draw_box(mut page: std.bytes.Bytes, cell: CellBox, sheet: Geometry, height: u64) {
     let left = points(sheet.left + cell.x)
     let right = points(sheet.left + cell.x + cell.w)
-    let top = height - points(sheet.top + cell.y)
-    let bottom = height - points(sheet.top + cell.y + cell.h)
+    let top = down_from(height, points(sheet.top + cell.y))
+    let bottom = down_from(height, points(sheet.top + cell.y + cell.h))
     for side in 0..4u64 {
         if side == 3 && !cell.top { continue }
         let edge = if side == 0 { cell.left } else if side == 1 { cell.right } else if side == 2 { cell.bottom } else { cell.over }
@@ -416,15 +427,43 @@ priv fn draw_patch(mut page: std.bytes.Bytes, p: Patch, left: f32, top: f32, hei
     if p.color != 0u32 { color(mut page, p.color) }
     let x = left + p.x
     if p.every <= 0.0 {
-        rectangle(mut page, points(if x > 0.0 { x } else { 0.0 }), height - points(top + p.y + p.h), points(p.w), points(p.h))
+        rectangle(mut page, points(if x > 0.0 { x } else { 0.0 }), down_from(height, points(top + p.y + p.h)), points(p.w), points(p.h))
     } else {
         let at: f32 = p.every * 0.5
         while at + p.piece <= p.w {
-            rectangle(mut page, points(if x + at > 0.0 { x + at } else { 0.0 }), height - points(top + p.y + p.h), points(p.piece), points(p.h))
+            rectangle(mut page, points(if x + at > 0.0 { x + at } else { 0.0 }), down_from(height, points(top + p.y + p.h)), points(p.piece), points(p.h))
             at += p.every
         }
     }
     if p.color != 0u32 { color(mut page, 0u32) }
+}
+
+/// The letters of a watermark, filled.
+priv fn draw_outline(mut page: std.bytes.Bytes, shape: Outline, paint: u32, height: u64) {
+    if shape.points.is_empty() { return }
+    color(mut page, paint)
+    let from: u64 = 0
+    for c in 0..shape.ends.len() {
+        for i in from..shape.ends[c] {
+            let p = shape.points[i]
+            let y = points(p.y)
+            push_length(mut page, points(if p.x > 0.0 { p.x } else { 0.0 }))
+            page.push_byte(' ')
+            push_length(mut page, if height > y { height - y } else { 0 })
+            page.push_str(if i == from { " m\n" } else { " l\n" })
+        }
+        page.push_str("h\n")
+        from = shape.ends[c]
+    }
+    page.push_str("f\n")
+    color(mut page, 0u32)
+}
+
+/// A piece of a page border, on a page `height` thousandths of a point high.
+priv fn draw_bar(mut page: std.bytes.Bytes, bar: Bar, height: u64) {
+    if bar.color != 0u32 { color(mut page, bar.color) }
+    rectangle(mut page, points(bar.x), down_from(height, points(bar.y + bar.h)), points(bar.w), points(bar.h))
+    if bar.color != 0u32 { color(mut page, 0u32) }
 }
 
 /// A bullet that is a shape, `size` thousandths of a point high, on the baseline `y`.
@@ -508,11 +547,30 @@ fn begin_object(mut out: std.bytes.Bytes, mut offsets: Vec<u64>) {
 }
 
 /// An image as the PDF holds it: red, green and blue bytes, compressed.
-struct PdfImage {
-    name: u64,
-    w: u64,
-    h: u64,
-    data: Vec<u8>,
+/// A picture of a header or footer that a page shows.
+struct StoryPicture {
+    story: u64,
+    picture: u64,
+}
+
+pub struct PdfImage {
+    pub name: u64,
+    pub w: u64,
+    pub h: u64,
+    /// Red, green and blue, row after row, compressed.
+    pub data: Vec<u8>,
+}
+
+/// The pages as drawing commands, with what they draw with: a PDF before it is a file, and
+/// what printing replays.
+pub struct PageSheets {
+    pub pages: Vec<Vec<u8>> = [],
+    /// Width and height of each, in thousandths of a point.
+    pub sizes: Vec<(u64, u64)> = [],
+    pub images: Vec<PdfImage> = [],
+    pub fonts: Vec<PdfFont> = [],
+    /// Characters shown as ?.
+    pub replaced: u64 = 0,
 }
 
 /// The pixels of picture `name` over white paper; one grey pixel when it cannot be read.
@@ -522,7 +580,11 @@ priv fn pdf_image(data: [u8], name: u64, look: PicLook, cx: u64, cy: u64) -> Pdf
     let h: u64 = 1
     match try image.decode(data, image.Caps {}) {
         .Ok(decoded) => {
-            let full = baked(image.Image { w: decoded.w, h: decoded.h, pixels: decoded.pixels.clone() }, look, cx, cy)
+            // A floating picture at a free angle is turned where it is drawn, so that
+            // nothing under its corners is painted over.
+            let shown = look
+            if !look.inline && free_turn(look.rot) { shown.rot = 0 }
+            let full = baked(image.Image { w: decoded.w, h: decoded.h, pixels: decoded.pixels.clone() }, shown, cx, cy)
             w = full.w.to_u64()
             h = full.h.to_u64()
             for i in 0..w * h {
@@ -683,34 +745,90 @@ priv fn draw_figure(mut out: std.bytes.Bytes, look: ShapeLook, cx: f32, cy: f32,
     }
 }
 
+/// Turns what follows clockwise by `rot` about (`x`, `y`), until the matching `Q`.
+priv fn push_turn(mut out: std.bytes.Bytes, rot: u64, x: u64, y: u64) {
+    let c = std.f32.cos(turn_radians(rot))
+    let s = std.f32.sin(turn_radians(rot))
+    let px = x.to_f64().to_f32() / 1000.0
+    let py = y.to_f64().to_f32() / 1000.0
+    out.push_str("q ")
+    let numbers: [f32; 6] = [c, 0.0 - s, s, c, px - (c * px + s * py), py - (c * py - s * px)]
+    for i in 0..6u64 {
+        push_signed(mut out, numbers[i])
+        out.push_byte(' ')
+    }
+    out.push_str("cm\n")
+}
+
+/// A number with five decimals.
+priv fn push_signed(mut out: std.bytes.Bytes, value: f32) {
+    let n = value.to_f64()
+    if n < 0.0 { out.push_byte('-') }
+    let parts = ((if n < 0.0 { 0.0 - n } else { n }) * 100000.0 + 0.5).to_u64()
+    out.push_str("${parts / 100000}.")
+    let rest = parts % 100000
+    let digit: u64 = 10000
+    while digit > 0 {
+        out.push_byte((48 + rest / digit % 10).to_u32().to_u8())
+        digit /= 10
+    }
+}
+
+priv fn down_from(height: u64, down: u64) -> u64 { if height > down { height - down } else { 0 } }
+
 /// The floating pictures and text boxes of page `on`, those behind the text or the others.
 priv fn draw_floats_pdf(mut out: std.bytes.Bytes, text: Rich, drawn: Vec<Drawn>, on: u64, behind: bool, page: Geometry, height: u64, w: Widths, library: Vec<Family>, mut used: Vec<PdfFont>) -> u64 {
     let replaced: u64 = 0
     for i in 0..drawn.len() {
         if drawn[i].page != on || drawn[i].behind != behind { continue }
         let left = points(page.left + drawn[i].x)
-        let bottom = height - points(page.top + drawn[i].y + drawn[i].cy)
+        // An object may hang past the foot of its page: it is then drawn from the foot.
+        let bottom = down_from(height, points(page.top + drawn[i].y + drawn[i].cy))
+        // What is turned is drawn level, about the same middle.
+        let turned = drawn[i].turn != 0
+        let cx = if turned { drawn[i].flat_w } else { drawn[i].cx }
+        let cy = if turned { drawn[i].flat_h } else { drawn[i].cy }
+        let x = if turned { drawn[i].flat_x } else { drawn[i].x }
+        let y_top = if turned { drawn[i].flat_y } else { drawn[i].y }
+        if turned {
+            let mid_x = page.left + drawn[i].x + drawn[i].cx / 2.0
+            let mid_y = down_from(height, points(page.top + drawn[i].y + drawn[i].cy / 2.0))
+            push_turn(mut out, drawn[i].turn, points(mid_x), mid_y)
+            left = points(page.left + x)
+            bottom = down_from(height, points(page.top + y_top + cy))
+        }
         if drawn[i].pic != 0 {
             out.push_str("q ")
-            push_length(mut out, points(drawn[i].cx))
+            push_length(mut out, points(cx))
             out.push_str(" 0 0 ")
-            push_length(mut out, points(drawn[i].cy))
+            push_length(mut out, points(cy))
             out.push_byte(' ')
             push_length(mut out, left)
             out.push_byte(' ')
             push_length(mut out, bottom)
             out.push_str(" cm /Im${drawn[i].pic} Do Q\n")
         }
-        if drawn[i].figure is .Some(figure) { draw_figure(mut out, figure, drawn[i].cx, drawn[i].cy, page.left + drawn[i].x, page.top + drawn[i].y, height) }
+        if drawn[i].figure is .Some(figure) {
+            let shape = figure.clone()
+            // The turn is already made, and a flip over is part of it.
+            if turned {
+                if shape.flip_v && !drawn[i].paragraphs.is_empty() {
+                    shape.flip_v = false
+                    shape.flip_h = !shape.flip_h
+                }
+                shape.rot = 0
+            }
+            draw_figure(mut out, shape, cx, cy, page.left + x, page.top + y_top, height)
+        }
         if drawn[i].look == DRAWN_BAR {
             out.push_str("q 0.820 0.204 0.220 rg ")
             push_length(mut out, left)
             out.push_byte(' ')
             push_length(mut out, bottom)
             out.push_byte(' ')
-            push_length(mut out, points(drawn[i].cx))
+            push_length(mut out, points(cx))
             out.push_byte(' ')
-            push_length(mut out, points(drawn[i].cy))
+            push_length(mut out, points(cy))
             out.push_str(" re f Q\n")
         }
         if drawn[i].look == DRAWN_RULE {
@@ -724,23 +842,26 @@ priv fn draw_floats_pdf(mut out: std.bytes.Bytes, text: Rich, drawn: Vec<Drawn>,
             push_length(mut out, bottom)
             out.push_str(" l S Q\n")
         }
-        if drawn[i].paragraphs.is_empty() { continue }
+        if drawn[i].paragraphs.is_empty() {
+            if turned { out.push_str("Q\n") }
+            continue
+        }
         if drawn[i].look == DRAWN_FLOAT && drawn[i].figure is .None {
         out.push_str("q 0.75 w ")
         push_length(mut out, left)
         out.push_byte(' ')
         push_length(mut out, bottom)
         out.push_byte(' ')
-        push_length(mut out, points(drawn[i].cx))
+        push_length(mut out, points(cx))
         out.push_byte(' ')
-        push_length(mut out, points(drawn[i].cy))
+        push_length(mut out, points(cy))
         out.push_str(" re S Q\n")
         }
         let inside = box_text(Float {}, text.sheet)
         inside.paragraphs = drawn[i].paragraphs.clone()
         for k in 0..drawn[i].lines.len() {
             let line = drawn[i].lines[k]
-            let y = height - points(page.top + line.y + line.raise + line.up)
+            let y = down_from(height, points(page.top + line.y + line.raise + line.up))
             replaced += draw_text(mut out, inside, drawn[i].inks, line, w, page.left, y, library, mut used)
             if line.start == 0 {
                 for m in 0..drawn[i].marks.len() {
@@ -748,6 +869,7 @@ priv fn draw_floats_pdf(mut out: std.bytes.Bytes, text: Rich, drawn: Vec<Drawn>,
                 }
             }
         }
+        if turned { out.push_str("Q\n") }
     }
     replaced
 }
@@ -768,6 +890,12 @@ pub fn export_pdf_with(text: Rich, setup: PageSetup, library: Vec<Family>) -> Ex
 
 /// `export_pdf_with` and the headers, footers and page numbers.
 pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, heads: Heads) -> Exported {
+    let PageSheets { pages, sizes, images, fonts, replaced } = draw_sheets(text, setup, library, heads)
+    let count = pages.len()
+    Exported { data: write_file(pages, images, fonts, library, sizes), pages: count, replaced }
+}
+
+pub fn draw_sheets(text: Rich, setup: PageSetup, library: Vec<Family>, heads: Heads) -> PageSheets {
     let page = geometry(body_setup(setup, heads, library))
     let plan = section_plan(text, setup, heads, library)
     let (looks, inks) = rich_looks_in(text, library)
@@ -800,9 +928,16 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
     let notes = drawn_notes(text, lines, looks, page, before, library, w)
     let seated = seat_pages(plan, page, text, looks, inks, w, mut lines, mut drawn, mut notes, false)
     let Seated { leaves, boxes, fills: behind } = move seated
+    let (probe, probe_inks) = number_probe(text, library)
+    number_lines(plan, looks, mut lines, pen_at(probe, probe_inks, 0, 0, 1, 0.0, Tabs {}, w))
 
+    let stamp = watermark_outline(heads.mark, page, library)
+    // The page's own colour, as Word's PDF has it; 0 for white.
+    let paper = text.sheet.look.page_color
+    let stamp_color = watermark_color(heads.mark, if paper == 0u32 { 0xFFFFFFu32 } else { paper - MARKED })
     let pages: Vec<Vec<u8>> = []
     let current = std.bytes.Bytes.new()
+    let furniture: Vec<StoryPicture> = []
     let replaced: u64 = 0
     let sizes: Vec<(u64, u64)> = []
     let last: u64 = 0
@@ -813,6 +948,12 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
         let height = points(leaf.geo.height)
         sizes.push((points(leaf.geo.width), height))
         let (dx, _) = moved_by(leaves, page, on, false)
+        if paper != 0u32 { draw_bar(mut current, Bar { x: 0.0, y: 0.0, w: leaf.geo.width, h: leaf.geo.height, color: paper - MARKED }, height) }
+        if leaf.section < plan.borders.len() && borders_show(plan.borders[leaf.section], leaf.first) {
+            let bars = border_bars(plan.borders[leaf.section], leaf.geo)
+            for b in 0..bars.len() { draw_bar(mut current, bars[b], height) }
+        }
+        draw_outline(mut current, stamp, stamp_color, height)
         replaced += draw_floats_pdf(mut current, text, drawn, on, true, page, height, w, library, mut used_fonts)
         for b in 0..behind.len() {
             if behind[b].page == on { draw_patch(mut current, behind[b], page.left, page.top, height) }
@@ -823,12 +964,16 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
         for i in 0..lines.len() {
             let line = lines[i]
             if line.page != on { continue }
-            let y = height - points(page.top + line.y + line.raise + line.up)
+            let y = down_from(height, points(page.top + line.y + line.raise + line.up))
             replaced += draw_text(mut current, text, inks, line, w, page.left, y, library, mut used_fonts)
             if line.start == 0 {
                 for m in 0..marks.len() {
                     if marks[m].para == line.para { draw_mark(mut current, marks[m], page.left + line.cell_x + line.shift, y, library, mut used_fonts) }
                 }
+            }
+            if line.number > 0u32 {
+                let number = Mark { para: line.para, text: "${line.number}", x: 0.0, ink: probe_inks[0][0] }
+                draw_mark(mut current, number, page.left + line.number_x, y, library, mut used_fonts)
             }
         }
         replaced += draw_floats_pdf(mut current, text, drawn, on, false, page, height, w, library, mut used_fonts)
@@ -839,16 +984,33 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
             let at = section[heads.slot_on(plan.shown[leaf.section], part * FOOTER, leaf.first, leaf.number)]
             if !heads.stories[at].used { continue }
             let shown = filled(heads.stories[at].text, number_text(leaf.number, plan.shown[leaf.section].number_style), "${last + 1}")
-            let laid = lay_story(shown, leaf.geo, library, 1, w)
+            let laid = lay_furniture(shown, leaf.geo, library, 1, w)
+            // The story's pictures are numbered after the body's.
+            for p in 0..laid.inks.len() {
+                for k in 0..laid.inks[p].len() {
+                    let n = laid.inks[p][k].pic
+                    if n == 0 { continue }
+                    let place: u64 = 0
+                    while place < furniture.len() && !(furniture[place].story == at && furniture[place].picture == n) { place += 1 }
+                    if place == furniture.len() { furniture.push(StoryPicture { story: at, picture: n }) }
+                    laid.inks[p][k].pic = text.sheet.pictures.len() + place + 1
+                }
+            }
             let top = if part == 0 {
                 leaf.geo.header
             } else {
                 leaf.geo.height - leaf.geo.footer - laid.height
             }
             for b in 0..laid.fills.len() { draw_patch(mut current, laid.fills[b], page.left + dx, top, height) }
+            for b in 0..laid.boxes.len() {
+                let cell = laid.boxes[b]
+                cell.x += dx
+                cell.y += top - page.top
+                draw_box(mut current, cell, page, height)
+            }
             for i in 0..laid.lines.len() {
                 let line = laid.lines[i]
-                let y = height - points(top + line.y + line.raise + line.up)
+                let y = down_from(height, points(top + line.y + line.raise + line.up))
                 replaced += draw_text(mut current, shown, laid.inks, line, w, page.left + dx, y, library, mut used_fonts)
                 if line.start == 0 {
                     for m in 0..laid.marks.len() {
@@ -859,9 +1021,12 @@ pub fn export_pdf_heads(text: Rich, setup: PageSetup, library: Vec<Family>, head
         }
         pages.push(current.view_of().to_vec())
     }
-    let count = pages.len()
     let images: Vec<PdfImage> = []
+    for i in 0..furniture.len() {
+        let picture = heads.stories[furniture[i].story].text.sheet.pictures[furniture[i].picture - 1]
+        images.push(pdf_image(picture.data.view_of(), text.sheet.pictures.len() + i + 1, picture.look, picture.cx, picture.cy))
+    }
     let used = used_pictures(text)
     for i in 0..used.len() { images.push(pdf_image(text.sheet.pictures[used[i] - 1].data.view_of(), used[i], text.sheet.pictures[used[i] - 1].look, text.sheet.pictures[used[i] - 1].cx, text.sheet.pictures[used[i] - 1].cy)) }
-    Exported { data: write_file(pages, images, used_fonts, library, sizes), pages: count, replaced }
+    PageSheets { pages: pages, sizes: sizes, images: images, fonts: used_fonts, replaced: replaced }
 }

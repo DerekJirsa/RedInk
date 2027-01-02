@@ -51,6 +51,8 @@ pub struct Style {
     pub tbl_pr: str = "",
     /// The whole element of a table style, which says what its regions look like.
     pub table_style: str = "",
+    /// The element to add to a file that has no style of this id, as it is.
+    pub source: str = "",
     /// True for the paragraph style that paragraphs without one have.
     pub is_default: bool = false,
     /// A character style; the others are for paragraphs or tables.
@@ -84,6 +86,8 @@ pub struct Sheet {
     pub last_start: str = "",
     /// The body's own `w:sectPr` as it was read, empty for a new document.
     pub last_section: str = "",
+    /// Page colour and hyphenation.
+    pub look: DocLook = DocLook {},
     /// Tells the file the text came from apart from others.
     pub origin: u64 = 0,
     pub ppr_default: str = "",
@@ -209,6 +213,12 @@ pub struct ParaLook {
     /// All its lines go on one page.
     pub keep_lines: bool = false,
     pub page_before: bool = false,
+    /// Left out of the line numbers, and never hyphenated.
+    pub unnumbered: bool = false,
+    pub no_hyphens: bool = false,
+    /// How its words are hyphenated: 0 not at all; else 1, plus 2 when words in capitals are
+    /// left whole, plus four times the most lines in a row.
+    pub hyphen: u64 = 0,
     /// For the end of a section: 0 none, 1 a new page, 2 the next even one, 3 the next odd one.
     pub turn: u8 = 0,
     /// Takes no room on the page.
@@ -244,6 +254,17 @@ pub struct ParaLook {
     pub recolumn: bool = false,
     pub cell_x: f32 = 0.0,
     pub cell_w: f32 = 0.0,
+    /// The room between the cell's edges and its text, and where the text sits down it:
+    /// 0 top, 1 middle, 2 bottom.
+    pub pad_l: f32 = 0.0,
+    pub pad_r: f32 = 0.0,
+    pub pad_t: f32 = 0.0,
+    pub pad_b: f32 = 0.0,
+    pub valign: u8 = 0u8,
+    /// For a table that stands in the middle or at the right of the line: its width, and
+    /// the part of the room left over that goes before it.
+    pub table_w: f32 = 0.0,
+    pub table_share: f32 = 0.0,
     /// How thick the cell's lines above and below are; a row takes that much more room.
     pub rule_over: f32 = 0.6666667,
     pub rule_under: f32 = 0.6666667,
@@ -311,6 +332,8 @@ pub fn apply_ppr(mut look: ParaLook, ppr: str) {
         if kids[i].name == "keepNext" { look.keep_next = on_off(element) }
         if kids[i].name == "keepLines" { look.keep_lines = on_off(element) }
         if kids[i].name == "pageBreakBefore" { look.page_before = on_off(element) }
+        if kids[i].name == "suppressLineNumbers" { look.unnumbered = on_off(element) }
+        if kids[i].name == "suppressAutoHyphens" { look.no_hyphens = on_off(element) }
         if kids[i].name == "widowControl" { look.widow = on_off(element) }
         if kids[i].name == "contextualSpacing" { look.contextual = on_off(element) }
         if kids[i].name == "numPr" {

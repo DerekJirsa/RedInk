@@ -1,0 +1,87 @@
+namespace redink
+
+// The files opened and saved lately, newest first, as Word's Open list holds them. They are
+// kept beside the recovery copies, one path to a line.
+
+/// As many as Word keeps.
+pub const MOST_RECENT: u64 = 50
+
+/// How many the list under the Recent button shows.
+pub const SHOWN_RECENT: u64 = 12
+
+/// Windows takes names that differ in case or slant for the same file.
+priv fn same_file_path(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a.replace("\\", "/")) == std.text.ascii_lower_str(b.replace("\\", "/"))
+}
+
+/// `list` without `path`.
+pub fn recent_without(list: Vec<str>, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        if !same_file_path(list[i], path) { out.push(list[i].clone()) }
+    }
+    out
+}
+
+/// `list` with `path` moved, or added, to the front.
+pub fn recent_with(list: Vec<str>, path: str) -> Vec<str> {
+    let out: Vec<str> = [path.clone()]
+    for i in 0..list.len() {
+        if out.len() < MOST_RECENT && !same_file_path(list[i], path) { out.push(list[i].clone()) }
+    }
+    out
+}
+
+/// The paths a saved list holds.
+pub fn recent_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = text.replace("\r", "").split("\n")
+    for i in 0..lines.len() {
+        if !lines[i].is_empty() && out.len() < MOST_RECENT { out.push(lines[i].clone()) }
+    }
+    out
+}
+
+pub fn read_recent(mut s: State) needs { std.sys.Fs } {
+    if s.recent_file.is_empty() { return }
+    let .Ok(data) = try std.sys.Fs.read(s.recent_file) else { return }
+    let .Ok(text) = try std.text.from_utf8(data) else { return }
+    s.recent = recent_lines(text)
+}
+
+priv fn keep_recent(mut s: State) needs { std.sys.Fs } {
+    if s.recent_file.is_empty() { return }
+    let text = ""
+    for i in 0..s.recent.len() { text = "${text}${s.recent[i]}\n" }
+    // A list that cannot be written costs only the list.
+    let _ = try std.sys.Fs.write(s.recent_file, std.bytes.of_str(text))
+}
+
+/// Puts `path` at the head of the list. Another window may have added to it meanwhile.
+pub fn remember_file(mut s: State, path: str) needs { std.sys.Fs } {
+    read_recent(mut s)
+    s.recent = recent_with(s.recent, path)
+    keep_recent(mut s)
+}
+
+pub fn forget_file(mut s: State, path: str) needs { std.sys.Fs } {
+    read_recent(mut s)
+    s.recent = recent_without(s.recent, path)
+    keep_recent(mut s)
+}
+
+pub fn clear_recent(mut s: State) needs { std.sys.Fs } {
+    s.recent = []
+    keep_recent(mut s)
+    s.status = "The list of recent files is empty"
+}
+
+/// Opens a file from the list; one that is gone leaves the list.
+pub fn open_recent(mut s: State, path: str) needs { std.sys.Fs } {
+    if (try std.sys.Fs.exists(path)) is .Ok(false) {
+        forget_file(mut s, path)
+        s.status = "${path} is no longer there; it was taken off the list"
+        return
+    }
+    load(mut s, path)
+}

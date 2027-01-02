@@ -39,7 +39,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     // The navigation pane and search work on the body.
     let to_body = match msg {
         .Nav { .. } | .Query { .. } | .Go { .. } | .Find { .. } | .FindStep { .. } | .ReplaceOne { .. } | .ReplaceEvery { .. } => true,
-        .Menu { which, .. } => which == 0u8 && s.menu == 0u8,
+        .Menu { which, .. } => which == 0u8 && s.menu == 0u8 || s.boxing != 0 && (which == MENU_MARGINS || which == MENU_ORIENT || which == MENU_PAPER || which == MENU_COLUMNS),
+        .MarginsOpen { .. } => s.boxing != 0,
         _ => false,
     }
     if to_body { leave_story(mut s) }
@@ -64,6 +65,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.de
     } else {
         file_message(mut s, move msg, mut cmds)
     }
+    // What was typed in a text box goes back into it.
+    sync_box(mut s)
     // Nothing of the document changes while its spelling is checked.
     if !typing && !checking { sync_recovery(mut s) }
 }
@@ -114,6 +117,19 @@ priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         .Save { page } => {
             s.pending = .Nothing
             save(mut s)
+            cmds.focus(page)
+        }
+        .OpenRecent { index, page } => {
+            s.menu = 0u8
+            if index < s.recent.len() {
+                s.wanted = s.recent[index].clone()
+                request(mut s, .Recent, mut cmds)
+            }
+            cmds.focus(page)
+        }
+        .ClearRecent { page } => {
+            s.menu = 0u8
+            clear_recent(mut s)
             cmds.focus(page)
         }
         .SaveAs { page } => {
@@ -170,7 +186,7 @@ priv fn file_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         .Picture { page } => {
             s.pending = .Nothing
-            if s.part == 0 { choose_picture(mut s) } else { s.status = "Pictures go in the body" }
+            choose_picture(mut s)
             cmds.focus(page)
         }
         .Ribbon { tab, page } => {
@@ -278,11 +294,11 @@ priv fn bar_message(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs {
         .DialogFlag { which } => dialog_flag(mut s, which),
         .DialogTab { tab } => { s.dialog.tab = tab }
         .DialogOk { page } => {
-            if s.dialog.kind == DIALOG_NEW_STYLE { new_style_ok(mut s) } else if s.dialog.kind == DIALOG_STYLE { style_ok(mut s) } else if s.dialog.kind == DIALOG_GOTO { goto_ok(mut s) } else if s.dialog.kind == DIALOG_RENAME { rename_ok(mut s) } else if s.dialog.kind == DIALOG_SHAPE_TEXT { shape_text_ok(mut s) } else { dialog_ok(mut s) }
+            if s.dialog.kind == DIALOG_NEW_STYLE { new_style_ok(mut s) } else if s.dialog.kind == DIALOG_STYLE { style_ok(mut s) } else if s.dialog.kind == DIALOG_GOTO { goto_ok(mut s) } else if s.dialog.kind == DIALOG_TURN { turn_ok(mut s) } else if s.dialog.kind == DIALOG_CHART { chart_ok(mut s) } else if s.dialog.kind == DIALOG_SMART { smart_ok(mut s) } else if s.dialog.kind == DIALOG_RENAME { rename_ok(mut s) } else if s.dialog.kind == DIALOG_OPEN_PASSWORD || s.dialog.kind == DIALOG_SET_PASSWORD { password_ok(mut s) } else if s.dialog.kind == DIALOG_PRINT { print_ok(mut s) } else { dialog_ok(mut s) }
             if s.dialog.kind == DIALOG_NONE { cmds.focus(page) }
         }
         .DialogCancel { page } => {
-            s.dialog.kind = DIALOG_NONE
+            password_cancel(mut s)
             cmds.focus(page)
         }
         .MarginText { which, text } => {

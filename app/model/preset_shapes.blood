@@ -18,6 +18,16 @@ pub struct Part {
 pub const SHAPE_GROUPS: [str; 8] = ["Lines", "Rectangles", "Basic Shapes", "Block Arrows", "Equation Shapes", "Flowchart", "Stars and Banners", "Callouts"]
 
 pub const SHAPE_COUNT: u64 = 42
+/// The kind that waits for a text box to be dragged out.
+pub const TEXT_BOX_KIND: u64 = 43
+/// The kinds from here on insert WordArt in one of its looks.
+pub const WORDART_KIND: u64 = 100
+/// From here up, Insert > Icons: an icon of the library, put in line.
+pub const ICON_KIND: u64 = 200
+/// From here up, Insert > Chart: a new chart of that kind, in line.
+pub const CHART_KIND: u64 = 300
+/// From here up, Insert > SmartArt: a new diagram of that arrangement, in line.
+pub const SMART_KIND: u64 = 400
 
 pub const SHAPE_PRESETS: [str; 42] = [
     "line", "arrow", "doubleArrow",

@@ -1,0 +1,938 @@
+namespace redink
+
+// Reading OpenDocument text (.odt): it is translated into a .docx package, which the rest
+// of RedInk then reads as any other.
+
+priv const OD_W: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+priv const OD_LINKS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// One style of the file: where it is, and what it is called and built on.
+priv struct OdStyle {
+    pub name: str,
+    pub family: str,
+    pub parent: str,
+    pub shown: str,
+    /// True for a style made for one place, which has no name a person sees.
+    pub automatic: bool,
+    /// 0 for `content.xml`, 1 for `styles.xml`.
+    pub file: u64,
+    pub node: u64,
+}
+
+priv struct OdList {
+    pub name: str,
+    pub file: u64,
+    pub node: u64,
+}
+
+/// Properties gathered along a style's chain; a later one of the same name wins.
+priv struct OdProps {
+    pub list: Vec<XAttr> = [],
+}
+
+priv fn od_set(mut props: OdProps, name: str, value: str) {
+    for i in 0..props.list.len() {
+        if props.list[i].name == name {
+            props.list[i].value = value.clone()
+            return
+        }
+    }
+    props.list.push(XAttr { name: name.clone(), value: value.clone() })
+}
+
+priv fn od_get(props: OdProps, name: str) -> str {
+    for i in 0..props.list.len() {
+        if props.list[i].name == name { return props.list[i].value.clone() }
+    }
+    ""
+}
+
+/// What a style comes to.
+priv struct OdLook {
+    /// The built-in style it stands for, empty when none.
+    pub style: str = "",
+    pub para: OdProps = OdProps {},
+    pub text: OdProps = OdProps {},
+    pub list: str = "",
+    pub master: str = "",
+}
+
+priv struct OdReader {
+    /// `content.xml` and `styles.xml`.
+    pub content: XTree,
+    pub sheet: XTree,
+    pub styles: Vec<OdStyle> = [],
+    pub lists: Vec<OdList> = [],
+    /// The list styles used, whose numbering definitions are written at the end.
+    pub used: Vec<str> = [],
+    /// The list style of each numbering instance, and whether it starts anew.
+    pub nums: Vec<u64> = [],
+    pub fresh: Vec<bool> = [],
+    /// Relationships of the part being written, and the pictures put in the package.
+    pub links: Vec<str> = [],
+    pub media: Vec<str> = [],
+    pub media_data: Vec<Vec<u8>> = [],
+    pub notes: Vec<str> = [],
+    pub end_notes: Vec<str> = [],
+    pub drawings: u64 = 0,
+    pub extra_headings: Vec<u64> = [],
+}
+
+/// The style of `name` in `family`, as the file `file` means it.
+priv fn od_style(r: OdReader, name: str, family: str, file: u64) -> Option<u64> {
+    let named: Option<u64> = .None
+    for i in 0..r.styles.len() {
+        if r.styles[i].name != name || r.styles[i].family != family { continue }
+        if !r.styles[i].automatic { named = .Some(i) }
+        else if r.styles[i].file == file { return .Some(i) }
+    }
+    named
+}
+
+/// The built-in style a named style stands for.
+priv fn od_builtin(name: str) -> str {
+    let plain = name.replace("_20_", "").replace(" ", "")
+    for level in 1..10u64 {
+        if plain == "Heading${level}" { return "Heading${level}" }
+    }
+    if plain == "Title" { return "Title" }
+    if plain == "ListParagraph" { return "ListParagraph" }
+    ""
+}
+
+priv fn od_take(mut props: OdProps, tree: XTree, style: u64, child: str) {
+    let .Some(k) = xml_kid(tree, style, child) else { return }
+    for i in 0..tree.nodes[k].attrs.len() { od_set(mut props, tree.nodes[k].attrs[i].name, tree.nodes[k].attrs[i].value) }
+}
+
+/// What the style `name` of `family` comes to, its parents' settings first. A built-in
+/// style's own settings are left to the built-in style of the document written.
+priv fn od_look(r: OdReader, name: str, family: str, file: u64) -> OdLook {
+    let out = OdLook {}
+    let chain: Vec<u64> = []
+    let next = name.clone()
+    for _ in 0..12u64 {
+        if next.is_empty() { break }
+        let builtin = od_builtin(next)
+        let at_style = od_style(r, next, family, file)
+        if builtin.is_empty() && at_style is .Some(found) {
+            if !r.styles[found].automatic { builtin = od_builtin(r.styles[found].shown) }
+        }
+        if family == "paragraph" && !builtin.is_empty() {
+            if out.style.is_empty() { out.style = builtin.clone() }
+            // A heading's or title's look is the built-in one; a list's paragraph keeps the file's.
+            if builtin != "ListParagraph" { break }
+        }
+        let .Some(at) = at_style else { break }
+        chain.push(at)
+        next = r.styles[at].parent.clone()
+    }
+    // The document's defaults, for a paragraph no built-in style dresses.
+    if (out.style.is_empty() || out.style == "ListParagraph") && family == "paragraph" {
+        if xml_find(r.sheet, 0, "office:styles") is .Some(styles) {
+            for i in 0..r.sheet.nodes[styles].kids.len() {
+                let k = r.sheet.nodes[styles].kids[i]
+                if r.sheet.nodes[k].name != "style:default-style" || xml_attr(r.sheet, k, "style:family") != "paragraph" { continue }
+                od_take(mut out.text, r.sheet, k, "style:text-properties")
+            }
+        }
+    }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let at = chain[i]
+        let node = r.styles[at].node
+        if r.styles[at].file == 0 {
+            od_take(mut out.para, r.content, node, "style:paragraph-properties")
+            od_take(mut out.text, r.content, node, "style:text-properties")
+            let list = xml_attr(r.content, node, "style:list-style-name")
+            if !list.is_empty() { out.list = list }
+            let master = xml_attr(r.content, node, "style:master-page-name")
+            if !master.is_empty() { out.master = master }
+        } else {
+            od_take(mut out.para, r.sheet, node, "style:paragraph-properties")
+            od_take(mut out.text, r.sheet, node, "style:text-properties")
+            let list = xml_attr(r.sheet, node, "style:list-style-name")
+            if !list.is_empty() { out.list = list }
+            let master = xml_attr(r.sheet, node, "style:master-page-name")
+            if !master.is_empty() { out.master = master }
+        }
+    }
+    out
+}
+
+/// The file's own heading and title styles, each with what it comes to.
+priv fn od_dress(mut r: OdReader, mut ids: Vec<str>, mut elements: Vec<str>) {
+    for i in 0..r.styles.len() {
+        if r.styles[i].automatic || r.styles[i].family != "paragraph" { continue }
+        let id = od_builtin(r.styles[i].name)
+        if id.is_empty() { id = od_builtin(r.styles[i].shown) }
+        if id.is_empty() || id == "ListParagraph" || ids.contains(id) { continue }
+        let look = OdLook {}
+        if xml_find(r.sheet, 0, "office:styles") is .Some(all) {
+            for k in 0..r.sheet.nodes[all].kids.len() {
+                let d = r.sheet.nodes[all].kids[k]
+                if r.sheet.nodes[d].name == "style:default-style" && xml_attr(r.sheet, d, "style:family") == "paragraph" { od_take(mut look.text, r.sheet, d, "style:text-properties") }
+            }
+        }
+        let chain: Vec<u64> = [i]
+        let next = r.styles[i].parent.clone()
+        for _ in 0..12u64 {
+            let .Some(at) = od_style(r, next, "paragraph", 1) else { break }
+            chain.push(at)
+            next = r.styles[at].parent.clone()
+        }
+        let k = chain.len()
+        while k > 0 {
+            k -= 1
+            let node = r.styles[chain[k]].node
+            od_take(mut look.para, r.sheet, node, "style:paragraph-properties")
+            od_take(mut look.text, r.sheet, node, "style:text-properties")
+        }
+        let rpr = od_run(look.text)
+        let ppr = od_paragraph(mut r, look, 0, 0, 0)
+        // A size given as a part of the parent's says nothing here: the built-in one stays.
+        if !rpr.contains("<w:sz ") { continue }
+        elements.push(dressed_style(id, ppr, untagged(rpr)))
+        ids.push(move id)
+    }
+}
+
+/// `#rrggbb` as Word writes a colour.
+priv fn od_color(value: str) -> str {
+    if value.len() == 7 && value.starts_with("#") { return value[1..7].clone() }
+    ""
+}
+
+/// A length in `style:text-properties` as half points.
+priv fn od_half_points(value: str) -> u64 {
+    let .Some(twips) = length_twips(value) else { return 0 }
+    if twips <= 0 { return 0 }
+    (twips.to_u64() + 5) / 10
+}
+
+/// The `w:rPr` of text properties, empty when they say nothing.
+priv fn od_run(text: OdProps) -> str {
+    let out = ""
+    let face = od_get(text, "style:font-name")
+    if face.is_empty() { face = od_get(text, "fo:font-family").replace("'", "") }
+    if !face.is_empty() {
+        let name = xml_escape(face)
+        out.push("<w:rFonts w:ascii=\"${name}\" w:hAnsi=\"${name}\" w:cs=\"${name}\"/>")
+    }
+    let weight = od_get(text, "fo:font-weight")
+    if weight == "bold" || weight == "700" || weight == "800" || weight == "900" { out.push("<w:b/>") }
+    else if weight == "normal" { out.push("<w:b w:val=\"0\"/>") }
+    let slant = od_get(text, "fo:font-style")
+    if slant == "italic" || slant == "oblique" { out.push("<w:i/>") }
+    else if slant == "normal" { out.push("<w:i w:val=\"0\"/>") }
+    if od_get(text, "fo:text-transform") == "uppercase" { out.push("<w:caps/>") }
+    if od_get(text, "fo:font-variant") == "small-caps" { out.push("<w:smallCaps/>") }
+    let struck = od_get(text, "style:text-line-through-style")
+    if !struck.is_empty() && struck != "none" { out.push("<w:strike/>") }
+    let color = od_color(od_get(text, "fo:color"))
+    if !color.is_empty() { out.push("<w:color w:val=\"${color}\"/>") }
+    let size = od_half_points(od_get(text, "fo:font-size"))
+    if size > 0 { out.push("<w:sz w:val=\"${size}\"/><w:szCs w:val=\"${size}\"/>") }
+    let under = od_get(text, "style:text-underline-style")
+    if !under.is_empty() && under != "none" {
+        let kind = if od_get(text, "style:text-underline-type") == "double" { "double" }
+            else if under == "dotted" { "dotted" }
+            else if under == "dash" { "dash" }
+            else if under == "wave" { "wave" }
+            else { "single" }
+        out.push("<w:u w:val=\"${kind}\"/>")
+    }
+    let back = od_color(od_get(text, "fo:background-color"))
+    if !back.is_empty() { out.push("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${back}\"/>") }
+    let place = od_get(text, "style:text-position")
+    if place.starts_with("super") { out.push("<w:vertAlign w:val=\"superscript\"/>") }
+    else if place.starts_with("sub") || place.starts_with("-") { out.push("<w:vertAlign w:val=\"subscript\"/>") }
+    if out.is_empty() { return "" }
+    "<w:rPr>${out}</w:rPr>"
+}
+
+/// The parts of a `w:pPr` that paragraph properties say.
+priv fn od_paragraph(mut r: OdReader, look: OdLook, num: u64, level: u64, outline: u64) -> str {
+    let out = ""
+    let style = look.style.clone()
+    if outline > 0 { style = "Heading${if outline > 9 { 9u64 } else { outline }}" }
+    if style.is_empty() && num > 0 { style = "ListParagraph" }
+    if !style.is_empty() {
+        out.push("<w:pStyle w:val=\"${style}\"/>")
+        for wanted in 4..10u64 {
+            if style == "Heading${wanted}" && !r.extra_headings.contains(wanted) { r.extra_headings.push(wanted) }
+        }
+    }
+    let p = OdProps { list: look.para.list.clone() }
+    if od_get(p, "fo:keep-with-next") == "always" { out.push("<w:keepNext/>") }
+    if od_get(p, "fo:keep-together") == "always" { out.push("<w:keepLines/>") }
+    if od_get(p, "fo:break-before") == "page" { out.push("<w:pageBreakBefore/>") }
+    if num > 0 { out.push("<w:numPr><w:ilvl w:val=\"${level}\"/><w:numId w:val=\"${num}\"/></w:numPr>") }
+    let back = od_color(od_get(p, "fo:background-color"))
+    if !back.is_empty() { out.push("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${back}\"/>") }
+
+    let spacing = ""
+    if length_twips(od_get(p, "fo:margin-top")) is .Some(v) { if v >= 0 { spacing.push(" w:before=\"${v}\"") } }
+    if length_twips(od_get(p, "fo:margin-bottom")) is .Some(v) { if v >= 0 { spacing.push(" w:after=\"${v}\"") } }
+    let line = od_get(p, "fo:line-height")
+    if line.ends_with("%") {
+        let percent: Option<u64> = try std.num.parse_u64(line[0..line.len() - 1])
+        if percent is .Some(n) { spacing.push(" w:line=\"${n * 240 / 100}\" w:lineRule=\"auto\"") }
+    } else if length_twips(line) is .Some(v) {
+        spacing.push(" w:line=\"${v}\" w:lineRule=\"exact\"")
+    }
+    if !spacing.is_empty() { out.push("<w:spacing${spacing}/>") }
+
+    // A list's own level gives its indents, unless the paragraph sets its own.
+    let indent = ""
+    if length_twips(od_get(p, "fo:margin-left")) is .Some(v) { if v != 0 || num == 0 { indent.push(" w:left=\"${v}\"") } }
+    if length_twips(od_get(p, "fo:margin-right")) is .Some(v) { indent.push(" w:right=\"${v}\"") }
+    if length_twips(od_get(p, "fo:text-indent")) is .Some(v) {
+        if v < 0 { indent.push(" w:hanging=\"${0i64 - v}\"") } else if v > 0 || num == 0 { indent.push(" w:firstLine=\"${v}\"") }
+    }
+    if !indent.is_empty() && indent != " w:left=\"0\" w:right=\"0\" w:firstLine=\"0\"" { out.push("<w:ind${indent}/>") }
+
+    let align = od_get(p, "fo:text-align")
+    let jc = if align == "center" { "center" }
+        else if align == "end" || align == "right" { "right" }
+        else if align == "justify" { "both" }
+        else { "" }
+    if !jc.is_empty() { out.push("<w:jc w:val=\"${jc}\"/>") }
+    out
+}
+
+priv fn od_text_run(mut out: str, rpr: str, text: str) {
+    if text.is_empty() { return }
+    out.push("<w:r>${rpr}<w:t xml:space=\"preserve\">${xml_escape(text)}</w:t></w:r>")
+}
+
+priv fn od_field(mut out: str, rpr: str, code: str, shown: str) {
+    out.push("<w:r>${rpr}<w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>${rpr}<w:instrText xml:space=\"preserve\"> ${code} </w:instrText></w:r><w:r>${rpr}<w:fldChar w:fldCharType=\"separate\"/></w:r>")
+    od_text_run(mut out, rpr, shown)
+    out.push("<w:r>${rpr}<w:fldChar w:fldCharType=\"end\"/></w:r>")
+}
+
+priv struct OdImage {
+    pub href: str,
+    pub width: i64,
+    pub height: i64,
+}
+
+priv fn od_image(tree: XTree, n: u64) -> OdImage {
+    let href = ""
+    if xml_kid(tree, n, "draw:image") is .Some(image) { href = xml_attr(tree, image, "xlink:href") }
+    OdImage { href: move href, width: length_twips(xml_attr(tree, n, "svg:width")) ?? 2880, height: length_twips(xml_attr(tree, n, "svg:height")) ?? 2160 }
+}
+
+/// The picture in the frame `n`, as a drawing in the line of text.
+priv fn od_picture(mut r: OdReader, data: [u8], file: u64, n: u64) -> str {
+    let found = if file == 0 { od_image(r.content, n) } else { od_image(r.sheet, n) }
+    let href = found.href.clone()
+    if href.is_empty() { return "" }
+    let .Ok(archive) = try zip.Archive.from_bytes(data) else { return "" }
+    let path = if href.starts_with("./") { href[2..href.len()].clone() } else { href.clone() }
+    let .Ok(bytes) = try zip.Archive.bytes(archive, path, zip.Options.default()) else { return "" }
+    let kind = image_kind(bytes.view_of())
+    if kind.is_empty() { return "" }
+    let width = found.width
+    let height = found.height
+    if width <= 0 || height <= 0 { return "" }
+    r.drawings += 1
+    let id = r.drawings
+    let rid = "rIdPicture${id}"
+    let file = "media/picture${id}.${kind}"
+    r.media.push(file.clone())
+    r.media_data.push(bytes.clone())
+    r.links.push("<Relationship Id=\"${rid}\" Type=\"${OD_LINKS}/image\" Target=\"${file}\"/>")
+    "<w:r>${picture_drawing(id, rid, width.to_u64() * 635, height.to_u64() * 635)}</w:r>"
+}
+
+/// Writes the runs of what is inside `n`, a paragraph or a span of the file `file`.
+/// Paragraphs of text boxes found on the way go to `after`.
+priv fn od_inline(mut r: OdReader, data: [u8], file: u64, n: u64, text: OdProps, mut out: str, mut after: str) {
+    let count = if file == 0 { r.content.nodes[n].kids.len() } else { r.sheet.nodes[n].kids.len() }
+    for i in 0..count {
+        let k = if file == 0 { r.content.nodes[n].kids[i] } else { r.sheet.nodes[n].kids[i] }
+        let node = if file == 0 { r.content.nodes[k].clone() } else { r.sheet.nodes[k].clone() }
+        let name = node.name.clone()
+        let rpr = od_run(text)
+        if node.kind is .Text {
+            od_text_run(mut out, rpr, node.text.replace("\n", " ").replace("\t", " "))
+        } else if name == "text:s" {
+            let found: Option<u64> = try std.num.parse_u64(od_node_attr(node, "text:c"))
+            let spaces = ""
+            for _ in 0..(found ?? 1) {
+                if spaces.len() >= 1000 { break }
+                spaces.push(" ")
+            }
+            od_text_run(mut out, rpr, spaces)
+        } else if name == "text:tab" {
+            out.push("<w:r>${rpr}<w:tab/></w:r>")
+        } else if name == "text:line-break" {
+            out.push("<w:r>${rpr}<w:br/></w:r>")
+        } else if name == "text:span" {
+            let look = od_look(r, od_node_attr(node, "text:style-name"), "text", file)
+            let inner = OdProps { list: text.list.clone() }
+            for p in 0..look.text.list.len() { od_set(mut inner, look.text.list[p].name, look.text.list[p].value) }
+            od_inline(mut r, data, file, k, inner, mut out, mut after)
+        } else if name == "text:a" {
+            let target = od_node_attr(node, "xlink:href")
+            let inside = ""
+            od_inline(mut r, data, file, k, text, mut inside, mut after)
+            if target.starts_with("#") {
+                out.push("<w:hyperlink w:anchor=\"${xml_escape(target[1..target.len()].clone())}\">${inside}</w:hyperlink>")
+            } else if !target.is_empty() {
+                let rid = "rIdLink${r.links.len() + 1}"
+                r.links.push("<Relationship Id=\"${rid}\" Type=\"${OD_LINKS}/hyperlink\" Target=\"${xml_escape(target)}\" TargetMode=\"External\"/>")
+                out.push("<w:hyperlink r:id=\"${rid}\">${inside}</w:hyperlink>")
+            } else {
+                out.push(inside)
+            }
+        } else if name == "text:page-number" {
+            od_field(mut out, rpr, "PAGE", od_words(r, file, k))
+        } else if name == "text:page-count" {
+            od_field(mut out, rpr, "NUMPAGES", od_words(r, file, k))
+        } else if name == "text:note" {
+            if file == 0 { od_note(mut r, data, k, mut out) }
+        } else if name == "draw:frame" || name == "draw:g" {
+            if file == 0 {
+                let picture = od_picture(mut r, data, 0, k)
+                out.push(picture)
+                if xml_kid(r.content, k, "draw:text-box") is .Some(box) { od_blocks(mut r, data, 0, box, 0, 0, mut after) }
+            } else {
+                let picture = od_picture(mut r, data, 1, k)
+                out.push(picture)
+            }
+        } else if name == "office:annotation" || name == "office:annotation-end" || name == "text:soft-page-break" || name == "text:bookmark" || name == "text:bookmark-start" || name == "text:bookmark-end" {
+            continue
+        } else {
+            // A field or a mark: its words are kept.
+            od_inline(mut r, data, file, k, text, mut out, mut after)
+        }
+    }
+}
+
+priv fn od_node_attr(node: XNode, name: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].name == name { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+priv fn od_words(r: OdReader, file: u64, n: u64) -> str {
+    if file == 0 { tree_words(r.content, n) } else { tree_words(r.sheet, n) }
+}
+
+/// A footnote or endnote: its mark in the text, and its words for the notes part.
+priv fn od_note(mut r: OdReader, data: [u8], n: u64, mut out: str) {
+    let ending = xml_attr(r.content, n, "text:note-class") == "endnote"
+    let .Some(body) = xml_kid(r.content, n, "text:note-body") else { return }
+    let tag = if ending { "endnote" } else { "footnote" }
+    let id = if ending { r.end_notes.len() } else { r.notes.len() } + 1
+    let words = ""
+    od_blocks(mut r, data, 0, body, 0, 0, mut words)
+    // The note starts with its own number.
+    let mark = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:${tag}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>"
+    let at = if (try words.find("</w:pPr>")) is .Ok(found) { found + 8 } else if words.starts_with("<w:p>") { 5u64 } else { 0u64 }
+    let note = "<w:${tag} w:id=\"${id}\">${words[0..at]}${mark}${words[at..words.len()]}</w:${tag}>"
+    if ending { r.end_notes.push(note) } else { r.notes.push(note) }
+    out.push("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:${tag}Reference w:id=\"${id}\"/></w:r>")
+}
+
+priv fn od_list_style(r: OdReader, name: str, file: u64) -> Option<u64> {
+    let other: Option<u64> = .None
+    for i in 0..r.lists.len() {
+        if r.lists[i].name != name { continue }
+        if r.lists[i].file == file { return .Some(i) }
+        other = .Some(i)
+    }
+    other
+}
+
+/// The number a list of the style `name` uses, a new one when it starts anew.
+priv fn od_num(mut r: OdReader, name: str, carry_on: bool) -> u64 {
+    let kind: Option<u64> = .None
+    for i in 0..r.used.len() {
+        if r.used[i] == name { kind = .Some(i) }
+    }
+    let at = match kind {
+        .Some(i) => i,
+        .None => {
+            r.used.push(name.clone())
+            r.used.len() - 1
+        }
+    }
+    if carry_on {
+        let i = r.nums.len()
+        while i > 0 {
+            i -= 1
+            if r.nums[i] == at { return i + 1 }
+        }
+    }
+    let seen = r.nums.contains(at)
+    r.nums.push(at)
+    r.fresh.push(seen)
+    r.nums.len()
+}
+
+/// Writes the paragraph `n`.
+priv fn od_par(mut r: OdReader, data: [u8], file: u64, n: u64, num: u64, level: u64, mut out: str) {
+    let node = if file == 0 { r.content.nodes[n].clone() } else { r.sheet.nodes[n].clone() }
+    let look = od_look(r, od_node_attr(node, "text:style-name"), "paragraph", file)
+    let outline: u64 = 0
+    if node.name == "text:h" {
+        let found: Option<u64> = try std.num.parse_u64(od_node_attr(node, "text:outline-level"))
+        outline = found ?? 1
+    }
+    let ppr = od_paragraph(mut r, look, num, level, outline)
+    let runs = ""
+    let after = ""
+    od_inline(mut r, data, file, n, look.text, mut runs, mut after)
+    // The mark at the paragraph's end is dressed as its text is.
+    let mark = od_run(look.text)
+    let all = "${ppr}${mark}"
+    let properties = if all.is_empty() { "" } else { "<w:pPr>${all}</w:pPr>" }
+    out.push("<w:p>${properties}${runs}</w:p>")
+    out.push(after)
+}
+
+/// Writes the block content of `n`: paragraphs, lists and tables. `num` is the list
+/// around it, 0 for none, and `level` how deep.
+priv fn od_blocks(mut r: OdReader, data: [u8], file: u64, n: u64, num: u64, level: u64, mut out: str) {
+    let count = if file == 0 { r.content.nodes[n].kids.len() } else { r.sheet.nodes[n].kids.len() }
+    for i in 0..count {
+        let k = if file == 0 { r.content.nodes[n].kids[i] } else { r.sheet.nodes[n].kids[i] }
+        let node = if file == 0 { r.content.nodes[k].clone() } else { r.sheet.nodes[k].clone() }
+        let name = node.name.clone()
+        if name == "text:p" || name == "text:h" {
+            od_par(mut r, data, file, k, num, level, mut out)
+        } else if name == "text:list" {
+            let list = num
+            let deeper = level
+            if num == 0 {
+                let style = od_node_attr(node, "text:style-name")
+                let carry_on = od_node_attr(node, "text:continue-numbering") == "true" || !od_node_attr(node, "text:continue-list").is_empty()
+                list = od_num(mut r, style, carry_on)
+                deeper = 0
+            } else {
+                deeper = if level < 8 { level + 1 } else { 8u64 }
+            }
+            od_blocks(mut r, data, file, k, list, deeper, mut out)
+        } else if name == "text:list-item" || name == "text:list-header" {
+            // Only an item's first paragraph has the number.
+            let first = true
+            for j in 0..node.kids.len() {
+                let c = node.kids[j]
+                let child = if file == 0 { r.content.nodes[c].clone() } else { r.sheet.nodes[c].clone() }
+                if child.name == "text:p" || child.name == "text:h" {
+                    let numbered = first && name == "text:list-item"
+                    od_par(mut r, data, file, c, if numbered { num } else { 0u64 }, level, mut out)
+                    first = false
+                } else if child.name == "text:list" {
+                    od_blocks(mut r, data, file, c, num, if level < 8 { level + 1 } else { 8u64 }, mut out)
+                }
+            }
+        } else if name == "table:table" {
+            od_table(mut r, data, file, k, mut out)
+        } else if name == "text:section" || name == "text:table-of-content" || name == "text:index-body" || name == "text:index-title" || name == "text:alphabetical-index" || name == "text:bibliography" {
+            od_blocks(mut r, data, file, k, num, level, mut out)
+        } else if name == "draw:frame" {
+            let inner = ""
+            let after = ""
+            if file == 0 {
+                let picture = od_picture(mut r, data, 0, k)
+                inner.push(picture)
+                if xml_kid(r.content, k, "draw:text-box") is .Some(box) { od_blocks(mut r, data, 0, box, 0, 0, mut after) }
+            }
+            if !inner.is_empty() { out.push("<w:p>${inner}</w:p>") }
+            out.push(after)
+        }
+    }
+}
+
+/// One cell's borders and fill, from its style.
+priv fn od_cell(r: OdReader, style: str, file: u64) -> str {
+    let props = OdProps {}
+    if od_style(r, style, "table-cell", file) is .Some(at) {
+        if r.styles[at].file == 0 { od_take(mut props, r.content, r.styles[at].node, "style:table-cell-properties") }
+        else { od_take(mut props, r.sheet, r.styles[at].node, "style:table-cell-properties") }
+    }
+    let all = od_get(props, "fo:border")
+    let borders = ""
+    let sides = ["top", "left", "bottom", "right"]
+    for i in 0..sides.len() {
+        let side = od_get(props, "fo:border-${sides[i]}")
+        if side.is_empty() { side = all.clone() }
+        if side.is_empty() || side == "none" {
+            borders.push("<w:${sides[i]} w:val=\"nil\"/>")
+            continue
+        }
+        let words = side.split(" ")
+        let width = if words.len() > 0 { length_twips(words[0]) ?? 10 } else { 10i64 }
+        // Eighths of a point.
+        let eighths = if width > 0 { (width.to_u64() * 2) / 5 } else { 4u64 }
+        if eighths < 2 { eighths = 2 }
+        let line = if side.contains("double") { "double" } else if side.contains("dashed") { "dashed" } else if side.contains("dotted") { "dotted" } else { "single" }
+        let color = if words.len() > 2 { od_color(words[words.len() - 1]) } else { "" }
+        if color.is_empty() { color = "000000" }
+        borders.push("<w:${sides[i]} w:val=\"${line}\" w:sz=\"${eighths}\" w:space=\"0\" w:color=\"${color}\"/>")
+    }
+    let out = "<w:tcBorders>${borders}</w:tcBorders>"
+    let back = od_color(od_get(props, "fo:background-color"))
+    if !back.is_empty() { out.push("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${back}\"/>") }
+    let upright = od_get(props, "style:vertical-align")
+    if upright == "middle" { out.push("<w:vAlign w:val=\"center\"/>") }
+    else if upright == "bottom" { out.push("<w:vAlign w:val=\"bottom\"/>") }
+    out
+}
+
+priv fn od_repeat(node: XNode, name: str) -> u64 {
+    let found: Option<u64> = try std.num.parse_u64(od_node_attr(node, name))
+    let n = found ?? 1
+    if n == 0 { 1 } else if n > 63 { 63 } else { n }
+}
+
+priv fn od_gather(tree: XTree, n: u64, wanted: str, mut out: Vec<u64>) {
+    for i in 0..tree.nodes[n].kids.len() {
+        let k = tree.nodes[n].kids[i]
+        let name = tree.nodes[k].name.clone()
+        if name == wanted { out.push(k) }
+        else if name == "table:table-columns" || name == "table:table-column-group" || name == "table:table-header-columns"
+            || name == "table:table-rows" || name == "table:table-row-group" || name == "table:table-header-rows" { od_gather(tree, k, wanted, mut out) }
+    }
+}
+
+priv fn od_table(mut r: OdReader, data: [u8], file: u64, n: u64, mut out: str) {
+    let columns: Vec<u64> = []
+    let rows: Vec<u64> = []
+    if file == 0 {
+        od_gather(r.content, n, "table:table-column", mut columns)
+        od_gather(r.content, n, "table:table-row", mut rows)
+    } else {
+        od_gather(r.sheet, n, "table:table-column", mut columns)
+        od_gather(r.sheet, n, "table:table-row", mut rows)
+    }
+    if rows.is_empty() { return }
+    let widths: Vec<u64> = []
+    for i in 0..columns.len() {
+        let column = if file == 0 { r.content.nodes[columns[i]].clone() } else { r.sheet.nodes[columns[i]].clone() }
+        let width: u64 = 0
+        if od_style(r, od_node_attr(column, "table:style-name"), "table-column", file) is .Some(at) {
+            let props = OdProps {}
+            if r.styles[at].file == 0 { od_take(mut props, r.content, r.styles[at].node, "style:table-column-properties") }
+            else { od_take(mut props, r.sheet, r.styles[at].node, "style:table-column-properties") }
+            if length_twips(od_get(props, "style:column-width")) is .Some(v) { if v > 0 { width = v.to_u64() } }
+        }
+        for _ in 0..od_repeat(column, "table:number-columns-repeated") {
+            if widths.len() < 63 { widths.push(width) }
+        }
+    }
+    if widths.is_empty() { widths.push(0) }
+    let grid = ""
+    for i in 0..widths.len() {
+        if widths[i] == 0 { widths[i] = 9360 / widths.len() }
+        grid.push("<w:gridCol w:w=\"${widths[i]}\"/>")
+    }
+    out.push("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>")
+    // For each column, the rows a cell from above still covers, and that cell's width.
+    let covered: Vec<u64> = []
+    let spans: Vec<u64> = []
+    let dressed: Vec<str> = []
+    for _ in 0..widths.len() {
+        covered.push(0)
+        spans.push(1)
+        dressed.push("")
+    }
+    for i in 0..rows.len() {
+        let row = if file == 0 { r.content.nodes[rows[i]].clone() } else { r.sheet.nodes[rows[i]].clone() }
+        let cells = ""
+        let column: u64 = 0
+        for j in 0..row.kids.len() {
+            let c = row.kids[j]
+            let cell = if file == 0 { r.content.nodes[c].clone() } else { r.sheet.nodes[c].clone() }
+            let hidden = cell.name == "table:covered-table-cell"
+            if !hidden && cell.name != "table:table-cell" { continue }
+            for _ in 0..od_repeat(cell, "table:number-columns-repeated") {
+                if column >= widths.len() { break }
+                if hidden {
+                    // Covered from above it still takes its place; from the left it has none.
+                    if covered[column] > 0 {
+                        let span = spans[column]
+                        let width: u64 = 0
+                        for s in 0..span { if column + s < widths.len() { width += widths[column + s] } }
+                        let across = if span > 1 { "<w:gridSpan w:val=\"${span}\"/>" } else { "" }
+                        cells.push("<w:tc><w:tcPr><w:tcW w:w=\"${width}\" w:type=\"dxa\"/>${across}<w:vMerge/>${od_cell(r, dressed[column], file)}</w:tcPr><w:p/></w:tc>")
+                        covered[column] -= 1
+                        column += span
+                    }
+                    continue
+                }
+                let span = od_repeat(cell, "table:number-columns-spanned")
+                let down = od_repeat(cell, "table:number-rows-spanned")
+                let width: u64 = 0
+                for s in 0..span { if column + s < widths.len() { width += widths[column + s] } }
+                let across = if span > 1 { "<w:gridSpan w:val=\"${span}\"/>" } else { "" }
+                let merge = if down > 1 { "<w:vMerge w:val=\"restart\"/>" } else { "" }
+                covered[column] = down - 1
+                spans[column] = span
+                dressed[column] = od_node_attr(cell, "table:style-name")
+                let inside = ""
+                od_blocks(mut r, data, file, c, 0, 0, mut inside)
+                if inside.is_empty() || inside.ends_with("</w:tbl>") { inside.push("<w:p/>") }
+                cells.push("<w:tc><w:tcPr><w:tcW w:w=\"${width}\" w:type=\"dxa\"/>${across}${merge}${od_cell(r, od_node_attr(cell, "table:style-name"), file)}</w:tcPr>${inside}</w:tc>")
+                column += span
+            }
+        }
+        if !cells.is_empty() { out.push("<w:tr>${cells}</w:tr>") }
+    }
+    out.push("</w:tbl>")
+}
+
+/// Collects the styles and list styles under `n`.
+priv fn od_collect(mut r: OdReader, file: u64, n: u64, automatic: bool) {
+    let count = if file == 0 { r.content.nodes[n].kids.len() } else { r.sheet.nodes[n].kids.len() }
+    for i in 0..count {
+        let k = if file == 0 { r.content.nodes[n].kids[i] } else { r.sheet.nodes[n].kids[i] }
+        let node = if file == 0 { r.content.nodes[k].clone() } else { r.sheet.nodes[k].clone() }
+        if node.name == "style:style" {
+            r.styles.push(OdStyle {
+                name: od_node_attr(node, "style:name"),
+                family: od_node_attr(node, "style:family"),
+                parent: od_node_attr(node, "style:parent-style-name"),
+                shown: od_node_attr(node, "style:display-name"),
+                automatic: automatic,
+                file: file,
+                node: k,
+            })
+        } else if node.name == "text:list-style" {
+            r.lists.push(OdList { name: od_node_attr(node, "style:name"), file: file, node: k })
+        }
+    }
+}
+
+/// One level of a list.
+priv struct OdLevel {
+    pub format: str,
+    pub words: str,
+    pub face: str,
+    pub start: u64,
+    pub left: i64,
+    pub hanging: i64,
+}
+
+priv fn od_plain_level(level: u64) -> OdLevel {
+    OdLevel { format: "bullet", words: "\u{2022}", face: "", start: 1, left: 720 * (level + 1).to_i64(), hanging: 360 }
+}
+
+/// What the element `k` says of level `level`, counted from 0.
+priv fn od_level(tree: XTree, k: u64, level: u64) -> OdLevel {
+    let out = od_plain_level(level)
+    if tree.nodes[k].name == "text:list-level-style-number" {
+        let kind = xml_attr(tree, k, "style:num-format")
+        out.format = if kind == "a" { "lowerLetter" } else if kind == "A" { "upperLetter" } else if kind == "i" { "lowerRoman" } else if kind == "I" { "upperRoman" } else if kind.is_empty() { "none" } else { "decimal" }
+        let shown: Option<u64> = try std.num.parse_u64(xml_attr(tree, k, "text:display-levels"))
+        let many = shown ?? 1
+        let first = if many > level + 1 { 0u64 } else { level + 1 - many }
+        let words = xml_attr(tree, k, "style:num-prefix")
+        if out.format != "none" {
+            for d in first..level + 1 {
+                if d > first { words.push(".") }
+                words.push("%${d + 1}")
+            }
+        }
+        words.push(xml_attr(tree, k, "style:num-suffix"))
+        out.words = move words
+        let from: Option<u64> = try std.num.parse_u64(xml_attr(tree, k, "text:start-value"))
+        out.start = from ?? 1
+    } else {
+        let mark = xml_attr(tree, k, "text:bullet-char")
+        if !mark.is_empty() { out.words = move mark }
+        if xml_kid(tree, k, "style:text-properties") is .Some(p) { out.face = xml_attr(tree, p, "style:font-name") }
+    }
+    if xml_kid(tree, k, "style:list-level-properties") is .Some(p) {
+        if xml_kid(tree, p, "style:list-level-label-alignment") is .Some(a) {
+            if length_twips(xml_attr(tree, a, "fo:margin-left")) is .Some(v) { out.left = v }
+            if length_twips(xml_attr(tree, a, "fo:text-indent")) is .Some(v) { out.hanging = 0i64 - v }
+        } else {
+            let before = length_twips(xml_attr(tree, p, "text:space-before")) ?? 0
+            let width = length_twips(xml_attr(tree, p, "text:min-label-width")) ?? 360
+            out.left = before + width
+            out.hanging = width
+        }
+    }
+    out
+}
+
+/// The numbering part for the lists used.
+priv fn od_numbering(r: OdReader) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:numbering ${OD_W}>"
+    for i in 0..r.used.len() {
+        let levels: Vec<u64> = []
+        let file: u64 = 0
+        if od_list_style(r, r.used[i], 0) is .Some(at) {
+            file = r.lists[at].file
+            let node = r.lists[at].node
+            let count = if file == 0 { r.content.nodes[node].kids.len() } else { r.sheet.nodes[node].kids.len() }
+            for j in 0..count {
+                levels.push(if file == 0 { r.content.nodes[node].kids[j] } else { r.sheet.nodes[node].kids[j] })
+            }
+        }
+        out.push("<w:abstractNum w:abstractNumId=\"${i}\"><w:multiLevelType w:val=\"hybridMultilevel\"/>")
+        for level in 0..9u64 {
+            let found: Option<u64> = .None
+            for j in 0..levels.len() {
+                let n = if file == 0 { xml_attr(r.content, levels[j], "text:level") } else { xml_attr(r.sheet, levels[j], "text:level") }
+                if n == "${level + 1}" { found = .Some(levels[j]) }
+            }
+            let found_level = match found {
+                .Some(k) => if file == 0 { od_level(r.content, k, level) } else { od_level(r.sheet, k, level) },
+                .None => od_plain_level(level),
+            }
+            let format = found_level.format.clone()
+            let words = found_level.words.clone()
+            let start = found_level.start
+            let face = found_level.face.clone()
+            let left = found_level.left
+            let hanging = found_level.hanging
+            let dress = ""
+            if !face.is_empty() {
+                let name = xml_escape(face)
+                dress = "<w:rPr><w:rFonts w:ascii=\"${name}\" w:hAnsi=\"${name}\" w:hint=\"default\"/></w:rPr>"
+            }
+            out.push("<w:lvl w:ilvl=\"${level}\"><w:start w:val=\"${start}\"/><w:numFmt w:val=\"${format}\"/><w:lvlText w:val=\"${xml_escape(words)}\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"${left}\" w:hanging=\"${hanging}\"/></w:pPr>${dress}</w:lvl>")
+        }
+        out.push("</w:abstractNum>")
+    }
+    for i in 0..r.nums.len() {
+        let again = if r.fresh[i] { "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride>" } else { "" }
+        out.push("<w:num w:numId=\"${i + 1}\"><w:abstractNumId w:val=\"${r.nums[i]}\"/>${again}</w:num>")
+    }
+    out.push("</w:numbering>")
+    out
+}
+
+/// A .docx package saying what the .odt `data` says. Comments, tracked changes, drawn
+/// shapes, and pictures other than PNG and JPEG are left out, and floating frames are
+/// set in the line of text.
+pub fn odt_to_docx(data: [u8]) -> Vec<u8> fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let content_data = archive_bytes(archive, "content.xml")?
+    let .Some(content) = parse_tree(content_data.view_of()) else { fail DocxError.BadXml }
+    let sheet = XTree { nodes: [XNode {}] }
+    if (try archive_bytes(archive, "styles.xml")) is .Ok(bytes) {
+        let .Some(tree) = parse_tree(bytes.view_of()) else { fail DocxError.BadXml }
+        sheet = tree
+    }
+    let r = OdReader { content: content, sheet: sheet }
+    if xml_find(r.content, 0, "office:automatic-styles") is .Some(at) { od_collect(mut r, 0, at, true) }
+    if xml_find(r.sheet, 0, "office:styles") is .Some(at) { od_collect(mut r, 1, at, false) }
+    if xml_find(r.sheet, 0, "office:automatic-styles") is .Some(at) { od_collect(mut r, 1, at, true) }
+
+    let .Some(text) = xml_find(r.content, 0, "office:text") else { fail DocxError.NoDocument }
+
+    // The page is the one the first paragraph asks for, else the first there is.
+    let master: Option<u64> = .None
+    let wanted = ""
+    if r.content.nodes[text].kids.len() > 0 {
+        for i in 0..r.content.nodes[text].kids.len() {
+            let k = r.content.nodes[text].kids[i]
+            let name = r.content.nodes[k].name.clone()
+            if name != "text:p" && name != "text:h" { continue }
+            wanted = od_look(r, xml_attr(r.content, k, "text:style-name"), "paragraph", 0).master
+            break
+        }
+    }
+    if wanted.is_empty() { wanted = "Standard" }
+    if xml_find(r.sheet, 0, "office:master-styles") is .Some(all) {
+        for i in 0..r.sheet.nodes[all].kids.len() {
+            let k = r.sheet.nodes[all].kids[i]
+            if master is .None || xml_attr(r.sheet, k, "style:name") == wanted { master = .Some(k) }
+        }
+    }
+
+    let body = ""
+    od_blocks(mut r, data, 0, text, 0, 0, mut body)
+    if body.is_empty() || body.ends_with("</w:tbl>") { body.push("<w:p/>") }
+
+    let width: i64 = 12240
+    let height: i64 = 15840
+    let top: i64 = 1440
+    let bottom: i64 = 1440
+    let left: i64 = 1440
+    let right: i64 = 1440
+    let header_at: i64 = 720
+    let footer_at: i64 = 720
+    let header_room: i64 = 720
+    let footer_room: i64 = 720
+    let landscape = false
+    if master is .Some(m) {
+        let layout = xml_attr(r.sheet, m, "style:page-layout-name")
+        if xml_find(r.sheet, 0, "office:automatic-styles") is .Some(all) {
+            for i in 0..r.sheet.nodes[all].kids.len() {
+                let k = r.sheet.nodes[all].kids[i]
+                if r.sheet.nodes[k].name != "style:page-layout" || xml_attr(r.sheet, k, "style:name") != layout { continue }
+                if xml_kid(r.sheet, k, "style:page-layout-properties") is .Some(p) {
+                    width = length_twips(xml_attr(r.sheet, p, "fo:page-width")) ?? width
+                    height = length_twips(xml_attr(r.sheet, p, "fo:page-height")) ?? height
+                    let every = length_twips(xml_attr(r.sheet, p, "fo:margin"))
+                    top = length_twips(xml_attr(r.sheet, p, "fo:margin-top")) ?? every ?? top
+                    bottom = length_twips(xml_attr(r.sheet, p, "fo:margin-bottom")) ?? every ?? bottom
+                    left = length_twips(xml_attr(r.sheet, p, "fo:margin-left")) ?? every ?? left
+                    right = length_twips(xml_attr(r.sheet, p, "fo:margin-right")) ?? every ?? right
+                    landscape = xml_attr(r.sheet, p, "style:print-orientation") == "landscape"
+                }
+                if xml_find(r.sheet, k, "style:header-style") is .Some(h) {
+                    if xml_kid(r.sheet, h, "style:header-footer-properties") is .Some(p) { header_room = length_twips(xml_attr(r.sheet, p, "fo:min-height")) ?? length_twips(xml_attr(r.sheet, p, "svg:height")) ?? header_room }
+                }
+                if xml_find(r.sheet, k, "style:footer-style") is .Some(f) {
+                    if xml_kid(r.sheet, f, "style:header-footer-properties") is .Some(p) { footer_room = length_twips(xml_attr(r.sheet, p, "fo:min-height")) ?? length_twips(xml_attr(r.sheet, p, "svg:height")) ?? footer_room }
+                }
+            }
+        }
+    }
+
+    // The header and footer are parts of their own, with their own links.
+    let body_links = r.links.clone()
+    let parts: Vec<str> = []
+    let part_texts: Vec<str> = []
+    let part_links: Vec<Vec<str>> = []
+    header_at = top
+    footer_at = bottom
+    if master is .Some(m) {
+        let which = ["style:header", "style:footer"]
+        for i in 0..which.len() {
+            let .Some(h) = xml_kid(r.sheet, m, which[i]) else { continue }
+            r.links = []
+            let inside = ""
+            od_blocks(mut r, data, 1, h, 0, 0, mut inside)
+            if inside.is_empty() { inside = "<w:p/>" }
+            parts.push(if i == 0 { "header" } else { "footer" })
+            part_texts.push(move inside)
+            part_links.push(r.links.clone())
+            if i == 0 { top = header_at + header_room } else { bottom = footer_at + footer_room }
+        }
+    }
+    let turn = if landscape { " w:orient=\"landscape\"" } else { "" }
+    let setup = "<w:pgSz w:w=\"${width}\" w:h=\"${height}\"${turn}/><w:pgMar w:top=\"${top}\" w:right=\"${right}\" w:bottom=\"${bottom}\" w:left=\"${left}\" w:header=\"${header_at}\" w:footer=\"${footer_at}\" w:gutter=\"0\"/>"
+    let dressed_ids: Vec<str> = []
+    let dressed: Vec<str> = []
+    od_dress(mut r, mut dressed_ids, mut dressed)
+    let numbering = if r.used.is_empty() { "" } else { od_numbering(r) }
+    build_package(NewPackage {
+        body: move body,
+        setup: move setup,
+        stories: parts,
+        story_texts: part_texts,
+        story_links: part_links,
+        links: move body_links,
+        notes: r.notes.clone(),
+        end_notes: r.end_notes.clone(),
+        numbering: move numbering,
+        media: r.media.clone(),
+        media_data: r.media_data.clone(),
+        extra_headings: r.extra_headings.clone(),
+        dressed_ids: dressed_ids,
+        dressed: dressed,
+    })?
+}

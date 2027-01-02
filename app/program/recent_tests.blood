@@ -1,0 +1,34 @@
+namespace redink
+
+// The list of recent files.
+
+test "the newest file is first, once, and fifty are kept" {
+    let list: Vec<str> = ["C:\\a.docx", "C:\\b.docx"]
+    let after = recent_with(list, "c:/B.docx")
+    assert after.len() == 2
+    assert after[0] == "c:/B.docx" && after[1] == "C:\\a.docx"
+    assert recent_without(after, "C:\\A.DOCX").len() == 1
+    for i in 0..60u64 { after = recent_with(after, "C:/${i}.docx") }
+    assert after.len() == MOST_RECENT
+    assert after[0] == "C:/59.docx"
+    assert recent_lines("x.docx\r\n\ny.docx\n").len() == 2
+}
+
+test "saving and opening put a file on the list, and a missing one leaves it" {
+    let s = blank()
+    provide { std.sys.MemFs } {
+        s.recent_file = "recent.txt"
+        save_to(mut s, "first.docx")
+        save_to(mut s, "second.docx")
+        assert s.recent.len() == 2 && s.recent[0] == "second.docx"
+        load(mut s, "first.docx")
+        assert s.recent[0] == "first.docx"
+        let later = blank()
+        later.recent_file = "recent.txt"
+        read_recent(mut later)
+        assert later.recent.len() == 2 && later.recent[0] == "first.docx"
+        std.sys.Fs.remove("second.docx")?
+        open_recent(mut s, "second.docx")
+        assert s.recent.len() == 1 && s.path == "first.docx"
+    }
+}

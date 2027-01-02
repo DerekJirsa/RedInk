@@ -96,3 +96,31 @@ pub fn attr_u64(element: str, key: str) -> Option<u64> {
 
 /// `text` as it stands in an XML attribute or element.
 pub fn xml_escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// `element`, a `w:` properties element named `tag` or nothing at all, with its child
+/// `name` replaced by `fresh`, or taken out when `fresh` is empty. `order` names the
+/// children the schema allows, in its order, a space between them.
+pub fn with_ordered(element: str, tag: str, name: str, fresh: str, order: str) -> str {
+    let names = order.split(" ")
+    let wanted = rank_of(names, name)
+    let kids = children(element)
+    let out = ""
+    let placed = fresh.is_empty()
+    for i in 0..kids.len() {
+        if kids[i].name == name { continue }
+        if !placed && rank_of(names, kids[i].name) > wanted {
+            out.push(fresh)
+            placed = true
+        }
+        out.push(element[kids[i].start..kids[i].end])
+    }
+    if !placed { out.push(fresh) }
+    "<w:${tag}>${out}</w:${tag}>"
+}
+
+priv fn rank_of(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    names.len()
+}

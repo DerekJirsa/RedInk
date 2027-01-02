@@ -243,7 +243,10 @@ pub fn shape_of(r: Rich, p: u64) -> str {
         let w = r.sheet.tables.list[at].grid[i]
         widths.push("${w},")
     }
-    "${col}/${span}/${new_cell}/${new_row}/${new_table}/${widths}/${pr}"
+    // The row's and the table's own properties, once where each starts.
+    let row = if new_row { r.sheet.tables.rows[r.sheet.tables.cells[cell].row].clone() } else { "" }
+    let whole = if new_table { r.sheet.tables.list[at].pr.clone() } else { "" }
+    "${col}/${span}/${new_cell}/${new_row}/${new_table}/${widths}/${pr}/${row}/${whole}"
 }
 
 // ---------- writing
@@ -301,13 +304,14 @@ pub fn table_closing(r: Rich, p: u64, to: u64, prefix: str) -> str {
     out
 }
 
-/// What a new file can carry over: the grid, merged cells and RedInk's own borders.
+/// What a new file can carry over: the grid, merged cells and the table's design. A table
+/// whose style the new file cannot have gets RedInk's own borders instead.
 pub fn plain_tables(t: Tables) -> Tables {
     let out = Tables {}
     for i in 0..t.list.len() {
-        out.list.push(Table { grid: t.list[i].grid.clone(), pr: plain_table_pr() })
+        out.list.push(Table { grid: t.list[i].grid.clone(), pr: carried_table_pr(t.list[i].pr) })
     }
-    for _ in 0..t.rows.len() { out.rows.push("") }
+    for i in 0..t.rows.len() { out.rows.push(kept_children(t.rows[i])) }
     for i in 0..t.cells.len() {
         let table = t.cells[i].table
         let col = t.cells[i].col
@@ -316,9 +320,45 @@ pub fn plain_tables(t: Tables) -> Tables {
         let how = attr_of(merge, "val") ?? "continue"
         let kept = if merge.is_empty() { "" } else { "<w:vMerge w:val=\"${how}\"/>" }
         let width = span_of(t.list[table].grid, col, span)
-        out.cells.push(Cell { table: table, row: t.cells[i].row, col: col, span: span, pr: cell_pr(width, span, kept) })
+        let more = ""
+        for name in ["tcBorders", "shd", "tcMar", "vAlign"] { more.push(child(t.cells[i].pr, name)) }
+        let plain = cell_pr(width, span, kept)
+        let inside = plain["<w:tcPr>".len()..plain.len() - "</w:tcPr>".len()].clone()
+        out.cells.push(Cell { table: table, row: t.cells[i].row, col: col, span: span, pr: "<w:tcPr>${inside}${more}</w:tcPr>" })
     }
     out
+}
+
+/// Has the sheet `to` add the gallery's styles that `tables` use to the file it is saved
+/// in, as the sheet `from` had them.
+pub fn keep_table_styles(mut to: Sheet, from: Sheet, tables: Tables) {
+    for i in 0..tables.list.len() {
+        let id = attr_of(child(tables.list[i].pr, "tblStyle"), "val") ?? ""
+        if id.is_empty() || gallery_entry(id) is .None { continue }
+        let .Some(at) = from.find(id) else { continue }
+        let style = from.list[at].clone()
+        if style.source.is_empty() { style.source = style.table_style.clone() }
+        match to.find(id) {
+            .Some(had) => { to.list[had] = move style }
+            .None => to.list.push(move style),
+        }
+        noted(mut to.styled, id)
+    }
+}
+
+priv fn carried_table_pr(pr: str) -> str {
+    let style = attr_of(child(pr, "tblStyle"), "val") ?? ""
+    if !style.is_empty() && gallery_entry(style) is .None { return plain_table_pr() }
+    pr.clone()
+}
+
+/// The settings of a row's `w:trPr` that stand by themselves.
+priv fn kept_children(row: str) -> str {
+    let settings = child("<w:tr>${row}</w:tr>", "trPr")
+    let kept = ""
+    for name in ["cantSplit", "trHeight", "tblHeader", "jc"] { kept.push(child(settings, name)) }
+    if kept.is_empty() { return "" }
+    "<w:trPr>${kept}</w:trPr>"
 }
 
 // ---------- layout
@@ -372,7 +412,7 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
                 if lines[k].page != page { continue }
                 let bottom = lines[k].y + lines[k].h
                 let p = lines[k].para
-                if k + 1 == j || looks[lines[k + 1].para].cell_x != looks[p].cell_x { bottom += looks[p].after }
+                if k + 1 == j || looks[lines[k + 1].para].cell_x != looks[p].cell_x { bottom += looks[p].after + looks[p].pad_b }
                 // On the page the row ends on, paginate has said where.
                 if lines[k].foot > 0.0 { bottom = lines[k].foot }
                 if bottom > low { low = bottom }
@@ -380,7 +420,9 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
             let high: f32 = if page == first { low } else { rule }
             if page == first {
                 for k in i..j {
-                    if lines[k].page == page && lines[k].y < high { high = lines[k].y }
+                    // Where the line would be without the room over it in its cell.
+                    let edge = lines[k].y - lines[k].drop - looks[lines[k].para].pad_t
+                    if lines[k].page == page && edge < high { high = edge }
                 }
             }
             if low < 0.0 || (page < last && text_h < low) { low = text_h }
@@ -403,10 +445,10 @@ pub fn cell_boxes(text: Rich, looks: Vec<ParaLook>, lines: Vec<Line>, text_h: f3
                 let continues = !merge.is_empty() && (attr_of(merge, "val") ?? "continue") != "restart"
                 boxes.push(CellBox {
                     page: page,
-                    x: lines[k].col_x + looks[p].cell_x - pad_px(),
+                    x: lines[k].col_x + looks[p].cell_x - looks[p].pad_l,
                     // Each line lies in the room kept for it, and is drawn about the edge.
                     y: high + line_room(over) / 2.0,
-                    w: looks[p].cell_w + pad_px() * 2.0,
+                    w: looks[p].cell_w + (looks[p].pad_l + looks[p].pad_r),
                     h: low + line_room(bottom) / 2.0 - high - line_room(over) / 2.0,
                     top: !continues || page > first,
                     fill: fill,

@@ -3,10 +3,10 @@ Package {
     version: "0.1.0"
     entry: "redink.main"
     test_caps: [.Fs]
-    // The Windows spell checker, the clock for date fields, and the clipboard's HTML.
+    // The Windows spell checker, the clock for date fields, the clipboard's HTML and printing.
     ffi: Ffi {
-        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "GetLocalTime", "GetActiveWindow", "OpenClipboard", "CloseClipboard", "EmptyClipboard", "RegisterClipboardFormatW", "GetClipboardData", "SetClipboardData", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "Sleep", "GetWindowLongPtrW", "SetWindowLongPtrW", "CallWindowProcW", "SetPropW", "GetPropW", "RemovePropW", "PostMessageW", "GetCursorPos", "GetWindowRect", "SetWindowPos", "GetAsyncKeyState", "GetSystemMetrics", "GetDpiForWindow", "GetCaretBlinkTime", "SetCapture", "ReleaseCapture", "redink_window_proc", "@indirect"]
-        windows: Link { libs: ["ole32", "user32", "kernel32"] }
+        symbols: ["CoInitializeEx", "CoCreateInstance", "CoTaskMemFree", "GetUserDefaultLocaleName", "GetLocalTime", "GetActiveWindow", "OpenClipboard", "CloseClipboard", "EmptyClipboard", "RegisterClipboardFormatW", "GetClipboardData", "SetClipboardData", "GlobalAlloc", "GlobalFree", "GlobalSize", "GlobalLock", "GlobalUnlock", "Sleep", "GetWindowLongPtrW", "SetWindowLongPtrW", "CallWindowProcW", "SetPropW", "GetPropW", "RemovePropW", "PostMessageW", "GetCursorPos", "GetWindowRect", "SetWindowPos", "GetAsyncKeyState", "GetSystemMetrics", "GetDpiForWindow", "GetCaretBlinkTime", "SetCapture", "ReleaseCapture", "redink_window_proc", "OpenPrinterW", "ClosePrinter", "DocumentPropertiesW", "EnumPrintersW", "GetDefaultPrinterW", "CreateDCW", "ResetDCW", "DeleteDC", "GetDeviceCaps", "StartDocW", "StartPage", "EndPage", "EndDoc", "AbortDoc", "SetGraphicsMode", "SetWorldTransform", "CreateSolidBrush", "ExtCreatePen", "SelectObject", "DeleteObject", "BeginPath", "EndPath", "MoveToEx", "LineTo", "CloseFigure", "FillPath", "StrokePath", "StrokeAndFillPath", "SetPolyFillMode", "SetTextColor", "SetBkMode", "SetTextAlign", "SetTextCharacterExtra", "CreateFontW", "AddFontMemResourceEx", "RemoveFontMemResourceEx", "ExtTextOutW", "StretchDIBits", "@indirect"]
+        windows: Link { libs: ["ole32", "user32", "kernel32", "gdi32", "winspool"] }
     }
     deps: [
         Dep { name: "motion", source: .Blood },

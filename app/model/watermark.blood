@@ -1,0 +1,214 @@
+namespace redink
+
+// A text watermark, as Word keeps it: a WordArt shape in every header, named
+// `PowerPlusWaterMarkObject` (docs/word-analysis.md section 70). It is taken out of the
+// headers when they are read, so that they can be edited, and put back when written.
+
+/// The watermark; an empty `text` is none. Sizes are in points.
+pub struct Watermark {
+    pub text: str = "",
+    /// 0xRRGGBB.
+    pub color: u32 = 0xC0C0C0,
+    pub diagonal: bool = true,
+    /// Half transparent.
+    pub faded: bool = true,
+    pub wide: f32 = 0.0,
+    pub tall: f32 = 0.0,
+    /// The run that holds it in a header, as the file has it.
+    pub xml: str = "",
+}
+
+pub fn Watermark.duplicate(w: Watermark) -> Watermark {
+    Watermark { text: w.text.clone(), color: w.color, diagonal: w.diagonal, faded: w.faded, wide: w.wide, tall: w.tall, xml: w.xml.clone() }
+}
+
+priv const WATERMARK_ID: str = "PowerPlusWaterMarkObject"
+
+priv fn xml_text(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv fn xml_words(text: str) -> str { text.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+
+/// The value of `name="..."` in `element`.
+priv fn quoted(element: str, name: str) -> str {
+    let opened = " ${name}=\""
+    let .Ok(at) = try element.find(opened) else { return "" }
+    let rest = element[at + opened.len()..element.len()]
+    let .Ok(end) = try rest.find("\"") else { return "" }
+    rest[0..end].clone()
+}
+
+/// Points named as `name:12.5pt` in a style.
+priv fn style_points(style: str, name: str) -> f32 {
+    let opened = ";${name}:"
+    let all = ";${style}"
+    let .Ok(at) = try all.find(opened) else { return 0.0 }
+    let value: u64 = 0
+    let below: u64 = 1
+    let dotted = false
+    for i in at + opened.len()..all.len() {
+        let c = all.byte(i)
+        if c == '.' {
+            dotted = true
+        } else if c >= '0' && c <= '9' {
+            if value < 10000000 && below < 1000 {
+                value = value * 10 + (c - '0').to_u64()
+                if dotted { below *= 10 }
+            }
+        } else {
+            break
+        }
+    }
+    value.to_f64().to_f32() / below.to_f64().to_f32()
+}
+
+priv fn find_after(text: str, what: str, from: u64) -> Option<u64> {
+    if from >= text.len() { return .None }
+    let .Ok(at) = try text[from..text.len()].find(what) else { return .None }
+    .Some(from + at)
+}
+
+/// Where the last `what` before `before` starts.
+priv fn last_before(text: str, what: str, before: u64) -> Option<u64> {
+    let out: Option<u64> = .None
+    let from: u64 = 0
+    while find_after(text, what, from) is .Some(at) {
+        if at >= before { break }
+        out = .Some(at)
+        from = at + what.len()
+    }
+    out
+}
+
+/// The bytes of the run, or of the gallery's control round it, that holds the watermark.
+priv fn watermark_span(part: str) -> Option<(u64, u64)> {
+    let mark = find_after(part, WATERMARK_ID, 0)?
+    let plain = last_before(part, "<w:r>", mark)
+    let attributed = last_before(part, "<w:r ", mark)
+    let from = match (plain, attributed) {
+        (.Some(a), .Some(b)) => if a > b { a } else { b },
+        (.Some(a), .None) => a,
+        (.None, .Some(b)) => b,
+        (.None, .None) => return .None,
+    }
+    let to = find_after(part, "</w:r>", mark)? + 6
+    // Word's gallery wraps the run in a content control of its own.
+    if last_before(part, "<w:sdt>", from) is .Some(open) {
+        if find_after(part, "</w:sdt>", open) is .Some(close) {
+            if close >= to && part[open..from].contains("w:val=\"Watermarks\"") && !part[open..from].contains("</w:sdtContent>") { return .Some((open, close + 8)) }
+        }
+    }
+    .Some((from, to))
+}
+
+/// The header part `part` without its watermark.
+pub fn without_watermark(part: str) -> str {
+    let out = part.clone()
+    for _ in 0..4u64 {
+        let .Some((from, to)) = watermark_span(out) else { break }
+        out = "${out[0..from]}${out[to..out.len()]}"
+    }
+    move out
+}
+
+/// The watermark the header part `part` holds, if it holds one.
+pub fn watermark_of(part: str) -> Option<Watermark> {
+    let (from, to) = watermark_span(part)?
+    let xml = part[from..to].clone()
+    let path = find_after(xml, "<v:textpath ", 0)
+    let shape = find_after(xml, "<v:shape ", 0)?
+    let shape_end = find_after(xml, ">", shape)?
+    let tag = xml[shape..shape_end].clone()
+    let text = ""
+    // The shape type has a textpath of its own, without words.
+    let at: u64 = path?
+    while true {
+        let end = find_after(xml, ">", at)?
+        let words = quoted(xml[at..end].clone(), "string").clone()
+        if !words.is_empty() {
+            text = xml_words(words).clone()
+            break
+        }
+        at = find_after(xml, "<v:textpath ", end)?
+    }
+    let style = quoted(tag, "style").clone()
+    let fill = quoted(tag, "fillcolor").clone()
+    let named: Option<u32> = if fill.starts_with("#") && fill.len() >= 7 { rgb_of(fill[1..7]) } else { .None }
+    let color = match named {
+        .Some(rgb) => rgb,
+        .None => if fill == "red" { 0xFF0000u32 } else if fill == "black" { 0u32 } else if fill == "gray" { 0x808080u32 } else { 0xC0C0C0u32 },
+    }
+    .Some(Watermark { text: move text, color: color, diagonal: style_points(style, "rotation") != 0.0, faded: xml.contains("opacity="), wide: style_points(style, "width"), tall: style_points(style, "height"), xml: move xml })
+}
+
+/// A new watermark for pages whose text is `across` points wide.
+pub fn made_watermark(text: str, color: u32, diagonal: bool, faded: bool, across: f32) -> Watermark {
+    let letters: u64 = 0
+    for _ in text.chars() { letters += 1 }
+    // Word's shape is a quarter as high as wide for twelve letters, and no more than 0.6.
+    let share: f32 = if letters > 0 { 3.0 / letters.to_f64().to_f32() } else { 0.25 }
+    if share > 0.6 { share = 0.6 }
+    if share < 0.1 { share = 0.1 }
+    let wide = if diagonal { across * 1.118 } else { across }
+    if diagonal && share > 0.4 { wide = across * 0.88 }
+    let tall = wide * share
+    let paint = "#${hex_of(color)}"
+    let turned = if diagonal { "rotation:315;" } else { "" }
+    let opacity = if faded { "<v:fill opacity=\".5\"/>" } else { "" }
+    let type_element = "<v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\"><v:formulas><v:f eqn=\"sum #0 0 10800\"/><v:f eqn=\"prod #0 2 1\"/><v:f eqn=\"sum 21600 0 @1\"/><v:f eqn=\"sum 0 0 @2\"/><v:f eqn=\"sum 21600 0 @3\"/><v:f eqn=\"if @0 @3 0\"/><v:f eqn=\"if @0 21600 @1\"/><v:f eqn=\"if @0 0 @2\"/><v:f eqn=\"if @0 @4 21600\"/><v:f eqn=\"mid @5 @6\"/><v:f eqn=\"mid @8 @5\"/><v:f eqn=\"mid @7 @8\"/><v:f eqn=\"mid @6 @7\"/><v:f eqn=\"sum @6 0 @5\"/></v:formulas><v:path textpathok=\"t\" o:connecttype=\"custom\" o:connectlocs=\"@9,0;@10,10800;@11,21600;@12,10800\" o:connectangles=\"270,180,90,0\"/><v:textpath on=\"t\" fitshape=\"t\"/><v:handles><v:h position=\"#0,bottomRight\" xrange=\"6629,14971\"/></v:handles><o:lock v:ext=\"edit\" text=\"t\" shapetype=\"t\"/></v:shapetype>"
+    let shape = "<v:shape id=\"${WATERMARK_ID}1\" o:spid=\"_x0000_s1025\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:${points_text(wide)}pt;height:${points_text(tall)}pt;${turned}z-index:251659264;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" fillcolor=\"${paint}\" stroked=\"f\">${opacity}<v:textpath style=\"font-family:&quot;Calibri&quot;;font-size:1pt;v-text-kern:t\" trim=\"t\" fitpath=\"t\" string=\"${xml_text(text)}\"/><w10:wrap side=\"largest\" anchorx=\"margin\" anchory=\"margin\"/></v:shape>"
+    let xml = "<w:r><w:rPr><w:noProof/></w:rPr><w:pict>${type_element}${shape}</w:pict></w:r>"
+    Watermark { text: text.clone(), color: color, diagonal: diagonal, faded: faded, wide: wide, tall: tall, xml: move xml }
+}
+
+/// A length with up to two decimals.
+priv fn points_text(value: f32) -> str {
+    let hundredths = (value * 100.0 + 0.5).to_f64().to_u64()
+    let rest = hundredths % 100
+    "${hundredths / 100}.${rest / 10}${rest % 10}"
+}
+
+priv const VML_NS: [str; 4] = ["xmlns:v=\"urn:schemas-microsoft-com:vml\"", "xmlns:o=\"urn:schemas-microsoft-com:office:office\"", "xmlns:w10=\"urn:schemas-microsoft-com:office:word\"", "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""]
+
+/// The header part `part` with `mark` in place of any watermark it had.
+pub fn with_watermark(part: str, mark: Watermark) -> str {
+    let out = without_watermark(part)
+    if mark.xml.is_empty() { return move out }
+    if find_after(out, "<w:hdr", 0) is .Some(root) {
+        if find_after(out, ">", root) is .Some(gt) {
+            let more = ""
+            for i in 0..4u64 {
+                let name = VML_NS[i]
+                let .Ok(equals) = try name.find("=") else { continue }
+                if !out[root..gt].contains(name[0..equals + 1]) { more.push(" ${name}") }
+            }
+            out = "${out[0..gt]}${more}${out[gt..out.len()]}"
+        }
+    }
+    // Into the first paragraph, after its settings.
+    let open = find_after(out, "<w:p>", 0)
+    let spaced = find_after(out, "<w:p ", 0)
+    let empty = find_after(out, "<w:p/>", 0)
+    let first: Option<u64> = match (open, spaced) {
+        (.Some(a), .Some(b)) => .Some(if a < b { a } else { b }),
+        (.Some(a), .None) => .Some(a),
+        (.None, .Some(b)) => .Some(b),
+        (.None, .None) => .None,
+    }
+    if empty is .Some(e) {
+        let before = match first { .Some(p) => e < p, .None => true }
+        if before { return "${out[0..e]}<w:p>${mark.xml}</w:p>${out[e + 6..out.len()]}" }
+    }
+    let .Some(p) = first else {
+        let .Some(close) = find_after(out, "</w:hdr>", 0) else { return move out }
+        return "${out[0..close]}<w:p>${mark.xml}</w:p>${out[close..out.len()]}"
+    }
+    let .Some(gt) = find_after(out, ">", p) else { return move out }
+    if out[p..gt].ends_with("/") { return "${out[0..gt - 1]}>${mark.xml}</w:p>${out[gt + 1..out.len()]}" }
+    let at = gt + 1
+    if out[at..out.len()].starts_with("<w:pPr/>") {
+        at += 8
+    } else if out[at..out.len()].starts_with("<w:pPr>") {
+        if find_after(out, "</w:pPr>", at) is .Some(close) { at = close + 8 }
+    }
+    "${out[0..at]}${mark.xml}${out[at..out.len()]}"
+}

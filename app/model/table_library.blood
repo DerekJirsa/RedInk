@@ -1,0 +1,89 @@
+namespace redink
+
+// The gallery of table styles: which there are, and the definition of each in the
+// document's theme colours.
+
+/// Rows of the gallery: Table Grid and the plain ones, then each Grid and List family.
+pub const PLAIN_STYLES: u64 = 7
+pub const FAMILIES: u64 = 14
+/// A family without an accent, then accents 1 to 6.
+pub const COLOURS: u64 = 7
+
+/// The id of the gallery's style `entry`: a plain one, or family `f` in colour `c` at
+/// `PLAIN_STYLES + f * COLOURS + c`.
+pub fn gallery_id(entry: u64) -> str {
+    if entry < PLAIN_STYLES {
+        let plain: [str; 7] = ["TableGrid", "TableGridLight", "PlainTable1", "PlainTable2", "PlainTable3", "PlainTable4", "PlainTable5"]
+        return plain[entry % 7].clone()
+    }
+    let at = entry - PLAIN_STYLES
+    let families: [str; 14] = ["GridTable1Light", "GridTable2", "GridTable3", "GridTable4", "GridTable5Dark", "GridTable6Colorful", "GridTable7Colorful", "ListTable1Light", "ListTable2", "ListTable3", "ListTable4", "ListTable5Dark", "ListTable6Colorful", "ListTable7Colorful"]
+    let name = families[(at / COLOURS) % 14].clone()
+    let c = at % COLOURS
+    if c == 0 { return name }
+    "${name}-Accent${c}"
+}
+
+pub fn gallery_size() -> u64 { PLAIN_STYLES + FAMILIES * COLOURS }
+
+/// The place in the gallery of style `id`.
+pub fn gallery_entry(id: str) -> Option<u64> {
+    for i in 0..gallery_size() {
+        if gallery_id(i) == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn unpacked(text: str) -> str {
+    let out = text.clone()
+    for i in 0..10u64 {
+        let mark = "~${i}"
+        out = out.replace(mark, PIECES[i])
+    }
+    out
+}
+
+/// Where the theme colour `name` (accent1 to accent6) is in the theme.
+priv fn accent_place(name: str) -> u64 {
+    for i in 4..10u64 {
+        if THEME_NAMES[i % 10] == name { return i }
+    }
+    4
+}
+
+/// `xml` with each colour that names a theme colour worked out from `theme`.
+priv fn recoloured(xml: str, theme: Vec<u32>) -> str {
+    let parts = xml.split("<")
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push("<") }
+        let part = parts[i].clone()
+        let fill = part.contains("w:themeFill=\"accent")
+        if !fill && !part.contains("w:themeColor=\"accent") {
+            out.push(part)
+            continue
+        }
+        let element = "<${part}"
+        let name = attr_of(element, if fill { "themeFill" } else { "themeColor" }) ?? ""
+        let tint = attr_of(element, if fill { "themeFillTint" } else { "themeTint" }) ?? ""
+        let shade = attr_of(element, if fill { "themeFillShade" } else { "themeShade" }) ?? ""
+        let old = attr_of(element, if fill { "fill" } else { "color" }) ?? ""
+        let base = theme_rgb(theme, accent_place(name))
+        let rgb = if !tint.is_empty() { theme_shade(base, true, hex_value(tint)) } else if !shade.is_empty() { theme_shade(base, false, hex_value(shade)) } else { base }
+        let key = if fill { "w:fill=\"" } else { "w:color=\"" }
+        out.push(part.replace("${key}${old}\"", "${key}${hex_six(rgb)}\""))
+    }
+    out
+}
+
+/// The `w:style` element of gallery entry `entry`.
+pub fn gallery_style(entry: u64, theme: Vec<u32>) -> str {
+    if entry < PLAIN_STYLES { return unpacked(STYLES[entry % 35]) }
+    let at = entry - PLAIN_STYLES
+    let family = (at / COLOURS) % FAMILIES
+    let colour = at % COLOURS
+    if colour == 0 { return unpacked(STYLES[(PLAIN_STYLES + family) % 35]) }
+    let first = unpacked(STYLES[(PLAIN_STYLES + FAMILIES + family) % 35])
+    let spaced = first.replace("Accent 1", "Accent ${colour}").replace("Accent1", "Accent${colour}")
+    recoloured(spaced.replace("\"accent1\"", "\"accent${colour}\""), theme)
+}

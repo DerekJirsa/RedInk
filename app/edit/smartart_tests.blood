@@ -1,0 +1,27 @@
+namespace redink
+
+// SmartArt put in a document (docs/word-analysis.md section 71).
+
+test "a drawing of RedInk's says what it was made from" {
+    for kind in 0..4u64 {
+        let d = SmartData { kind: kind.to_u32().to_u8(), items: ["one", "a & b", "three", "four"] }
+        let drawing = smart_drawing(d, CHART_CX, CHART_CY)
+        let back = parse_smart(drawing) ?? SmartData {}
+        assert back.kind == d.kind && back.items.len() == 4 && back.items[1] == "a & b"
+        assert smart_layout_part(d.kind).contains("urn:redink:layout:")
+    }
+    assert parse_smart("<dsp:drawing></dsp:drawing>") is .None
+}
+
+test "a new diagram is saved with its parts and found again" {
+    let e = Editor.open([""])
+    e.insert_smart(SMART_PROCESS, 0)
+    let file = new_docx(e.rich())?
+    let back = Editor.open_rich(read_docx(file.view_of())?.rich())
+    assert back.paragraphs[0] == PICTURE && back.sheet.pictures.len() == 1
+    assert (parse_smart(back.sheet.pictures[0].source) ?? SmartData {}).items.len() == 3
+    let words = SmartData { kind: SMART_PROCESS, items: ["alone"] }
+    assert back.reword_smart(Pos { para: 0, off: 0 }, words)
+    let again = save_docx(file.view_of(), back.rich())?
+    assert (parse_smart(read_docx(again.view_of())?.rich().sheet.pictures[0].source) ?? SmartData {}).items[0] == "alone"
+}

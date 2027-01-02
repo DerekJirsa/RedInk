@@ -1,0 +1,180 @@
+namespace redink
+
+// AES (FIPS 197) in CBC mode, for password-protected files. Blood's library keeps its own
+// AES to itself. This one is the plain table form: it is not made to hide its timing,
+// which matters on a server answering strangers and not for a file on one's own machine.
+
+/// A key ready for use.
+pub struct AesKey {
+    sbox: [u8; 256],
+    back: [u8; 256],
+    /// Products by 1, 2, 3, 9, 11, 13 and 14, a table of 256 for each.
+    mul: Vec<u8> = [],
+    /// The round keys, sixteen bytes each.
+    keys: Vec<u8> = [],
+    rounds: u64 = 10,
+}
+
+priv fn times2(a: u32) -> u32 {
+    let doubled = (a << 1u32) & 255u32
+    if (a & 128u32) != 0u32 { doubled ^ 27u32 } else { doubled }
+}
+
+/// `a` times `b` in the field AES works in.
+priv fn gmul(a: u32, b: u32) -> u32 {
+    let product = 0u32
+    let x = a
+    let y = b
+    while y != 0u32 {
+        if (y & 1u32) != 0u32 { product = product ^ x }
+        x = times2(x)
+        y = y >> 1u32
+    }
+    product
+}
+
+priv fn turned(a: u32, by: u32) -> u32 {
+    ((a << by) | (a >> (8u32 - by))) & 255u32
+}
+
+/// A key of 16 or 32 bytes.
+pub fn aes_key(key: [u8]) -> AesKey requires key.len == 16 || key.len == 32 {
+    let sbox: [u8; 256] = [0u8; 256]
+    // p runs through the powers of 3 and q through those of its inverse.
+    let p = 1u32
+    let q = 1u32
+    for _ in 0..255u64 {
+        p = (p ^ times2(p)) & 255u32
+        q = (q ^ (q << 1u32)) & 255u32
+        q = (q ^ (q << 2u32)) & 255u32
+        q = (q ^ (q << 4u32)) & 255u32
+        if (q & 128u32) != 0u32 { q = q ^ 9u32 }
+        let x = q ^ turned(q, 1u32) ^ turned(q, 2u32) ^ turned(q, 3u32) ^ turned(q, 4u32) ^ 99u32
+        sbox[p.to_u64()] = x.to_u8()
+    }
+    sbox[0] = 99u8
+    let back: [u8; 256] = [0u8; 256]
+    for i in 0..256u64 { back[sbox[i].to_u64()] = i.to_u32().to_u8() }
+
+    let words = key.len / 4
+    let rounds = words + 6
+    let keys: Vec<u8> = []
+    for i in 0..key.len { keys.push(key[i]) }
+    let rcon = 1u32
+    for w in words..(rounds + 1) * 4 {
+        let t: [u8; 4] = [keys[w * 4 - 4], keys[w * 4 - 3], keys[w * 4 - 2], keys[w * 4 - 1]]
+        if w % words == 0 {
+            let first = t[0]
+            t[0] = (sbox[t[1].to_u64()].to_u32() ^ rcon).to_u8()
+            t[1] = sbox[t[2].to_u64()]
+            t[2] = sbox[t[3].to_u64()]
+            t[3] = sbox[first.to_u64()]
+            rcon = times2(rcon)
+        } else if words > 6 && w % words == 4 {
+            for k in 0..4u64 { t[k] = sbox[t[k].to_u64()] }
+        }
+        for k in 0..4u64 { keys.push((keys[(w - words) * 4 + k].to_u32() ^ t[k].to_u32()).to_u8()) }
+    }
+    let mul: Vec<u8> = []
+    let factors: [u32; 7] = [1u32, 2u32, 3u32, 9u32, 11u32, 13u32, 14u32]
+    for f in 0..7u64 {
+        for x in 0..256u64 { mul.push(gmul(x.to_u32(), factors[f]).to_u8()) }
+    }
+    AesKey { sbox: sbox, back: back, mul: mul, keys: keys, rounds: rounds }
+}
+
+priv fn add_round(mut state: [u8; 16], key: AesKey, round: u64) {
+    for i in 0..16u64 { state[i] = (state[i].to_u32() ^ key.keys[round * 16 + i].to_u32()).to_u8() }
+}
+
+/// Substitutes each byte and shifts the rows, in either direction.
+priv fn shift_rows(state: [u8; 16], table: [u8; 256], inverse: bool) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for c in 0..4u64 {
+        for r in 0..4u64 {
+            let from = if inverse { (c + 4 - r) % 4 } else { (c + r) % 4 }
+            out[c * 4 + r] = table[state[from * 4 + r].to_u64()]
+        }
+    }
+    out
+}
+
+/// Each column multiplied by the matrix whose first row is the tables `a`, `b`, `c`, `d`.
+priv fn mix_columns(mut state: [u8; 16], key: AesKey, a: u64, b: u64, c: u64, d: u64) {
+    let (ta, tb, tc, td) = (a * 256, b * 256, c * 256, d * 256)
+    for column in 0..4u64 {
+        let at = column * 4
+        let s0 = state[at].to_u64()
+        let s1 = state[at + 1].to_u64()
+        let s2 = state[at + 2].to_u64()
+        let s3 = state[at + 3].to_u64()
+        state[at] = (key.mul[ta + s0].to_u32() ^ key.mul[tb + s1].to_u32() ^ key.mul[tc + s2].to_u32() ^ key.mul[td + s3].to_u32()).to_u8()
+        state[at + 1] = (key.mul[td + s0].to_u32() ^ key.mul[ta + s1].to_u32() ^ key.mul[tb + s2].to_u32() ^ key.mul[tc + s3].to_u32()).to_u8()
+        state[at + 2] = (key.mul[tc + s0].to_u32() ^ key.mul[td + s1].to_u32() ^ key.mul[ta + s2].to_u32() ^ key.mul[tb + s3].to_u32()).to_u8()
+        state[at + 3] = (key.mul[tb + s0].to_u32() ^ key.mul[tc + s1].to_u32() ^ key.mul[td + s2].to_u32() ^ key.mul[ta + s3].to_u32()).to_u8()
+    }
+}
+
+priv fn encrypt_block(key: AesKey, block: [u8; 16]) -> [u8; 16] {
+    let state = block
+    add_round(mut state, key, 0)
+    for round in 1..key.rounds {
+        state = shift_rows(state, key.sbox, false)
+        mix_columns(mut state, key, 1, 2, 0, 0)
+        add_round(mut state, key, round)
+    }
+    state = shift_rows(state, key.sbox, false)
+    add_round(mut state, key, key.rounds)
+    state
+}
+
+priv fn decrypt_block(key: AesKey, block: [u8; 16]) -> [u8; 16] {
+    let state = block
+    add_round(mut state, key, key.rounds)
+    let round = key.rounds - 1
+    while round > 0 {
+        state = shift_rows(state, key.back, true)
+        add_round(mut state, key, round)
+        mix_columns(mut state, key, 6, 4, 5, 3)
+        round -= 1
+    }
+    state = shift_rows(state, key.back, true)
+    add_round(mut state, key, 0)
+    state
+}
+
+/// `data` enciphered, the last block filled with zeros.
+pub fn cbc_encrypt(key: AesKey, iv: [u8], data: [u8]) -> Vec<u8> requires iv.len >= 16 {
+    let out: Vec<u8> = []
+    let last: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { last[i] = iv[i] }
+    let at: u64 = 0
+    while at < data.len {
+        let block: [u8; 16] = [0u8; 16]
+        for i in 0..16u64 {
+            let plain: u32 = if at + i < data.len { data[at + i].to_u32() } else { 0u32 }
+            block[i] = (plain ^ last[i].to_u32()).to_u8()
+        }
+        last = encrypt_block(key, block)
+        for i in 0..16u64 { out.push(last[i]) }
+        at += 16
+    }
+    out
+}
+
+/// The whole blocks of `data` deciphered.
+pub fn cbc_decrypt(key: AesKey, iv: [u8], data: [u8]) -> Vec<u8> requires iv.len >= 16 {
+    let out: Vec<u8> = []
+    let last: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { last[i] = iv[i] }
+    let at: u64 = 0
+    while at + 16 <= data.len {
+        let block: [u8; 16] = [0u8; 16]
+        for i in 0..16u64 { block[i] = data[at + i] }
+        let clear = decrypt_block(key, block)
+        for i in 0..16u64 { out.push((clear[i].to_u32() ^ last[i].to_u32()).to_u8()) }
+        last = block
+        at += 16
+    }
+    out
+}

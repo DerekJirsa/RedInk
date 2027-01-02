@@ -91,7 +91,7 @@ priv fn place_from(look: ParaLook) -> Place {
     Place { align: look.align, left: twips_of(look.left), first: twips_of(look.first) }
 }
 
-priv fn Editor.place_of_para(e: Editor, p: u64) -> Place {
+fn Editor.place_of_para(e: Editor, p: u64) -> Place {
     place_from(para_look(e.sheet, e.style_of(p), e.paras[e.props[p].to_u64()].rest))
 }
 
@@ -295,6 +295,8 @@ pub struct ParaValues {
     pub keep_next: bool,
     pub keep_lines: bool,
     pub page_before: bool,
+    pub unnumbered: bool,
+    pub no_hyphens: bool,
 }
 
 /// What the Paragraph dialog changes; `.None` leaves a setting as it is.
@@ -313,11 +315,13 @@ pub struct ParaChange {
     pub keep_next: Option<bool> = .None,
     pub keep_lines: Option<bool> = .None,
     pub page_before: Option<bool> = .None,
+    pub unnumbered: Option<bool> = .None,
+    pub no_hyphens: Option<bool> = .None,
 }
 
 priv fn values_of(look: ParaLook) -> ParaValues {
     let line = if look.rule == 0u8 { (look.line * 240.0 + 0.5).to_f64().to_i64() } else { twips_of(look.line) }
-    ParaValues { align: look.align, left: twips_of(look.left), right: twips_of(look.right), first: twips_of(look.first), before: twips_of(look.before), after: twips_of(look.after), line: line, rule: look.rule, contextual: look.contextual, widow: look.widow, keep_next: look.keep_next, keep_lines: look.keep_lines, page_before: look.page_before }
+    ParaValues { align: look.align, left: twips_of(look.left), right: twips_of(look.right), first: twips_of(look.first), before: twips_of(look.before), after: twips_of(look.after), line: line, rule: look.rule, contextual: look.contextual, widow: look.widow, keep_next: look.keep_next, keep_lines: look.keep_lines, page_before: look.page_before, unnumbered: look.unnumbered, no_hyphens: look.no_hyphens }
 }
 
 pub fn Editor.paragraph_values(e: Editor, p: u64) -> ParaValues {
@@ -373,6 +377,8 @@ pub fn Editor.set_paragraph(mut e: Editor, change: ParaChange) {
         if change.keep_next is .Some(on) { rest = flag_set(rest, "keepNext", on, style.keep_next) }
         if change.keep_lines is .Some(on) { rest = flag_set(rest, "keepLines", on, style.keep_lines) }
         if change.page_before is .Some(on) { rest = flag_set(rest, "pageBreakBefore", on, style.page_before) }
+        if change.unnumbered is .Some(on) { rest = flag_set(rest, "suppressLineNumbers", on, style.unnumbered) }
+        if change.no_hyphens is .Some(on) { rest = flag_set(rest, "suppressAutoHyphens", on, style.no_hyphens) }
         e.keep(p, move rest)
     }
 }

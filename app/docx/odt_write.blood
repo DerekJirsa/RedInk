@@ -1,0 +1,960 @@
+namespace redink
+
+// Writing OpenDocument text (.odt): the document's .docx form is translated.
+
+priv const OW_ROOT: str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" office:version=\"1.2\""
+
+/// The .odt written, and what of the document it does not hold.
+pub struct OdtFile {
+    pub data: Vec<u8>,
+    pub lost: Vec<str>,
+}
+
+/// A part of the .docx with its relationships.
+priv struct OwPart {
+    pub tree: XTree,
+    pub links: Vec<Relationship>,
+}
+
+priv struct OwStyle {
+    pub id: str,
+    pub name: str,
+    pub based_on: str,
+    pub kind: str,
+    pub node: u64,
+}
+
+priv struct OwWriter {
+    pub styles: XTree,
+    pub known: Vec<OwStyle> = [],
+    pub numbering: XTree,
+    pub notes: XTree,
+    pub end_notes: XTree,
+    pub minor_face: str = "",
+    pub major_face: str = "",
+    /// Automatic styles of the part being written: family and inside, named by position.
+    pub autos: Vec<str> = [],
+    pub families: Vec<str> = [],
+    /// Named styles the text uses, by id.
+    pub used: Vec<str> = [],
+    /// The lists used, by number.
+    pub lists: Vec<str> = [],
+    pub pictures: Vec<str> = [],
+    pub picture_data: Vec<Vec<u8>> = [],
+    pub lost: Vec<str> = [],
+    pub frames: u64 = 0,
+    pub note_count: u64 = 0,
+    /// True when what was last written ends in white space, which a further space would join.
+    pub spaced: bool = true,
+    /// A page break met in a paragraph, which the next one starts after.
+    pub page_break: bool = false,
+    /// The field being read: its instruction, and whether its shown result is skipped.
+    pub code: str = "",
+    pub in_code: bool = false,
+    pub skipping: bool = false,
+}
+
+priv fn ow_lose(mut w: OwWriter, what: str) {
+    if !w.lost.contains(what) { w.lost.push(what.clone()) }
+}
+
+priv fn ow_val(tree: XTree, n: u64, child: str) -> str {
+    match xml_kid(tree, n, child) {
+        .Some(k) => xml_attr(tree, k, "w:val"),
+        .None => "",
+    }
+}
+
+/// Whether the on/off property `child` of `n` is there and not turned off: 1 on, 0 off.
+priv fn ow_flag(tree: XTree, n: u64, child: str) -> Option<bool> {
+    let .Some(k) = xml_kid(tree, n, child) else { return .None }
+    let value = xml_attr(tree, k, "w:val")
+    .Some(value != "0" && value != "false" && value != "none" && value != "off")
+}
+
+priv fn ow_number(text: str) -> Option<i64> {
+    let below = text.starts_with("-")
+    let digits = if below { text[1..text.len()].clone() } else { text.clone() }
+    let found: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(n) = found else { return .None }
+    .Some(if below { 0i64 - n.to_i64() } else { n.to_i64() })
+}
+
+/// A twentieth-of-a-point attribute of `w:` as an inch length, under the ODF name.
+priv fn ow_length(mut out: str, tree: XTree, n: u64, from: str, to: str) {
+    if ow_number(xml_attr(tree, n, from)) is .Some(v) { out.push(" ${to}=\"${inches_of(v)}\"") }
+}
+
+priv fn ow_points(half: u64) -> str {
+    let rest = if half % 2 == 1 { ".5" } else { "" }
+    "${half / 2}${rest}pt"
+}
+
+priv fn ow_marker(name: str) -> str {
+    if name == "yellow" { "ffff00" } else if name == "green" { "00ff00" } else if name == "cyan" { "00ffff" }
+    else if name == "magenta" { "ff00ff" } else if name == "blue" { "0000ff" } else if name == "red" { "ff0000" }
+    else if name == "darkBlue" { "000080" } else if name == "darkCyan" { "008080" } else if name == "darkGreen" { "008000" }
+    else if name == "darkMagenta" { "800080" } else if name == "darkRed" { "800000" } else if name == "darkYellow" { "808000" }
+    else if name == "darkGray" { "808080" } else if name == "lightGray" { "c0c0c0" } else if name == "black" { "000000" }
+    else if name == "white" { "ffffff" } else { "" }
+}
+
+/// The attributes of `style:text-properties` for the run properties `n`.
+priv fn ow_text_props(w: OwWriter, tree: XTree, n: u64) -> str {
+    let out = ""
+    if xml_kid(tree, n, "w:rFonts") is .Some(k) {
+        let face = xml_attr(tree, k, "w:ascii")
+        let theme = xml_attr(tree, k, "w:asciiTheme")
+        if theme.starts_with("minor") { face = w.minor_face.clone() }
+        else if theme.starts_with("major") { face = w.major_face.clone() }
+        if !face.is_empty() { out.push(" fo:font-family=\"${xml_escape(face)}\"") }
+    }
+    if ow_flag(tree, n, "w:b") is .Some(on) { out.push(if on { " fo:font-weight=\"bold\"" } else { " fo:font-weight=\"normal\"" }) }
+    if ow_flag(tree, n, "w:i") is .Some(on) { out.push(if on { " fo:font-style=\"italic\"" } else { " fo:font-style=\"normal\"" }) }
+    if ow_flag(tree, n, "w:caps") is .Some(on) { if on { out.push(" fo:text-transform=\"uppercase\"") } }
+    if ow_flag(tree, n, "w:smallCaps") is .Some(on) { if on { out.push(" fo:font-variant=\"small-caps\"") } }
+    if ow_flag(tree, n, "w:strike") is .Some(on) { if on { out.push(" style:text-line-through-style=\"solid\"") } }
+    if ow_flag(tree, n, "w:dstrike") is .Some(on) { if on { out.push(" style:text-line-through-style=\"solid\" style:text-line-through-type=\"double\"") } }
+    if ow_flag(tree, n, "w:vanish") is .Some(on) { if on { out.push(" text:display=\"none\"") } }
+    let color = ow_val(tree, n, "w:color")
+    if color.len() == 6 { out.push(" fo:color=\"#${color}\"") }
+    if ow_number(ow_val(tree, n, "w:sz")) is .Some(half) {
+        if half > 0 { out.push(" fo:font-size=\"${ow_points(half.to_u64())}\"") }
+    }
+    let under = ow_val(tree, n, "w:u")
+    if !under.is_empty() && under != "none" {
+        let kind = if under.starts_with("dot") { "dotted" } else if under.starts_with("dash") { "dash" } else if under.starts_with("wav") { "wave" } else { "solid" }
+        let twice = if under == "double" { " style:text-underline-type=\"double\"" } else { "" }
+        out.push(" style:text-underline-style=\"${kind}\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"${twice}")
+    }
+    let back = ow_marker(ow_val(tree, n, "w:highlight"))
+    if back.is_empty() {
+        if xml_kid(tree, n, "w:shd") is .Some(k) {
+            let fill = xml_attr(tree, k, "w:fill")
+            if fill.len() == 6 { back = fill }
+        }
+    }
+    if !back.is_empty() { out.push(" fo:background-color=\"#${back}\"") }
+    let place = ow_val(tree, n, "w:vertAlign")
+    if place == "superscript" { out.push(" style:text-position=\"super 58%\"") }
+    else if place == "subscript" { out.push(" style:text-position=\"sub 58%\"") }
+    out
+}
+
+/// The attributes of `style:paragraph-properties` for the paragraph properties `n`.
+priv fn ow_para_props(tree: XTree, n: u64) -> str {
+    let out = ""
+    if ow_flag(tree, n, "w:keepNext") is .Some(on) { if on { out.push(" fo:keep-with-next=\"always\"") } }
+    if ow_flag(tree, n, "w:keepLines") is .Some(on) { if on { out.push(" fo:keep-together=\"always\"") } }
+    if ow_flag(tree, n, "w:pageBreakBefore") is .Some(on) { if on { out.push(" fo:break-before=\"page\"") } }
+    if xml_kid(tree, n, "w:shd") is .Some(k) {
+        let fill = xml_attr(tree, k, "w:fill")
+        if fill.len() == 6 { out.push(" fo:background-color=\"#${fill}\"") }
+    }
+    if xml_kid(tree, n, "w:spacing") is .Some(k) {
+        ow_length(mut out, tree, k, "w:before", "fo:margin-top")
+        ow_length(mut out, tree, k, "w:after", "fo:margin-bottom")
+        if ow_number(xml_attr(tree, k, "w:line")) is .Some(line) {
+            let rule = xml_attr(tree, k, "w:lineRule")
+            if rule == "exact" { out.push(" fo:line-height=\"${inches_of(line)}\"") }
+            else if rule == "atLeast" { out.push(" style:line-height-at-least=\"${inches_of(line)}\"") }
+            else if line > 0 { out.push(" fo:line-height=\"${(line.to_u64() * 100 + 120) / 240}%\"") }
+        }
+    }
+    if xml_kid(tree, n, "w:ind") is .Some(k) {
+        ow_length(mut out, tree, k, "w:left", "fo:margin-left")
+        ow_length(mut out, tree, k, "w:start", "fo:margin-left")
+        ow_length(mut out, tree, k, "w:right", "fo:margin-right")
+        ow_length(mut out, tree, k, "w:end", "fo:margin-right")
+        ow_length(mut out, tree, k, "w:firstLine", "fo:text-indent")
+        if ow_number(xml_attr(tree, k, "w:hanging")) is .Some(v) { out.push(" fo:text-indent=\"${inches_of(0i64 - v)}\"") }
+    }
+    let jc = ow_val(tree, n, "w:jc")
+    if jc == "center" { out.push(" fo:text-align=\"center\"") }
+    else if jc == "right" || jc == "end" { out.push(" fo:text-align=\"end\"") }
+    else if jc == "both" || jc == "distribute" { out.push(" fo:text-align=\"justify\"") }
+    else if jc == "left" || jc == "start" { out.push(" fo:text-align=\"start\"") }
+    out
+}
+
+/// The name of the automatic style of `family` whose attributes and children are `inside`.
+priv fn ow_auto(mut w: OwWriter, family: str, inside: str) -> str {
+    let prefix = if family == "paragraph" { "P" } else if family == "text" { "T" } else if family == "table" { "Ta" }
+        else if family == "table-column" { "Co" } else if family == "table-cell" { "Ce" } else { "fr" }
+    for i in 0..w.autos.len() {
+        if w.families[i] == family && w.autos[i] == inside { return "${prefix}${i + 1}" }
+    }
+    w.autos.push(inside.clone())
+    w.families.push(family.clone())
+    "${prefix}${w.autos.len()}"
+}
+
+priv fn ow_autos(w: OwWriter) -> str {
+    let out = ""
+    for i in 0..w.autos.len() {
+        let family = w.families[i].clone()
+        let prefix = if family == "paragraph" { "P" } else if family == "text" { "T" } else if family == "table" { "Ta" }
+            else if family == "table-column" { "Co" } else if family == "table-cell" { "Ce" } else { "fr" }
+        // The inside starts with the attributes of the style element itself.
+        out.push("<style:style style:name=\"${prefix}${i + 1}\" style:family=\"${family}\"${w.autos[i]}</style:style>")
+    }
+    out
+}
+
+priv fn ow_style(w: OwWriter, id: str) -> Option<u64> {
+    for i in 0..w.known.len() {
+        if w.known[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// What a style of the .docx is called in the .odt.
+priv fn ow_style_name(id: str) -> str {
+    if id == "Normal" || id.is_empty() { return "Standard" }
+    for level in 1..10u64 {
+        if id == "Heading${level}" { return "Heading_20_${level}" }
+    }
+    let out = ""
+    let bytes = std.bytes.of_str(id)
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        let plain = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        if plain { out.push(id[i..i + 1]) } else { out.push("_${c}_") }
+    }
+    if out.is_empty() { return "Standard" }
+    out
+}
+
+/// The list a paragraph is in and how deep, from itself or its style.
+priv fn ow_numbering_of(w: OwWriter, tree: XTree, ppr: Option<u64>, id: str) -> (str, u64) {
+    let num = ""
+    let level = ""
+    if ppr is .Some(p) {
+        if xml_kid(tree, p, "w:numPr") is .Some(k) {
+            num = ow_val(tree, k, "w:numId")
+            level = ow_val(tree, k, "w:ilvl")
+        }
+    }
+    let next = id.clone()
+    for _ in 0..8u64 {
+        if !num.is_empty() { break }
+        let .Some(at) = ow_style(w, next) else { break }
+        if xml_kid(w.styles, w.known[at].node, "w:pPr") is .Some(p) {
+            if xml_kid(w.styles, p, "w:numPr") is .Some(k) {
+                num = ow_val(w.styles, k, "w:numId")
+                if level.is_empty() { level = ow_val(w.styles, k, "w:ilvl") }
+            }
+        }
+        next = w.known[at].based_on.clone()
+    }
+    if num == "0" { num = "" }
+    let deep: Option<u64> = try std.num.parse_u64(level)
+    let depth = deep ?? 0
+    (move num, if depth > 8 { 8u64 } else { depth })
+}
+
+/// `text` as ODF writes it: white space that would be joined is named.
+priv fn ow_words(mut w: OwWriter, mut out: str, text: str) {
+    let bytes = std.bytes.of_str(text)
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c == 32u8 {
+            if w.spaced {
+                if i > from { out.push(xml_escape(text[from..i].clone())) }
+                out.push("<text:s/>")
+                from = i + 1
+            }
+            w.spaced = true
+        } else if c == 9u8 || c == 10u8 {
+            if i > from { out.push(xml_escape(text[from..i].clone())) }
+            out.push(if c == 9u8 { "<text:tab/>" } else { "<text:line-break/>" })
+            from = i + 1
+            w.spaced = true
+        } else {
+            w.spaced = false
+        }
+    }
+    if from < bytes.len() { out.push(xml_escape(text[from..bytes.len()].clone())) }
+}
+
+priv fn ow_target(part: OwPart, rid: str) -> str {
+    for i in 0..part.links.len() {
+        if part.links[i].id == rid { return part.links[i].target.clone() }
+    }
+    ""
+}
+
+/// The picture of a drawing, as a frame in the line of text.
+priv fn ow_drawing(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str) {
+    if xml_find(part.tree, n, "wps:wsp") is .Some(_) || xml_find(part.tree, n, "wpg:wgp") is .Some(_) { ow_lose(mut w, "shapes and text boxes") }
+    let .Some(blip) = xml_find(part.tree, n, "a:blip") else {
+        if xml_find(part.tree, n, "c:chart") is .Some(_) { ow_lose(mut w, "charts") }
+        else if xml_find(part.tree, n, "dgm:relIds") is .Some(_) { ow_lose(mut w, "SmartArt") }
+        else { ow_lose(mut w, "shapes and text boxes") }
+        return
+    }
+    let target = ow_target(part, xml_attr(part.tree, blip, "r:embed"))
+    if target.is_empty() { return }
+    let path = part_named("word/document.xml", target)
+    let .Ok(data) = try zip.Archive.bytes(archive, path, zip.Options.default()) else { return }
+    let kind = image_kind(data.view_of())
+    if kind.is_empty() {
+        ow_lose(mut w, "pictures other than PNG and JPEG")
+        return
+    }
+    let cx: i64 = 1828800
+    let cy: i64 = 1371600
+    if xml_find(part.tree, n, "wp:extent") is .Some(e) {
+        cx = ow_number(xml_attr(part.tree, e, "cx")) ?? cx
+        cy = ow_number(xml_attr(part.tree, e, "cy")) ?? cy
+    }
+    if xml_find(part.tree, n, "wp:anchor") is .Some(_) { ow_lose(mut w, "where floating pictures were placed") }
+    w.frames += 1
+    let file = "Pictures/picture${w.frames}.${kind}"
+    w.pictures.push(file.clone())
+    w.picture_data.push(data.clone())
+    let dress = ow_auto(mut w, "graphic", "><style:graphic-properties style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"/>")
+    out.push("<draw:frame draw:style-name=\"${dress}\" draw:name=\"Picture ${w.frames}\" text:anchor-type=\"as-char\" svg:width=\"${inches_of(cx / 635)}\" svg:height=\"${inches_of(cy / 635)}\"><draw:image xlink:href=\"${file}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>")
+    w.spaced = false
+}
+
+/// The footnote or endnote `id`, written where its mark is.
+priv fn ow_note(mut w: OwWriter, archive: zip.Archive, ending: bool, id: str, mut out: str) {
+    let tag = if ending { "w:endnote" } else { "w:footnote" }
+    let tree = if ending { w.end_notes.clone() } else { w.notes.clone() }
+    if tree.nodes[0].kids.is_empty() { return }
+    let root = tree.nodes[0].kids[0]
+    for i in 0..tree.nodes[root].kids.len() {
+        let k = tree.nodes[root].kids[i]
+        if tree.nodes[k].name != tag || xml_attr(tree, k, "w:id") != id { continue }
+        w.note_count += 1
+        let number = w.note_count
+        let kind = if ending { "endnote" } else { "footnote" }
+        let part = OwPart { tree: tree.clone(), links: [] }
+        let body = ""
+        ow_blocks(mut w, archive, part, k, mut body)
+        out.push("<text:note text:id=\"ftn${number}\" text:note-class=\"${kind}\"><text:note-citation>${number}</text:note-citation><text:note-body>${body}</text:note-body></text:note>")
+        w.spaced = false
+        break
+    }
+}
+
+/// Writes what the run `n` holds, dressed in its style.
+priv fn ow_run(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str, mut after: str) {
+    let inside = ""
+    for i in 0..part.tree.nodes[n].kids.len() {
+        let k = part.tree.nodes[n].kids[i]
+        let name = part.tree.nodes[k].name.clone()
+        if name == "w:fldChar" {
+            let kind = xml_attr(part.tree, k, "w:fldCharType")
+            if kind == "begin" {
+                w.code = ""
+                w.in_code = true
+            } else if kind == "separate" {
+                w.in_code = false
+                let code = w.code.trim()
+                if code.starts_with("PAGE") && !code.starts_with("PAGEREF") {
+                    inside.push("<text:page-number text:select-page=\"current\">1</text:page-number>")
+                    w.skipping = true
+                } else if code.starts_with("NUMPAGES") {
+                    inside.push("<text:page-count>1</text:page-count>")
+                    w.skipping = true
+                }
+            } else {
+                w.in_code = false
+                w.skipping = false
+            }
+        } else if name == "w:instrText" {
+            if w.in_code { w.code.push(xml_text_of(part.tree, k)) }
+        } else if w.skipping {
+            continue
+        } else if name == "w:t" {
+            ow_words(mut w, mut inside, xml_text_of(part.tree, k))
+        } else if name == "w:tab" {
+            inside.push("<text:tab/>")
+            w.spaced = true
+        } else if name == "w:br" || name == "w:cr" {
+            let kind = xml_attr(part.tree, k, "w:type")
+            if kind == "page" { w.page_break = true }
+            else {
+                if kind == "column" { ow_lose(mut w, "column breaks") }
+                inside.push("<text:line-break/>")
+                w.spaced = true
+            }
+        } else if name == "w:noBreakHyphen" {
+            ow_words(mut w, mut inside, "\u{2011}")
+        } else if name == "w:softHyphen" {
+            ow_words(mut w, mut inside, "\u{ad}")
+        } else if name == "w:drawing" {
+            ow_drawing(mut w, archive, part, k, mut inside)
+        } else if name == "mc:AlternateContent" || name == "w:pict" || name == "w:object" {
+            ow_lose(mut w, "shapes and text boxes")
+        } else if name == "w:footnoteReference" {
+            ow_note(mut w, archive, false, xml_attr(part.tree, k, "w:id"), mut inside)
+        } else if name == "w:endnoteReference" {
+            ow_note(mut w, archive, true, xml_attr(part.tree, k, "w:id"), mut inside)
+        } else if name == "w:commentReference" {
+            ow_lose(mut w, "comments")
+        } else if name == "w:sym" {
+            let code = xml_attr(part.tree, k, "w:char")
+            if !code.is_empty() { ow_lose(mut w, "inserted symbols") }
+        }
+    }
+    if inside.is_empty() { return }
+    let props = ""
+    let named = ""
+    if xml_kid(part.tree, n, "w:rPr") is .Some(rpr) {
+        props = ow_text_props(w, part.tree, rpr)
+        let id = ow_val(part.tree, rpr, "w:rStyle")
+        if !id.is_empty() && ow_style(w, id) is .Some(_) {
+            if !w.used.contains(id) { w.used.push(id.clone()) }
+            named = ow_style_name(id)
+        }
+    }
+    if props.is_empty() && named.is_empty() {
+        out.push(inside)
+    } else if props.is_empty() {
+        out.push("<text:span text:style-name=\"${named}\">${inside}</text:span>")
+    } else {
+        let parent = if named.is_empty() { "" } else { " style:parent-style-name=\"${named}\"" }
+        let name = ow_auto(mut w, "text", "${parent}><style:text-properties${props}/>")
+        out.push("<text:span text:style-name=\"${name}\">${inside}</text:span>")
+    }
+}
+
+priv fn xml_text_of(tree: XTree, n: u64) -> str { tree_words(tree, n) }
+
+/// Writes what is in the paragraph, link or other holder of runs `n`.
+priv fn ow_inline(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str, mut after: str) {
+    for i in 0..part.tree.nodes[n].kids.len() {
+        let k = part.tree.nodes[n].kids[i]
+        let name = part.tree.nodes[k].name.clone()
+        if name == "w:r" {
+            ow_run(mut w, archive, part, k, mut out, mut after)
+        } else if name == "w:hyperlink" {
+            let anchor = xml_attr(part.tree, k, "w:anchor")
+            let target = ow_target(part, xml_attr(part.tree, k, "r:id"))
+            if target.is_empty() && !anchor.is_empty() { target = "#${anchor}" }
+            let inside = ""
+            ow_inline(mut w, archive, part, k, mut inside, mut after)
+            if target.is_empty() { out.push(inside) }
+            else { out.push("<text:a xlink:type=\"simple\" xlink:href=\"${xml_escape(target)}\">${inside}</text:a>") }
+        } else if name == "w:ins" || name == "w:moveTo" {
+            ow_lose(mut w, "tracked changes (they are written as accepted)")
+            ow_inline(mut w, archive, part, k, mut out, mut after)
+        } else if name == "w:del" || name == "w:moveFrom" {
+            ow_lose(mut w, "tracked changes (they are written as accepted)")
+        } else if name == "w:smartTag" || name == "w:sdt" || name == "w:sdtContent" || name == "w:fldSimple" || name == "w:dir" || name == "w:bdo" {
+            ow_inline(mut w, archive, part, k, mut out, mut after)
+        } else if name == "m:oMath" || name == "m:oMathPara" {
+            ow_lose(mut w, "equations (their letters are kept)")
+            ow_words(mut w, mut out, tree_words(part.tree, k))
+        }
+    }
+}
+
+/// Writes the paragraph `n`.
+priv fn ow_paragraph(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str) {
+    let ppr = xml_kid(part.tree, n, "w:pPr")
+    let id = ""
+    let props = ""
+    let mark = ""
+    let outline: u64 = 0
+    if ppr is .Some(p) {
+        id = ow_val(part.tree, p, "w:pStyle")
+        props = ow_para_props(part.tree, p)
+        if xml_kid(part.tree, p, "w:rPr") is .Some(rpr) { mark = ow_text_props(w, part.tree, rpr) }
+        if xml_kid(part.tree, p, "w:sectPr") is .Some(_) { ow_lose(mut w, "section breaks (one page setup is kept)") }
+    }
+    if w.page_break {
+        w.page_break = false
+        if !props.contains("fo:break-before") { props.push(" fo:break-before=\"page\"") }
+    }
+    for level in 1..10u64 {
+        if id == "Heading${level}" { outline = level }
+    }
+    if !id.is_empty() && ow_style(w, id) is .Some(_) && !w.used.contains(id) { w.used.push(id.clone()) }
+    w.spaced = true
+    let runs = ""
+    let after = ""
+    ow_inline(mut w, archive, part, n, mut runs, mut after)
+    let parent = if ow_style(w, id) is .Some(_) { ow_style_name(id) } else { "Standard" }
+    let dress = if props.is_empty() && (mark.is_empty() || !runs.is_empty()) {
+        parent
+    } else {
+        let text = if runs.is_empty() && !mark.is_empty() { "<style:text-properties${mark}/>" } else { "" }
+        let paragraph = if props.is_empty() { "" } else { "<style:paragraph-properties${props}/>" }
+        ow_auto(mut w, "paragraph", " style:parent-style-name=\"${parent}\">${paragraph}${text}")
+    }
+    if outline > 0 {
+        out.push("<text:h text:style-name=\"${dress}\" text:outline-level=\"${outline}\">${runs}</text:h>")
+    } else {
+        out.push("<text:p text:style-name=\"${dress}\">${runs}</text:p>")
+    }
+    out.push(after)
+}
+
+priv fn ow_close_lists(mut out: str, mut depth: u64, to: u64) {
+    while depth > to {
+        out.push("</text:list-item></text:list>")
+        depth -= 1
+    }
+}
+
+/// Writes the block content of `n`.
+priv fn ow_blocks(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str) {
+    let depth: u64 = 0
+    let open = ""
+    for i in 0..part.tree.nodes[n].kids.len() {
+        let k = part.tree.nodes[n].kids[i]
+        let name = part.tree.nodes[k].name.clone()
+        if name == "w:p" {
+            let ppr = xml_kid(part.tree, k, "w:pPr")
+            let id = match ppr { .Some(p) => ow_val(part.tree, p, "w:pStyle"), .None => "" }
+            let (num, level) = ow_numbering_of(w, part.tree, ppr, id)
+            if num.is_empty() {
+                ow_close_lists(mut out, mut depth, 0)
+            } else {
+                if num != open { ow_close_lists(mut out, mut depth, 0) }
+                let target = level + 1
+                if depth == 0 {
+                    let carry = if w.lists.contains(num) { " text:continue-numbering=\"true\"" } else { "" }
+                    if !w.lists.contains(num) { w.lists.push(num.clone()) }
+                    out.push("<text:list text:style-name=\"L${num}\"${carry}><text:list-item>")
+                    depth = 1
+                } else if target <= depth {
+                    ow_close_lists(mut out, mut depth, target)
+                    out.push("</text:list-item><text:list-item>")
+                }
+                while depth < target {
+                    out.push("<text:list><text:list-item>")
+                    depth += 1
+                }
+                open = move num
+            }
+            ow_paragraph(mut w, archive, part, k, mut out)
+        } else if name == "w:tbl" {
+            ow_close_lists(mut out, mut depth, 0)
+            ow_table(mut w, archive, part, k, mut out)
+        } else if name == "w:sdt" || name == "w:sdtContent" || name == "w:customXml" {
+            ow_close_lists(mut out, mut depth, 0)
+            ow_blocks(mut w, archive, part, k, mut out)
+        }
+    }
+    ow_close_lists(mut out, mut depth, 0)
+}
+
+priv struct OwCell {
+    pub row: u64,
+    pub column: u64,
+    pub span: u64,
+    /// True for a cell that only goes on from the one above.
+    pub goes_on: bool,
+    pub node: u64,
+}
+
+/// A border as ODF writes it, from the element of the side in `holder`.
+priv fn ow_border(tree: XTree, holder: u64, side: str) -> Option<str> {
+    let .Some(k) = xml_kid(tree, holder, "w:${side}") else { return .None }
+    let kind = xml_attr(tree, k, "w:val")
+    if kind == "nil" || kind == "none" { return .Some("none") }
+    let eighths = ow_number(xml_attr(tree, k, "w:sz")) ?? 4
+    let color = xml_attr(tree, k, "w:color")
+    if color.len() != 6 { color = "000000" }
+    let line = if kind == "double" { "double" } else if kind.starts_with("dash") { "dashed" } else if kind.starts_with("dot") { "dotted" } else { "solid" }
+    let width = if eighths > 0 { eighths.to_u64() * 20 / 8 } else { 10u64 }
+    .Some("${inches_of(width.to_i64())} ${line} #${color}")
+}
+
+priv fn ow_table(mut w: OwWriter, archive: zip.Archive, part: OwPart, n: u64, mut out: str) {
+    let widths: Vec<i64> = []
+    if xml_kid(part.tree, n, "w:tblGrid") is .Some(grid) {
+        for i in 0..part.tree.nodes[grid].kids.len() {
+            let k = part.tree.nodes[grid].kids[i]
+            if part.tree.nodes[k].name == "w:gridCol" { widths.push(ow_number(xml_attr(part.tree, k, "w:w")) ?? 1440) }
+        }
+    }
+    let cells: Vec<OwCell> = []
+    let rows: u64 = 0
+    let columns = widths.len()
+    for i in 0..part.tree.nodes[n].kids.len() {
+        let tr = part.tree.nodes[n].kids[i]
+        if part.tree.nodes[tr].name != "w:tr" { continue }
+        let column: u64 = 0
+        if xml_kid(part.tree, tr, "w:trPr") is .Some(p) {
+            let before: Option<u64> = try std.num.parse_u64(ow_val(part.tree, p, "w:gridBefore"))
+            column = before ?? 0
+        }
+        for j in 0..part.tree.nodes[tr].kids.len() {
+            let tc = part.tree.nodes[tr].kids[j]
+            if part.tree.nodes[tc].name != "w:tc" { continue }
+            let span: u64 = 1
+            let goes_on = false
+            if xml_kid(part.tree, tc, "w:tcPr") is .Some(p) {
+                let wide: Option<u64> = try std.num.parse_u64(ow_val(part.tree, p, "w:gridSpan"))
+                span = wide ?? 1
+                if xml_kid(part.tree, p, "w:vMerge") is .Some(m) { goes_on = xml_attr(part.tree, m, "w:val") != "restart" }
+            }
+            if span == 0 { span = 1 }
+            if span > 63 { span = 63 }
+            cells.push(OwCell { row: rows, column: column, span: span, goes_on: goes_on, node: tc })
+            column += span
+        }
+        if column > columns { columns = column }
+        rows += 1
+    }
+    if rows == 0 || columns == 0 || columns > 128 { return }
+    while widths.len() < columns { widths.push(1440) }
+
+    // Borders the cells do not say come from the table, else from its style.
+    let table_borders: Option<u64> = .None
+    let style_borders: Option<u64> = .None
+    if xml_kid(part.tree, n, "w:tblPr") is .Some(p) {
+        table_borders = xml_kid(part.tree, p, "w:tblBorders")
+        let id = ow_val(part.tree, p, "w:tblStyle")
+        if ow_style(w, id) is .Some(at) {
+            if xml_kid(w.styles, w.known[at].node, "w:tblPr") is .Some(sp) { style_borders = xml_kid(w.styles, sp, "w:tblBorders") }
+            if xml_kid(w.styles, w.known[at].node, "w:tblStylePr") is .Some(_) { ow_lose(mut w, "the banding and header shading of table styles") }
+        }
+    }
+
+    let total: i64 = 0
+    for i in 0..widths.len() { total += widths[i] }
+    let table = ow_auto(mut w, "table", "><style:table-properties style:width=\"${inches_of(total)}\" table:align=\"left\" table:border-model=\"collapsing\"/>")
+    out.push("<table:table table:style-name=\"${table}\">")
+    for i in 0..widths.len() {
+        let name = ow_auto(mut w, "table-column", "><style:table-column-properties style:column-width=\"${inches_of(widths[i])}\"/>")
+        out.push("<table:table-column table:style-name=\"${name}\"/>")
+    }
+    let at: u64 = 0
+    for row in 0..rows {
+        out.push("<table:table-row>")
+        let column: u64 = 0
+        while at < cells.len() && cells[at].row == row {
+            let cell_column = cells[at].column
+            let span = cells[at].span
+            let node = cells[at].node
+            while column < cell_column {
+                out.push("<table:table-cell><text:p text:style-name=\"Standard\"/></table:table-cell>")
+                column += 1
+            }
+            if cells[at].goes_on {
+                for _ in 0..span { out.push("<table:covered-table-cell/>") }
+            } else {
+                let down: u64 = 1
+                for later in at + 1..cells.len() {
+                    if cells[later].column == cell_column && cells[later].row == row + down && cells[later].goes_on { down += 1 }
+                }
+                let sides = ["top", "left", "bottom", "right"]
+                let edges = [row == 0, cell_column == 0, row + down == rows, cell_column + span >= columns]
+                let props = ""
+                let tc_pr = xml_kid(part.tree, node, "w:tcPr")
+                for s in 0..4u64 {
+                    let found: Option<str> = .None
+                    if tc_pr is .Some(p) {
+                        if xml_kid(part.tree, p, "w:tcBorders") is .Some(b) { found = ow_border(part.tree, b, sides[s]) }
+                    }
+                    let inner = if edges[s] { sides[s] } else if s % 2 == 0 { "insideH" } else { "insideV" }
+                    if found is .None {
+                        if table_borders is .Some(b) { found = ow_border(part.tree, b, inner) }
+                    }
+                    if found is .None {
+                        if style_borders is .Some(b) { found = ow_border(w.styles, b, inner) }
+                    }
+                    let value = found ?? "none"
+                    props.push(" fo:border-${sides[s]}=\"${value}\"")
+                }
+                if tc_pr is .Some(p) {
+                    if xml_kid(part.tree, p, "w:shd") is .Some(k) {
+                        let fill = xml_attr(part.tree, k, "w:fill")
+                        if fill.len() == 6 { props.push(" fo:background-color=\"#${fill}\"") }
+                    }
+                    let upright = ow_val(part.tree, p, "w:vAlign")
+                    if upright == "center" { props.push(" style:vertical-align=\"middle\"") }
+                    else if upright == "bottom" { props.push(" style:vertical-align=\"bottom\"") }
+                }
+                let name = ow_auto(mut w, "table-cell", "><style:table-cell-properties fo:padding-top=\"0in\" fo:padding-bottom=\"0in\" fo:padding-left=\"0.075in\" fo:padding-right=\"0.075in\"${props}/>")
+                let across = if span > 1 { " table:number-columns-spanned=\"${span}\"" } else { "" }
+                let downward = if down > 1 { " table:number-rows-spanned=\"${down}\"" } else { "" }
+                let inside = ""
+                ow_blocks(mut w, archive, part, node, mut inside)
+                out.push("<table:table-cell table:style-name=\"${name}\"${across}${downward}>${inside}</table:table-cell>")
+                for _ in 1..span { out.push("<table:covered-table-cell/>") }
+            }
+            column += span
+            at += 1
+        }
+        out.push("</table:table-row>")
+    }
+    out.push("</table:table>")
+}
+
+/// The list style of the list numbered `num`.
+priv fn ow_list_style(w: OwWriter, num: str) -> str {
+    let out = "<text:list-style style:name=\"L${num}\">"
+    let tree = w.numbering.clone()
+    if tree.nodes[0].kids.is_empty() { return "${out}</text:list-style>" }
+    let root = tree.nodes[0].kids[0]
+    let which = ""
+    let start = ""
+    for i in 0..tree.nodes[root].kids.len() {
+        let k = tree.nodes[root].kids[i]
+        if tree.nodes[k].name == "w:num" && xml_attr(tree, k, "w:numId") == num {
+            which = ow_val(tree, k, "w:abstractNumId")
+            if xml_find(tree, k, "w:startOverride") is .Some(o) { start = xml_attr(tree, o, "w:val") }
+        }
+    }
+    for i in 0..tree.nodes[root].kids.len() {
+        let list = tree.nodes[root].kids[i]
+        if tree.nodes[list].name != "w:abstractNum" || xml_attr(tree, list, "w:abstractNumId") != which { continue }
+        for j in 0..tree.nodes[list].kids.len() {
+            let lvl = tree.nodes[list].kids[j]
+            if tree.nodes[lvl].name != "w:lvl" { continue }
+            let deep: Option<u64> = try std.num.parse_u64(xml_attr(tree, lvl, "w:ilvl"))
+            let level = deep ?? 0
+            if level > 8 { continue }
+            let format = ow_val(tree, lvl, "w:numFmt")
+            let words = ow_val(tree, lvl, "w:lvlText")
+            let from = ow_val(tree, lvl, "w:start")
+            if level == 0 && !start.is_empty() { from = start.clone() }
+            let left: i64 = 720 * (level + 1).to_i64()
+            let indent: i64 = 0i64 - 360
+            if xml_find(tree, lvl, "w:ind") is .Some(ind) {
+                left = ow_number(xml_attr(tree, ind, "w:left")) ?? left
+                if ow_number(xml_attr(tree, ind, "w:hanging")) is .Some(v) { indent = 0i64 - v }
+                else if ow_number(xml_attr(tree, ind, "w:firstLine")) is .Some(v) { indent = v }
+            }
+            let place = "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" fo:margin-left=\"${inches_of(left)}\" fo:text-indent=\"${inches_of(indent)}\"/></style:list-level-properties>"
+            if format == "bullet" {
+                let face = ""
+                if xml_find(tree, lvl, "w:rFonts") is .Some(f) { face = xml_attr(tree, f, "w:ascii") }
+                let mark = if words.is_empty() { "\u{2022}" } else { words.clone() }
+                let dress = if face.is_empty() { "" } else { "<style:text-properties fo:font-family=\"${xml_escape(face)}\"/>" }
+                out.push("<text:list-level-style-bullet text:level=\"${level + 1}\" text:bullet-char=\"${xml_escape(mark)}\">${place}${dress}</text:list-level-style-bullet>")
+            } else {
+                let kind = if format == "lowerLetter" { "a" } else if format == "upperLetter" { "A" } else if format == "lowerRoman" { "i" } else if format == "upperRoman" { "I" } else if format == "none" { "" } else { "1" }
+                // `%1.%2.` says the levels shown; what is before the first and after the last is kept.
+                let before = words.clone()
+                let behind = ""
+                let shown: u64 = 0
+                for d in 1..10u64 {
+                    if (try words.find("%${d}")) is .Ok(found) {
+                        if shown == 0 { before = words[0..found].clone() }
+                        behind = words[found + 2..words.len()].clone()
+                        shown += 1
+                    }
+                }
+                let many = if shown > 1 { " text:display-levels=\"${shown}\"" } else { "" }
+                let first = if from.is_empty() { "1" } else { from.clone() }
+                out.push("<text:list-level-style-number text:level=\"${level + 1}\" style:num-format=\"${kind}\" style:num-prefix=\"${xml_escape(before)}\" style:num-suffix=\"${xml_escape(behind)}\" text:start-value=\"${first}\"${many}>${place}</text:list-level-style-number>")
+            }
+        }
+    }
+    out.push("</text:list-style>")
+    out
+}
+
+/// The named styles used, with those they are based on.
+priv fn ow_named_styles(mut w: OwWriter) -> str {
+    if !w.used.contains("Normal") { w.used.push("Normal") }
+    let i: u64 = 0
+    while i < w.used.len() && w.used.len() < 200 {
+        if ow_style(w, w.used[i]) is .Some(at) {
+            let parent = w.known[at].based_on.clone()
+            if !parent.is_empty() && ow_style(w, parent) is .Some(_) && !w.used.contains(parent) { w.used.push(move parent) }
+        }
+        i += 1
+    }
+    let out = ""
+    for k in 0..w.used.len() {
+        let .Some(at) = ow_style(w, w.used[k]) else { continue }
+        let id = w.known[at].id.clone()
+        let node = w.known[at].node
+        let family = if w.known[at].kind == "character" { "text" } else { "paragraph" }
+        let shown = if w.known[at].name.is_empty() { id.clone() } else { w.known[at].name.clone() }
+        let outline = ""
+        for level in 1..10u64 {
+            if id == "Heading${level}" {
+                shown = "Heading ${level}"
+                outline = " style:default-outline-level=\"${level}\""
+            }
+        }
+        if id == "Normal" { shown = "Standard" }
+        let parent = if ow_style(w, w.known[at].based_on) is .Some(_) { " style:parent-style-name=\"${ow_style_name(w.known[at].based_on)}\"" } else { "" }
+        let paragraph = if xml_kid(w.styles, node, "w:pPr") is .Some(p) { ow_para_props(w.styles, p) } else { "" }
+        let text = if xml_kid(w.styles, node, "w:rPr") is .Some(r) { ow_text_props(w, w.styles, r) } else { "" }
+        out.push("<style:style style:name=\"${ow_style_name(id)}\" style:display-name=\"${xml_escape(shown)}\" style:family=\"${family}\"${parent}${outline}>")
+        if family == "paragraph" && !paragraph.is_empty() { out.push("<style:paragraph-properties${paragraph}/>") }
+        if !text.is_empty() { out.push("<style:text-properties${text}/>") }
+        out.push("</style:style>")
+    }
+    out
+}
+
+priv fn ow_part(archive: zip.Archive, path: str) -> Option<XTree> {
+    let .Ok(data) = try zip.Archive.bytes(archive, path, zip.Options.default()) else { return .None }
+    parse_tree(data.view_of())
+}
+
+priv fn ow_related_tree(archive: zip.Archive, links: Vec<Relationship>, ending: str) -> XTree {
+    for i in 0..links.len() {
+        if !links[i].kind.ends_with(ending) { continue }
+        if ow_part(archive, part_named("word/document.xml", links[i].target)) is .Some(tree) { return tree }
+    }
+    XTree { nodes: [XNode {}] }
+}
+
+/// The .docx `data` as OpenDocument text.
+pub fn docx_to_odt(data: [u8]) -> OdtFile fails { DocxError } {
+    let archive = zip.Archive.from_bytes(data) catch { _ => fail DocxError.NotAPackage }
+    let .Some(document) = ow_part(archive, "word/document.xml") else { fail DocxError.NoDocument }
+    let links = relationships(archive, "word/document.xml")
+    let w = OwWriter {
+        styles: ow_related_tree(archive, links, "/styles"),
+        numbering: ow_related_tree(archive, links, "/numbering"),
+        notes: ow_related_tree(archive, links, "/footnotes"),
+        end_notes: ow_related_tree(archive, links, "/endnotes"),
+    }
+    let theme = ow_related_tree(archive, links, "/theme")
+    if xml_find(theme, 0, "a:minorFont") is .Some(f) { if xml_kid(theme, f, "a:latin") is .Some(l) { w.minor_face = xml_attr(theme, l, "typeface") } }
+    if xml_find(theme, 0, "a:majorFont") is .Some(f) { if xml_kid(theme, f, "a:latin") is .Some(l) { w.major_face = xml_attr(theme, l, "typeface") } }
+
+    let default_para = ""
+    let default_text = ""
+    if xml_find(w.styles, 0, "w:styles") is .Some(root) {
+        for i in 0..w.styles.nodes[root].kids.len() {
+            let k = w.styles.nodes[root].kids[i]
+            if w.styles.nodes[k].name == "w:style" {
+                w.known.push(OwStyle {
+                    id: xml_attr(w.styles, k, "w:styleId"),
+                    name: ow_val(w.styles, k, "w:name"),
+                    based_on: ow_val(w.styles, k, "w:basedOn"),
+                    kind: xml_attr(w.styles, k, "w:type"),
+                    node: k,
+                })
+            } else if w.styles.nodes[k].name == "w:docDefaults" {
+                if xml_find(w.styles, k, "w:pPr") is .Some(p) { default_para = ow_para_props(w.styles, p) }
+                if xml_find(w.styles, k, "w:rPr") is .Some(r) { default_text = ow_text_props(w, w.styles, r) }
+            }
+        }
+    }
+
+    let .Some(body) = xml_find(document, 0, "w:body") else { fail DocxError.NoDocument }
+    let main = OwPart { tree: document.clone(), links: relationships(archive, "word/document.xml") }
+    let content = ""
+    ow_blocks(mut w, archive, main, body, mut content)
+    let content_autos = ow_autos(w)
+    let content_lists = w.lists.clone()
+
+    // The page, and what is at its top and foot, from the last section.
+    let width: i64 = 12240
+    let height: i64 = 15840
+    let top: i64 = 1440
+    let bottom: i64 = 1440
+    let left: i64 = 1440
+    let right: i64 = 1440
+    let header_at: i64 = 720
+    let footer_at: i64 = 720
+    let landscape = false
+    let references: Vec<str> = ["", ""]
+    if xml_kid(document, body, "w:sectPr") is .Some(s) {
+        if xml_kid(document, s, "w:pgSz") is .Some(k) {
+            width = ow_number(xml_attr(document, k, "w:w")) ?? width
+            height = ow_number(xml_attr(document, k, "w:h")) ?? height
+            landscape = xml_attr(document, k, "w:orient") == "landscape"
+        }
+        if xml_kid(document, s, "w:pgMar") is .Some(k) {
+            top = ow_number(xml_attr(document, k, "w:top")) ?? top
+            bottom = ow_number(xml_attr(document, k, "w:bottom")) ?? bottom
+            left = ow_number(xml_attr(document, k, "w:left")) ?? left
+            right = ow_number(xml_attr(document, k, "w:right")) ?? right
+            header_at = ow_number(xml_attr(document, k, "w:header")) ?? header_at
+            footer_at = ow_number(xml_attr(document, k, "w:footer")) ?? footer_at
+        }
+        if top < 0 { top = 0i64 - top }
+        if bottom < 0 { bottom = 0i64 - bottom }
+        for i in 0..document.nodes[s].kids.len() {
+            let k = document.nodes[s].kids[i]
+            let name = document.nodes[k].name.clone()
+            let slot: u64 = if name == "w:headerReference" { 0 } else if name == "w:footerReference" { 1 } else { continue }
+            if xml_attr(document, k, "w:type") == "default" { references[slot] = xml_attr(document, k, "r:id") }
+            else { ow_lose(mut w, "first-page and even-page headers") }
+        }
+        if xml_kid(document, s, "w:cols") is .Some(k) { if (ow_number(xml_attr(document, k, "w:num")) ?? 1) > 1 { ow_lose(mut w, "columns") } }
+        if xml_kid(document, s, "w:pgBorders") is .Some(_) { ow_lose(mut w, "page borders") }
+    }
+
+    w.autos = []
+    w.families = []
+    w.lists = []
+    let margins: Vec<str> = ["", ""]
+    for slot in 0..2u64 {
+        if references[slot].is_empty() { continue }
+        let target = ow_target(main, references[slot])
+        let path = part_named("word/document.xml", target)
+        let .Some(tree) = ow_part(archive, path) else { continue }
+        if tree.nodes[0].kids.is_empty() { continue }
+        if xml_find(tree, 0, "w:drawing") is .Some(_) && xml_find(tree, 0, "a:blip") is .None { ow_lose(mut w, "watermarks") }
+        if xml_find(tree, 0, "v:textpath") is .Some(_) { ow_lose(mut w, "watermarks") }
+        let root = tree.nodes[0].kids[0]
+        let part = OwPart { tree: tree, links: relationships(archive, path) }
+        let inside = ""
+        ow_blocks(mut w, archive, part, root, mut inside)
+        let element = if slot == 0 { "style:header" } else { "style:footer" }
+        margins[slot] = "<${element}>${inside}</${element}>"
+    }
+    let master_autos = ow_autos(w)
+    let lists = ""
+    for i in 0..content_lists.len() { lists.push(ow_list_style(w, content_lists[i])) }
+    let master_lists = ""
+    for i in 0..w.lists.len() {
+        if !content_lists.contains(w.lists[i]) { master_lists.push(ow_list_style(w, w.lists[i])) }
+    }
+
+    // ODF's margin is to the header's top; the header's room is between it and the text.
+    let header_style = ""
+    let footer_style = ""
+    let page_top = top
+    let page_bottom = bottom
+    if !margins[0].is_empty() && top > header_at {
+        page_top = header_at
+        header_style = "<style:header-style><style:header-footer-properties fo:min-height=\"${inches_of(top - header_at)}\" style:dynamic-spacing=\"true\"/></style:header-style>"
+    }
+    if !margins[1].is_empty() && bottom > footer_at {
+        page_bottom = footer_at
+        footer_style = "<style:footer-style><style:header-footer-properties fo:min-height=\"${inches_of(bottom - footer_at)}\" style:dynamic-spacing=\"true\"/></style:footer-style>"
+    }
+    let turn = if landscape { "landscape" } else { "portrait" }
+    let paper = ""
+    if xml_find(document, 0, "w:background") is .Some(k) {
+        let color = xml_attr(document, k, "w:color")
+        if color.len() == 6 { paper = " fo:background-color=\"#${color}\"" }
+    }
+    let layout = "<style:page-layout style:name=\"PL0\"><style:page-layout-properties fo:page-width=\"${inches_of(width)}\" fo:page-height=\"${inches_of(height)}\" style:print-orientation=\"${turn}\" fo:margin-top=\"${inches_of(page_top)}\" fo:margin-bottom=\"${inches_of(page_bottom)}\" fo:margin-left=\"${inches_of(left)}\" fo:margin-right=\"${inches_of(right)}\"${paper}/>${header_style}${footer_style}</style:page-layout>"
+
+    let named = ow_named_styles(mut w)
+    let defaults = "<style:default-style style:family=\"paragraph\"><style:paragraph-properties${default_para}/><style:text-properties${default_text}/></style:default-style>"
+    let heading = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    let styles_xml = "${heading}<office:document-styles ${OW_ROOT}><office:styles>${defaults}${named}</office:styles><office:automatic-styles>${master_autos}${master_lists}${layout}</office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"PL0\">${margins[0]}${margins[1]}</style:master-page></office:master-styles></office:document-styles>"
+    let content_xml = "${heading}<office:document-content ${OW_ROOT}><office:automatic-styles>${content_autos}${lists}</office:automatic-styles><office:body><office:text>${content}</office:text></office:body></office:document-content>"
+
+    let kind = "application/vnd.oasis.opendocument.text"
+    let manifest = "${heading}<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.2\" manifest:media-type=\"${kind}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/><manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>"
+    for i in 0..w.pictures.len() {
+        let picture = if w.pictures[i].ends_with(".png") { "image/png" } else { "image/jpeg" }
+        manifest.push("<manifest:file-entry manifest:full-path=\"${w.pictures[i]}\" manifest:media-type=\"${picture}\"/>")
+    }
+    manifest.push("</manifest:manifest>")
+
+    let package = zip.Archive.new()
+    let mimetype = std.bytes.of_str(kind)
+    zip.Archive.put(mut package, "mimetype", mimetype.view_of(), .Stored) catch { _ => fail DocxError.NotAPackage }
+    add_part(mut package, "content.xml", content_xml)?
+    add_part(mut package, "styles.xml", styles_xml)?
+    add_part(mut package, "META-INF/manifest.xml", manifest)?
+    for i in 0..w.pictures.len() {
+        zip.Archive.put(mut package, w.pictures[i], w.picture_data[i].view_of(), .Stored) catch { _ => fail DocxError.NotAPackage }
+    }
+    OdtFile { data: zip.Archive.to_bytes(package), lost: w.lost.clone() }
+}

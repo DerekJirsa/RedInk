@@ -1,0 +1,61 @@
+namespace redink
+
+// Turning to any angle (docs/word-analysis.md section 71).
+
+/// A drawing of a picture 150 by 75 points, in line.
+priv fn level() -> str {
+    drawing_xml(Picture { cx: 1905000, cy: 952500, rid: "rId9" }, "w", 1)
+}
+
+priv fn close_by(a: f32, b: f32) -> bool { a - b < 0.5 && b - a < 0.5 }
+
+test "a free angle is written with the room the turned picture needs" {
+    let turned = changed_drawing(level(), PictureAct.Turn { to: 1800000 })
+    assert turned.contains("<a:xfrm rot=\"1800000\">")
+    assert turned.contains("<wp:extent cx=\"1905000\" cy=\"952500\"/>")
+    let look = pic_look(turned)
+    assert look.rot == 1800000 && free_turn(look.rot) && look.wide == 1905000
+    // 200 by 100 pixels turned 30 degrees.
+    let (w, h) = turned_box(look.rot, 200.0, 100.0)
+    assert close_by(w, 223.2) && close_by(h, 186.6)
+    let (cx, cy) = box_size(look, 1905000, 952500)
+    assert cx > 2100000 && cx < 2150000 && cy > 1750000 && cy < 1800000
+    let (uw, uh) = unturned_size(look, w, h)
+    assert close_by(uw, 200.0) && close_by(uh, 100.0)
+    let (bigger, taller) = unturned_size(look, w * 1.5, h)
+    assert close_by(bigger, 300.0) && close_by(taller, 150.0)
+}
+
+test "a picture turned to a free angle is resampled on a clear canvas" {
+    let pixels: Vec<u8> = []
+    for _ in 0..400u64 {
+        pixels.push(200u8)
+        pixels.push(10u8)
+        pixels.push(10u8)
+        pixels.push(255u8)
+    }
+    let out = baked(image.Image { w: 20, h: 20, pixels: move pixels }, PicLook { rot: 2700000, wide: 20, tall: 20 }, 20, 20)
+    // The diagonal of the square, with clear corners and the colour in the middle.
+    assert out.w == 29u32 && out.h == 29u32
+    assert out.pixels[3] == 0u8
+    let middle: u64 = (14 * 29 + 14) * 4
+    assert out.pixels[middle] == 200u8 && out.pixels[middle + 3] == 255u8
+}
+
+test "a floating object turns about its middle" {
+    let run = "<w:r>${reflowed(changed_drawing(level(), PictureAct.Turn { to: 1800000 }), FLOW_FRONT, 0, 0) ?? ""}</w:r>"
+    let f = float_of(run) ?? Float {}
+    // The box is what shows, and its corner lies left of and above the level one.
+    assert close_by(f.cx, 223.2) && close_by(f.cy, 186.6)
+    assert close_by(f.shift_x, -11.6) && close_by(f.shift_y, -43.3)
+}
+
+test "the handle gives whole degrees and is drawn to eighths of a turn" {
+    let area = Area { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    assert turn_toward(area, 50.0, -20.0) == 0
+    assert turn_toward(area, 120.0, 50.0) == 5400000
+    assert turn_toward(area, 50.0, 120.0) == 10800000
+    assert turn_toward(area, -20.0, 50.0) == 16200000
+    assert turn_toward(area, 120.0, -20.0) == 2700000
+    assert turn_toward(area, 51.0, -20.0) == 0
+}

@@ -364,11 +364,42 @@ priv fn shape_message(s: State, f: Frame, stage: u8, x: f32, y: f32) -> Msg {
     Msg.Shape { grab: s.shaping, stage: stage, x: across, y: down, float: s.picked, at: at }
 }
 
+/// The frontmost shape or text box under a point of the pages, 0 for none.
+priv fn text_float_at(s: State, across: f32, down: f32) -> u64 {
+    let page = s.view.page
+    for k in 0..s.view.floats.len() {
+        let i = s.view.floats.len() - 1 - k
+        let d = s.view.floats[i].clone()
+        if d.look != DRAWN_FLOAT || d.shape == 0 || d.pic != 0 { continue }
+        let top = VIEW_GAP + d.page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + d.y
+        if across >= d.x && across < d.x + d.cx && down >= top && down < top + d.cy { return d.shape }
+    }
+    0
+}
+
+/// True when the pointer is over the text box being typed in.
+priv fn in_box(s: State, f: Frame, x: f32, y: f32) -> bool {
+    let (across, down) = on_sheet(s, f, x, y)
+    let page = s.view.page
+    for i in 0..s.behind.floats.len() {
+        if s.behind.floats[i].shape != s.boxing { continue }
+        let top = VIEW_GAP + s.behind.floats[i].page.to_f64().to_f32() * (page.height + VIEW_GAP) + page.top + s.behind.floats[i].y
+        return across >= s.behind.floats[i].x && across < s.behind.floats[i].x + s.behind.floats[i].cx && down >= top && down < top + s.behind.floats[i].cy
+    }
+    false
+}
+
 /// Taking hold of a picture: a square of the picked one, or any picture under the point.
 priv fn picture_under(s: State, f: Frame, x: f32, y: f32) -> Option<Msg> {
     let (across, down) = on_sheet(s, f, x, y)
     let near = 5.0 / f.zoom
     if shape_area(s) is .Some(area) {
+        let off_x = across - (area.x + area.w / 2.0)
+        let off_y = down - (area.y - TURN_HANDLE / f.zoom)
+        if !s.cropping && off_x * off_x + off_y * off_y <= near * near * 2.0 {
+            let at = s.ed.picked_picture() ?? Pos { para: 0, off: 0 }
+            return .Some(Msg.Shape { grab: GRAB_TURN, stage: 1u8, x: across, y: down, float: s.picked, at: at })
+        }
         let grab = grab_at(area, across, down, near)
         if grab != GRAB_NONE && grab != GRAB_BODY {
             let at = s.ed.picked_picture() ?? Pos { para: 0, off: 0 }
@@ -551,6 +582,8 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             if !card.is_empty() { return .Send(Msg.PickComment { id: move card }) }
             let note = drawn_under(s, f, e.x, e.y, DRAWN_NOTE)
             if !note.is_empty() { return .Send(Msg.PickNote { key: move note, field: f.bar }) }
+            // While a text box is typed in, a click outside it goes back to the body.
+            if s.boxing != 0 && !in_box(s, f, e.x, e.y) { return .Send(Msg.Edit { top: top, act: Act.Body }) }
             // Which page the pointer is on, and whether in its top or bottom margin.
             let page = s.view.page
             let down = (e.y + f.scroll) / f.zoom
@@ -561,11 +594,11 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             let margin = inside < page.top || inside > page.top + page.text_h
             let kind = if inside < page.top { HEADER } else { FOOTER }
             let editing = if s.part != 0 && s.heads.slot_of(s.part - 1) >= FOOTER { FOOTER } else { HEADER }
-            let here = s.part != 0 && margin && kind == editing && on == s.part_page
-            if clicks == 2u32 && margin && !here && inside >= 0.0 && inside <= page.height {
+            let here = s.part != 0 && s.boxing == 0 && margin && kind == editing && on == s.part_page
+            if s.boxing == 0 && clicks == 2u32 && margin && !here && inside >= 0.0 && inside <= page.height {
                 return .Send(Msg.Edit { top: top, act: Act.Story { kind: kind, page: on } })
             }
-            if s.part != 0 && !here {
+            if s.part != 0 && s.boxing == 0 && !here {
                 // Outside the header or footer being edited, only a double-click does anything.
                 if clicks == 2u32 && !margin { return .Send(Msg.Edit { top: top, act: Act.Body }) }
                 return .Take
@@ -573,6 +606,11 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             if s.part == 0 && s.placing != 0 {
                 let (across, down) = on_sheet(s, f, e.x, e.y)
                 return .Send(Msg.Shape { grab: GRAB_NEW, stage: 1u8, x: across, y: down, float: 0, at: Pos { para: 0, off: 0 } })
+            }
+            if s.part == 0 && clicks == 2u32 {
+                let (across, down) = on_sheet(s, f, e.x, e.y)
+                let float = text_float_at(s, across, down)
+                if float != 0 { return .Send(Msg.Shape { grab: GRAB_TYPE, stage: 1u8, x: across, y: down, float: float, at: Pos { para: 0, off: 0 } }) }
             }
             if s.part == 0 && clicks == 1u32 {
                 if table_press(s, f, e.x, e.y) is .Some(msg) { return .Send(msg) }
@@ -587,7 +625,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
             let at = hit(s, f, e.x, e.y)
             let (across, _) = on_sheet(s, f, e.x, e.y)
             // Left of the text, a click takes the line, two the paragraph and three everything.
-            if across < 0.0 - 4.0 / f.zoom && !e.mods.shift && !s.view.lines.is_empty() {
+            if s.boxing == 0 && across < 0.0 - 4.0 / f.zoom && !e.mods.shift && !s.view.lines.is_empty() {
                 let line = s.view.lines[line_of(s.view.lines, at)]
                 let act = if clicks == 1u32 {
                     Act.SelectLine { from: Pos { para: line.para, off: line.start }, to: Pos { para: line.para, off: line.end } }
@@ -663,6 +701,7 @@ fn on_page(s: State, f: Frame, e: ui.InputEvent) -> ui.Reply<Msg> {
         }
         .Key { key, repeat } => {
             if s.placing != 0 && key is .Escape { return .Send(Msg.StopShape) }
+            if s.part != 0 && key is .Escape { return .Send(Msg.Edit { top: top, act: Act.Body }) }
             // Shift+F10 opens the right-click menu at the caret.
             if key is .F { n } && n == 10u8 && e.mods.shift {
                 let line = s.view.lines[f.caret_line]

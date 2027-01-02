@@ -5,7 +5,7 @@ namespace redink
 priv const STYLE_END: str = "</w:style>"
 
 /// Where the element of style `id` starts and ends in `part`.
-priv fn element_span(part: str, id: str) -> Option<(u64, u64)> {
+fn element_span(part: str, id: str) -> Option<(u64, u64)> {
     let mark = "w:styleId=\"${id}\""
     let at = try part.find(mark)
     let .Ok(found) = at else { return .None }
@@ -52,7 +52,10 @@ fn with_styles(part: str, sheet: Sheet) -> str {
     for i in 0..sheet.styled.len() {
         let .Some(at) = sheet.find(sheet.styled[i]) else { continue }
         let style = sheet.list[at].clone()
-        if element_span(out, style.id) is .Some((from, to)) {
+        if !style.source.is_empty() {
+            // One of the gallery's: added whole, and a file's own is left as it is.
+            if element_span(out, style.id) is .None && (try out.find("</w:styles>")) is .Ok(end) { out = "${out[0..end]}${style.source}${out[end..out.len()]}" }
+        } else if element_span(out, style.id) is .Some((from, to)) {
             let element = style_element(style, out[from..to])
             out = "${out[0..from]}${element}${out[to..out.len()]}"
         } else if (try out.find("</w:styles>")) is .Ok(end) {

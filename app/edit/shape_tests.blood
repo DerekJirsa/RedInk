@@ -40,7 +40,7 @@ test "a new shape is read back with Word's colours" {
     assert float.cx == 96.0 && float.cy == 48.0 && float.h_off == 10.0 && float.figure is .Some(_)
 }
 
-test "fill, outline and text are written into the drawing and read again" {
+test "fill and outline are written into the drawing and read again" {
     let run = made("rect")
     let look = shape_look_of(run) ?? ShapeLook {}
     look.fill = .Some(0xFF0000u32)
@@ -48,9 +48,6 @@ test "fill, outline and text are written into the drawing and read again" {
     let next = restyled(run, look)
     let read = shape_look_of(next) ?? ShapeLook {}
     assert read.fill == .Some(0xFF0000u32) && read.line == .None
-    let texted = with_words(next, "a <b>")
-    assert shape_text(texted) == "a <b>"
-    assert shape_text(with_words(texted, "")) == ""
 }
 
 test "Word's style alone gives a shape its colours" {

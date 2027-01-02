@@ -24,6 +24,11 @@ pub fn break_pages(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w:
 
 /// `break_pages`, reusing the lines of `was` as `wrap_again` does.
 pub fn break_again(text: Rich, mut looks: Vec<ParaLook>, inks: Vec<Vec<Ink>>, w: Widths, page: Geometry, fonts: Vec<Family>, from: Vec<u64>, mut was: Wraps) -> Broken {
+    let how = text.sheet.look
+    for p in 0..looks.len() {
+        looks[p].hyphen = if how.hyphens && !looks[p].no_hyphens { 1 + (if how.whole_capitals { 2u64 } else { 0u64 }) + 4 * how.hyphen_limit } else { 0 }
+    }
+    if how.hyphens && !was.table.ready() { was.table = english_hyphenator() }
     let floats = floats_of(text)
     let marks = list_marks(text, mut looks, inks, w)
     let lines = wrap_again(text.paragraphs, inks, looks, page.text_w, w, from, mut was)

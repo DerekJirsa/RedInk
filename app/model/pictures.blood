@@ -23,6 +23,11 @@ pub struct Picture {
     pub data: Vec<u8> = [],
     /// The `w:drawing` as it was read, empty for a picture RedInk makes.
     pub xml: str = "",
+    /// The SVG an icon RedInk makes has beside its PNG, empty for other pictures.
+    pub svg: str = "",
+    /// The chart part a chart is drawn from, empty for other pictures. `data` is then
+    /// RedInk's drawing of it.
+    pub source: str = "",
     /// What that XML says of cropping and turning; see `pic_look`.
     pub look: PicLook = PicLook {},
 }
@@ -171,11 +176,13 @@ pub fn inline_picture(xml_text: str) -> Option<(u64, u64, str)> {
 /// The element for a picture RedInk makes. It declares its own namespaces, so that it
 /// can go into a document that does not.
 pub fn drawing_xml(p: Picture, prefix: str, id: u64) -> str {
+    // An icon names its SVG in an extension; the blip itself is the PNG.
+    let vector = if p.svg.is_empty() { "/>" } else { "><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"${p.rid}Svg\"/></a:ext></a:extLst></a:blip>" }
     let main = "http://schemas.openxmlformats.org/drawingml/2006/main"
     let pic = "http://schemas.openxmlformats.org/drawingml/2006/picture"
     let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
     let links = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    "<${prefix}:drawing><wp:inline xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${p.cx}\" cy=\"${p.cy}\"/><wp:docPr id=\"${id}\" name=\"Picture ${id}\"/><a:graphic xmlns:a=\"${main}\"><a:graphicData uri=\"${pic}\"><pic:pic xmlns:pic=\"${pic}\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"${links}\" r:embed=\"${p.rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${p.cx}\" cy=\"${p.cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></${prefix}:drawing>"
+    "<${prefix}:drawing><wp:inline xmlns:wp=\"${wp}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${p.cx}\" cy=\"${p.cy}\"/><wp:docPr id=\"${id}\" name=\"Picture ${id}\"/><a:graphic xmlns:a=\"${main}\"><a:graphicData uri=\"${pic}\"><pic:pic xmlns:pic=\"${pic}\"><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"${links}\" r:embed=\"${p.rid}\"${vector}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${p.cx}\" cy=\"${p.cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></${prefix}:drawing>"
 }
 
 /// The registry places (from 1) of the pictures the text shows, each once.

@@ -27,6 +27,13 @@ pub struct CellStyle {
     pub runs: Vec<str> = [],
     /// How far the table stands from the margin, in pixels.
     pub shift: f32 = 0.0,
+    /// The room between the cell's edges and its text, in pixels.
+    pub pad_l: f32 = 7.2,
+    pub pad_r: f32 = 7.2,
+    pub pad_t: f32 = 0.0,
+    pub pad_b: f32 = 0.0,
+    /// Where the text sits down the cell, as the `ALIGN_` consts of table design.
+    pub valign: u8 = 0u8,
 }
 
 // The sides in the order a set of borders holds them.
@@ -324,6 +331,12 @@ pub fn cell_styles(text: Rich) -> Vec<CellStyle> {
         }
         let columns = text.sheet.tables.list[table].grid.len()
         let style = table_style(text.sheet, text.sheet.tables.list[table].pr)
+        // The margins of every cell: Word's usual ones, the style's, then the table's own.
+        let from_style = ""
+        if text.sheet.find(attr_of(child(text.sheet.tables.list[table].pr, "tblStyle"), "val") ?? "") is .Some(at) { from_style = child(text.sheet.list[at].tbl_pr, "tblCellMar") }
+        let from_table = child(text.sheet.tables.list[table].pr, "tblCellMar")
+        let usual: Vec<u64> = []
+        for (side, plain) in [("left", CELL_PAD), ("right", CELL_PAD), ("top", 0), ("bottom", 0)] { usual.push(margin_of(from_table, side, margin_of(from_style, side, plain))) }
         // The cell at each place of the grid.
         let grid: Vec<u64> = []
         for _ in 0..rows * columns { grid.push(0) }
@@ -335,6 +348,12 @@ pub fn cell_styles(text: Rich) -> Vec<CellStyle> {
             let place = GridPlace { row: row, rows: rows, col: col, end: end, columns: columns }
             out[number - 1] = cell_style(style, text.sheet.tables.cells[number - 1].pr, place)
             if text.sheet.old_tables { out[number - 1].shift -= pad_px() }
+            let own = child(text.sheet.tables.cells[number - 1].pr, "tcMar")
+            out[number - 1].pad_l = margin_of(own, "left", usual[0]).to_f64().to_f32() / 15.0
+            out[number - 1].pad_r = margin_of(own, "right", usual[1]).to_f64().to_f32() / 15.0
+            out[number - 1].pad_t = margin_of(own, "top", usual[2]).to_f64().to_f32() / 15.0
+            out[number - 1].pad_b = margin_of(own, "bottom", usual[3]).to_f64().to_f32() / 15.0
+            out[number - 1].valign = cell_valign(text.sheet.tables.cells[number - 1].pr)
             for c in col..end {
                 if c < columns { grid[row * columns + c] = number }
             }

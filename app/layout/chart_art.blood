@@ -1,0 +1,340 @@
+namespace redink
+
+// A chart drawn into a picture (docs/word-analysis.md section 71), which then shows,
+// sizes and prints as any picture does. The arrangement follows Word's default chart.
+
+priv const GRIDLINE: u32 = 0xD9D9D9
+priv const LETTERS: u32 = 0x595959
+priv const MOST_SIDE: f32 = 2300.0
+
+/// The picture being painted, and the face its words are drawn in.
+struct ChartSheet {
+    pixels: Vec<u8> = [],
+    w: u64 = 0,
+    h: u64 = 0,
+    /// Pixels of the picture to one of the page.
+    k: f32 = 2.0,
+    family: u64 = 0,
+}
+
+/// Lays `shape`, in page pixels, over the picture in `color`.
+fn lay(mut on: ChartSheet, move shape: Outline, color: u32) {
+    for i in 0..shape.points.len() {
+        let p = shape.points[i]
+        shape.points[i] = Dot { x: p.x * on.k, y: p.y * on.k }
+    }
+    let ink = watermark_raster(shape, color, 255)
+    if ink.w == 0 { return }
+    let left = (ink.x.to_f64() + 0.5).to_i64()
+    let top = (ink.y.to_f64() + 0.5).to_i64()
+    for y in 0..ink.h {
+        let down = top + y.to_i64()
+        if down < 0 || down.to_u64() >= on.h { continue }
+        for x in 0..ink.w {
+            let along = left + x.to_i64()
+            if along < 0 || along.to_u64() >= on.w { continue }
+            let from = (y * ink.w + x) * 4
+            let share = ink.pixels[from + 3].to_u32()
+            if share == 0u32 { continue }
+            let to = (down.to_u64() * on.w + along.to_u64()) * 4
+            // Ink over what is there, which may be clear.
+            let under = on.pixels[to + 3].to_u32() * (255u32 - share) / 255u32
+            let both = share + under
+            for c in 0..3u64 {
+                let mixed = (ink.pixels[from + c].to_u32() * share + on.pixels[to + c].to_u32() * under + both / 2u32) / both
+                on.pixels[to + c] = mixed.to_u8()
+            }
+            on.pixels[to + 3] = both.to_u8()
+        }
+    }
+}
+
+priv fn polygon(move dots: Vec<Dot>) -> Outline {
+    let ends: Vec<u64> = [dots.len()]
+    Outline { points: move dots, ends: move ends }
+}
+
+priv fn block(mut on: ChartSheet, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let dots: Vec<Dot> = [Dot { x: x, y: y }, Dot { x: x + w, y: y }, Dot { x: x + w, y: y + h }, Dot { x: x, y: y + h }]
+    lay(mut on, move polygon(move dots), color)
+}
+
+/// A straight stroke `wide` thick.
+fn segment(mut on: ChartSheet, a: Dot, b: Dot, wide: f32, color: u32) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 0.01 { return }
+    let nx = 0.0 - dy / long * wide * 0.5
+    let ny = dx / long * wide * 0.5
+    let dots: Vec<Dot> = [Dot { x: a.x + nx, y: a.y + ny }, Dot { x: b.x + nx, y: b.y + ny }, Dot { x: b.x - nx, y: b.y - ny }, Dot { x: a.x - nx, y: a.y - ny }]
+    lay(mut on, move polygon(move dots), color)
+}
+
+fn words_wide(library: Vec<Family>, family: u64, words: str, size: f32) -> f32 {
+    if family >= library.len() { return 0.0 }
+    let units: u64 = 0
+    for c in words.chars() {
+        let code: u32 = c
+        units += library[family].faces[0].advance(library[family].faces[0].glyph(code.to_u64()))
+    }
+    units.to_f64().to_f32() * size / library[family].faces[0].upm.to_f64().to_f32()
+}
+
+/// `words` on one line: from `x`, or about it (`align` 1), or ending there (2).
+fn write(mut on: ChartSheet, library: Vec<Family>, words: str, size: f32, x: f32, baseline: f32, align: u8, color: u32) {
+    let family = on.family
+    if family >= library.len() || words.is_empty() { return }
+    let wide = words_wide(library, family, words, size)
+    let from = if align == 1u8 { x - wide * 0.5 } else if align == 2u8 { x - wide } else { x }
+    let shape = library[family].faces[0].line_outline(words)
+    let scale = size / library[family].faces[0].upm.to_f64().to_f32()
+    for i in 0..shape.points.len() {
+        let p = shape.points[i]
+        shape.points[i] = Dot { x: from + p.x * scale, y: baseline - p.y * scale }
+    }
+    lay(mut on, move shape, color)
+}
+
+/// `value` with at most two decimals.
+pub fn shown_number(value: f64) -> str {
+    let below = value < 0.0
+    let positive = if below { 0.0 - value } else { value }
+    let hundredths = (positive * 100.0 + 0.5).to_u64()
+    let whole = hundredths / 100
+    let rest = hundredths % 100
+    let sign = if below && hundredths != 0 { "-" } else { "" }
+    if rest == 0 { return "${sign}${whole}" }
+    if rest % 10 == 0 { return "${sign}${whole}.${rest / 10}" }
+    if rest < 10 { return "${sign}${whole}.0${rest}" }
+    "${sign}${whole}.${rest}"
+}
+
+/// The bottom, top and step of a value axis that holds `low` to `high`, with no more
+/// than ten steps and a little room above the highest.
+pub fn axis_scale(low: f64, high: f64) -> (f64, f64, f64) {
+    let top = if high > 0.0 { high * 1.05 } else { 0.0 }
+    let bottom = if low < 0.0 { low * 1.05 } else { 0.0 }
+    let span = top - bottom
+    if span <= 0.0 { return (0.0, 1.0, 0.2) }
+    let unit: f64 = 1.0
+    while unit * 10.0 < span { unit *= 10.0 }
+    while unit > span { unit *= 0.1 }
+    let step = unit * 2.0
+    let tries: [f64; 8] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
+    for i in 0..8u64 {
+        if span <= unit * tries[i] * 10.0 {
+            step = unit * tries[i]
+            break
+        }
+    }
+    let upper: f64 = 0.0
+    while upper < top - step * 0.000001 { upper += step }
+    let lower: f64 = 0.0
+    while lower > bottom + step * 0.000001 { lower -= step }
+    (lower, upper, step)
+}
+
+priv fn face_named(library: Vec<Family>, name: str) -> u64 {
+    for i in 0..library.len() {
+        if std.text.ascii_lower_str(library[i].name) == name { return i }
+    }
+    library.len()
+}
+
+/// Names and their colours along the bottom, centred.
+priv fn legend(mut on: ChartSheet, library: Vec<Family>, names: Vec<str>, colors: Vec<u32>, middle: f32, y: f32) {
+    let all: f32 = 0.0
+    for i in 0..names.len() { all += words_wide(library, on.family, names[i], 12.0) + 26.0 }
+    let x = middle - all * 0.5
+    for i in 0..names.len() {
+        block(mut on, x, y - 8.0, 7.0, 7.0, colors[i])
+        write(mut on, library, names[i], 12.0, x + 11.0, y, 0u8, LETTERS)
+        x += words_wide(library, on.family, names[i], 12.0) + 26.0
+    }
+}
+
+priv fn pie(mut on: ChartSheet, library: Vec<Family>, d: ChartData, cx: f32, cy: f32, r: f32) {
+    let total: f64 = 0.0
+    for i in 0..d.categories.len() {
+        if d.value(0, i) > 0.0 { total += d.value(0, i) }
+    }
+    if total <= 0.0 || r <= 0.0 { return }
+    let done: f64 = 0.0
+    let edges: Vec<Dot> = []
+    for i in 0..d.categories.len() {
+        let value = d.value(0, i)
+        if value <= 0.0 { continue }
+        let from = (done / total).to_f32() * 6.2831853
+        let share = (value / total).to_f32() * 6.2831853
+        done += value
+        let steps = (share * 20.0).to_f64().to_u64() + 2
+        let dots: Vec<Dot> = [Dot { x: cx, y: cy }]
+        for k in 0..steps + 1 {
+            // Clockwise from twelve o'clock.
+            let a = from + share * k.to_f64().to_f32() / steps.to_f64().to_f32()
+            dots.push(Dot { x: cx + r * std.f32.sin(a), y: cy - r * std.f32.cos(a) })
+        }
+        edges.push(Dot { x: cx + r * std.f32.sin(from), y: cy - r * std.f32.cos(from) })
+        lay(mut on, move polygon(move dots), chart_color(i))
+    }
+    if edges.len() > 1 {
+        for i in 0..edges.len() { segment(mut on, Dot { x: cx, y: cy }, edges[i], 1.5, 0xFFFFFFu32) }
+    }
+}
+
+/// The plot of a chart with axes, inside (`x0`, `y0`) to (`x1`, `y1`).
+priv fn axes(mut on: ChartSheet, library: Vec<Family>, d: ChartData, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let rows = d.categories.len()
+    let count = d.names.len()
+    if rows == 0 || count == 0 { return }
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    for r in 0..rows {
+        let up: f64 = 0.0
+        let down: f64 = 0.0
+        for s in 0..count {
+            let v = d.value(s, r)
+            if d.stacked {
+                if v > 0.0 { up += v } else { down += v }
+            } else {
+                up = v
+                down = v
+            }
+            if up > high { high = up }
+            if down < low { low = down }
+        }
+    }
+    let (bottom, top, step) = axis_scale(low, high)
+    let lying = d.kind == CHART_BAR
+    // Room for the labels along the side.
+    let side: f32 = 0.0
+    if lying {
+        for r in 0..rows {
+            let wide = words_wide(library, on.family, d.categories[r], 12.0)
+            if wide > side { side = wide }
+        }
+    } else {
+        side = words_wide(library, on.family, shown_number(top), 12.0)
+        let under = words_wide(library, on.family, shown_number(bottom), 12.0)
+        if under > side { side = under }
+    }
+    let left = x0 + side + 8.0
+    let floor = y1 - 20.0
+    let wide = x1 - left
+    let tall = floor - y0
+    if wide <= 10.0 || tall <= 10.0 { return }
+    let long = if lying { wide } else { tall }
+    let span = (top - bottom).to_f32()
+    let marks = ((top - bottom) / step + 0.5).to_u64()
+    for i in 0..marks + 1 {
+        let v = bottom + step * i.to_f64()
+        let share = (v - bottom).to_f32() / span
+        if lying {
+            let x = left + share * wide
+            block(mut on, x - 0.5, y0, 1.0, tall, GRIDLINE)
+            write(mut on, library, shown_number(v), 12.0, x, floor + 15.0, 1u8, LETTERS)
+        } else {
+            let y = floor - share * tall
+            block(mut on, left, y - 0.5, wide, 1.0, GRIDLINE)
+            write(mut on, library, shown_number(v), 12.0, left - 6.0, y + 4.0, 2u8, LETTERS)
+        }
+    }
+    let zero = (0.0 - bottom).to_f32() / span * long
+    let slot = (if lying { tall } else { wide }) / rows.to_f64().to_f32()
+    for r in 0..rows {
+        let middle = slot * (r.to_f64().to_f32() + 0.5)
+        // A bar chart's first category is at the bottom.
+        if lying { write(mut on, library, d.categories[r], 12.0, left - 6.0, floor - middle + 4.0, 2u8, LETTERS) } else { write(mut on, library, d.categories[r], 12.0, left + middle, floor + 15.0, 1u8, LETTERS) }
+    }
+    if d.kind == CHART_LINE {
+        let below: Vec<f64> = []
+        for _ in 0..rows { below.push(0.0) }
+        for s in 0..count {
+            let last = Dot { x: 0.0, y: 0.0 }
+            for r in 0..rows {
+                let v = d.value(s, r) + (if d.stacked { below[r] } else { 0.0 })
+                below[r] = v
+                let now = Dot { x: left + slot * (r.to_f64().to_f32() + 0.5), y: floor - (v - bottom).to_f32() / span * tall }
+                if r > 0 { segment(mut on, last, now, 3.0, d.colors[s]) }
+                last = now
+            }
+        }
+    } else {
+        // Word's widths: a gap of 219% of a bar between categories, and 27% between series.
+        let thick = if d.stacked { slot / 3.19 } else { slot / (count.to_f64().to_f32() * 1.27 + 1.92) }
+        let group = if d.stacked { thick } else { thick * (count.to_f64().to_f32() * 1.27 - 0.27) }
+        for r in 0..rows {
+            let start = slot * r.to_f64().to_f32() + (slot - group) * 0.5
+            let up: f64 = 0.0
+            let down: f64 = 0.0
+            for s in 0..count {
+                let v = d.value(s, r)
+                let from: f64 = 0.0
+                if d.stacked {
+                    from = if v > 0.0 { up } else { down }
+                    if v > 0.0 { up += v } else { down += v }
+                }
+                let a = zero + from.to_f32() / span * long
+                let b = zero + (from + v).to_f32() / span * long
+                let near = if a < b { a } else { b }
+                let far = if a < b { b } else { a }
+                let place = if d.stacked { start } else { start + thick * 1.27 * s.to_f64().to_f32() }
+                if lying { block(mut on, left + near, floor - place - thick, far - near, thick, d.colors[s]) } else { block(mut on, left + place, floor - far, thick, far - near, d.colors[s]) }
+            }
+        }
+    }
+    // The category axis stands where the values are zero.
+    if lying { block(mut on, left + zero - 0.5, y0, 1.0, tall, 0xBFBFBFu32) } else { block(mut on, left, floor - zero - 0.5, wide, 1.0, 0xBFBFBFu32) }
+}
+
+/// A clear picture to paint on, with the face its words are drawn in.
+fn clear_sheet(w: u64, h: u64, k: f32, library: Vec<Family>) -> ChartSheet {
+    let on = ChartSheet { w: w, h: h, k: k }
+    let found = face_named(library, "calibri")
+    if found == library.len() { found = face_named(library, "arial") }
+    on.family = if found < library.len() { found } else { 0 }
+    for _ in 0..w * h * 4 { on.pixels.push(0u8) }
+    move on
+}
+
+/// The chart `d` drawn `wide` by `tall` page pixels, as a PNG. None without a font.
+pub fn chart_png(d: ChartData, wide: f32, tall: f32, library: Vec<Family>) -> Option<Vec<u8>> {
+    if library.is_empty() || wide < 40.0 || tall < 40.0 { return .None }
+    let longest = if wide > tall { wide } else { tall }
+    let k: f32 = if longest * 2.0 > MOST_SIDE { MOST_SIDE / longest } else { 2.0 }
+    let on = clear_sheet((wide * k).to_f64().to_u64(), (tall * k).to_f64().to_u64(), k, library)
+    for i in 0..on.pixels.len() { on.pixels[i] = 255u8 }
+    block(mut on, 0.0, 0.0, wide, 1.0, GRIDLINE)
+    block(mut on, 0.0, tall - 1.0, wide, 1.0, GRIDLINE)
+    block(mut on, 0.0, 0.0, 1.0, tall, GRIDLINE)
+    block(mut on, wide - 1.0, 0.0, 1.0, tall, GRIDLINE)
+    let top: f32 = 14.0
+    if !d.title.is_empty() {
+        write(mut on, library, d.title, 18.7, wide * 0.5, 28.0, 1u8, LETTERS)
+        top = 46.0
+    }
+    let floor = tall - 10.0
+    if d.legend {
+        if d.kind == CHART_PIE {
+            let colors: Vec<u32> = []
+            for i in 0..d.categories.len() { colors.push(chart_color(i)) }
+            legend(mut on, library, d.categories, colors, wide * 0.5, floor - 3.0)
+        } else {
+            legend(mut on, library, d.names, d.colors, wide * 0.5, floor - 3.0)
+        }
+        floor -= 24.0
+    }
+    if d.kind == CHART_PIE {
+        let half = (floor - top) * 0.5
+        let across = (wide - 24.0) * 0.5
+        pie(mut on, library, d, wide * 0.5, top + half, if half < across { half } else { across })
+    } else {
+        axes(mut on, library, d, 14.0, top, wide - 14.0, floor)
+    }
+    match try image.png_encode(image.Image { w: on.w.to_u32(), h: on.h.to_u32(), pixels: on.pixels.clone() }) {
+        .Ok(made) => .Some(made.clone()),
+        .Err(_) => .None,
+    }
+}

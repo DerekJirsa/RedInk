@@ -1,0 +1,206 @@
+namespace redink
+
+// How the pages look beyond their paper: page colour and hyphenation, which are the whole
+// document's, and page borders and line numbers, which are each section's
+// (docs/word-analysis.md section 70, docs/evidence/experiment_page_layout.ps1).
+
+/// What the whole document says of its pages. Colours are `MARKED + rgb`, 0 for none.
+@derive(Copy)
+pub struct DocLook {
+    pub page_color: u32 = 0u32,
+    /// Word's automatic hyphenation.
+    pub hyphens: bool = false,
+    /// Words in capitals are left whole.
+    pub whole_capitals: bool = false,
+    /// The most lines in a row that may end in a hyphen, 0 for no limit.
+    pub hyphen_limit: u64 = 0,
+}
+
+pub fn same_doc_look(a: DocLook, b: DocLook) -> bool {
+    a.page_color == b.page_color && a.hyphens == b.hyphens && a.whole_capitals == b.whole_capitals && a.hyphen_limit == b.hyphen_limit
+}
+
+/// `FF0000` as a number, none for anything else.
+pub fn rgb_of(hex: str) -> Option<u32> {
+    if hex.len() != 6 { return .None }
+    let out: u32 = 0u32
+    for i in 0..6u64 {
+        let c = hex.byte(i)
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 } else if c >= 'A' && c <= 'F' { c - 'A' + 10u8 } else { return .None }
+        out = out * 16u32 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+/// A colour as six hexadecimal digits.
+pub fn hex_of(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    let place: u32 = 1048576u32
+    let left = rgb % 16777216u32
+    for _ in 0..6u64 {
+        let d = (left / place).to_u64()
+        out.push(digits[d..d + 1])
+        left = left % place
+        place = place / 16u32
+    }
+    out
+}
+
+/// The page colour the body XML `document` names.
+pub fn page_color_of(document: str) -> u32 {
+    let .Ok(at) = try document.find("<w:background") else { return 0u32 }
+    let rest = document[at..document.len()]
+    let .Ok(end) = try rest.find(">") else { return 0u32 }
+    match rgb_of(attr_of("${rest[0..end]}/>".replace("//>", "/>"), "color") ?? "") {
+        .Some(rgb) => MARKED + rgb,
+        .None => 0u32,
+    }
+}
+
+/// True when the on-off element `name` of the settings is on.
+priv fn setting_on(settings: str, name: str) -> bool {
+    let .Ok(at) = try settings.find("<w:${name}") else { return false }
+    let rest = settings[at..settings.len()]
+    let .Ok(end) = try rest.find(">") else { return false }
+    let tag = rest[0..end]
+    !(tag.contains("\"0\"") || tag.contains("\"false\"") || tag.contains("\"off\""))
+}
+
+priv fn setting_number(settings: str, name: str) -> u64 {
+    let .Ok(at) = try settings.find("<w:${name} ") else { return 0 }
+    let rest = settings[at..settings.len()]
+    let .Ok(end) = try rest.find(">") else { return 0 }
+    let value = attr_of("${rest[0..end]}/>".replace("//>", "/>"), "val") ?? ""
+    std.num.parse_u64(value) catch { _ => 0 }
+}
+
+/// The document's look, from its body XML and settings part.
+pub fn doc_look_of(document: str, settings: str) -> DocLook {
+    DocLook { page_color: page_color_of(document), hyphens: setting_on(settings, "autoHyphenation"), whole_capitals: setting_on(settings, "doNotHyphenateCaps"), hyphen_limit: setting_number(settings, "consecutiveHyphenLimit") }
+}
+
+// ---------- line numbers
+
+pub const NUMBER_PAGE: u8 = 0
+pub const NUMBER_SECTION: u8 = 1
+pub const NUMBER_ON: u8 = 2
+
+/// A section's line numbering; `count_by` 0 means it has none.
+@derive(Copy)
+pub struct LineNumbering {
+    pub count_by: u64 = 0,
+    /// The first number.
+    pub start: u64 = 1,
+    pub restart: u8 = 0u8,
+    /// From the number to the text, in twentieths of a point; 0 for Word's own.
+    pub distance: u64 = 0,
+}
+
+priv fn number_attr(element: str, name: str, other: u64) -> u64 {
+    let .Some(value) = attr_of(element, name) else { return other }
+    std.num.parse_u64(value) catch { _ => other }
+}
+
+pub fn line_numbering_of(section: str) -> LineNumbering {
+    let element = child(section, "lnNumType")
+    if element.is_empty() { return LineNumbering {} }
+    let restart = attr_of(element, "restart") ?? ""
+    let kind = if restart == "continuous" { NUMBER_ON } else if restart == "newSection" { NUMBER_SECTION } else { NUMBER_PAGE }
+    // The file counts the start from 0.
+    LineNumbering { count_by: number_attr(element, "countBy", 0), start: number_attr(element, "start", 0) + 1, restart: kind, distance: number_attr(element, "distance", 0) }
+}
+
+priv fn after_numbering() -> Vec<str> {
+    let out: Vec<str> = ["pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"]
+    move out
+}
+
+/// `section` with its lines numbered, restarting as `restart`, or with none not numbered.
+pub fn with_line_numbering(section: str, restart: Option<u8>) -> str {
+    let element = ""
+    if restart is .Some(kind) {
+        let had = line_numbering_of(section)
+        let by = if had.count_by == 0 { 1 } else { had.count_by }
+        element.push("<w:lnNumType w:countBy=\"${by}\"")
+        if had.start > 1 { element.push(" w:start=\"${had.start - 1}\"") }
+        if had.distance > 0 { element.push(" w:distance=\"${had.distance}\"") }
+        if kind == NUMBER_ON { element.push(" w:restart=\"continuous\"") }
+        if kind == NUMBER_SECTION { element.push(" w:restart=\"newSection\"") }
+        element.push("/>")
+    }
+    with_section_child(section, "lnNumType", element, after_numbering())
+}
+
+// ---------- page borders
+
+pub const PAGES_ALL: u8 = 0
+pub const PAGES_FIRST: u8 = 1
+pub const PAGES_NOT_FIRST: u8 = 2
+
+/// One side of a page border. A `style` that is empty draws nothing.
+pub struct PageRule {
+    pub style: str = "",
+    /// In eighths of a point.
+    pub width: u64 = 4,
+    /// From the page's edge or the text, in points.
+    pub space: u64 = 24,
+    pub color: u32 = 0u32,
+    pub shadow: bool = false,
+}
+
+/// The border round a section's pages: top, left, bottom and right.
+pub struct PageBorders {
+    pub sides: Vec<PageRule>,
+    /// The space is measured from the text, not from the page's edge.
+    pub from_text: bool = false,
+    pub display: u8 = 0u8,
+}
+
+pub fn PageBorders.any(b: PageBorders) -> bool {
+    for i in 0..b.sides.len() {
+        if !b.sides[i].style.is_empty() { return true }
+    }
+    false
+}
+
+pub fn page_borders_of(section: str) -> PageBorders {
+    let element = child(section, "pgBorders")
+    let sides: Vec<PageRule> = []
+    for name in ["top", "left", "bottom", "right"] {
+        let rule = PageRule {}
+        let side = if element.is_empty() { "" } else { child(element, name) }
+        if !side.is_empty() {
+            let style = attr_of(side, "val") ?? ""
+            if style != "nil" && style != "none" { rule.style = move style }
+            rule.width = number_attr(side, "sz", 4)
+            rule.space = number_attr(side, "space", 0)
+            if rgb_of(attr_of(side, "color") ?? "") is .Some(rgb) { rule.color = MARKED + rgb }
+            let shadow = attr_of(side, "shadow") ?? ""
+            rule.shadow = shadow == "1" || shadow == "true" || shadow == "on"
+        }
+        sides.push(move rule)
+    }
+    let display = attr_of(element, "display") ?? ""
+    PageBorders { sides: move sides, from_text: !element.is_empty() && (attr_of(element, "offsetFrom") ?? "") != "page", display: if display == "firstPage" { PAGES_FIRST } else if display == "notFirstPage" { PAGES_NOT_FIRST } else { PAGES_ALL } }
+}
+
+/// `section` with a box border, measured from the page's edge as Word's is; an empty
+/// `style` takes the border away.
+pub fn with_page_borders(section: str, style: str, eighths: u64, color: u32, shadow: bool, display: u8) -> str {
+    let element = ""
+    if !style.is_empty() {
+        element.push("<w:pgBorders w:offsetFrom=\"page\"")
+        if display == PAGES_FIRST { element.push(" w:display=\"firstPage\"") }
+        if display == PAGES_NOT_FIRST { element.push(" w:display=\"notFirstPage\"") }
+        element.push(">")
+        let paint = if color == 0u32 { "auto" } else { hex_of(color - MARKED) }
+        let shade = if shadow { " w:shadow=\"1\"" } else { "" }
+        for name in ["top", "left", "bottom", "right"] { element.push("<w:${name} w:val=\"${style}\" w:sz=\"${eighths}\" w:space=\"24\" w:color=\"${paint}\"${shade}/>") }
+        element.push("</w:pgBorders>")
+    }
+    let later: Vec<str> = ["lnNumType"]
+    let rest = after_numbering()
+    for i in 0..rest.len() { later.push(rest[i].clone()) }
+    with_section_child(section, "pgBorders", element, later)
+}

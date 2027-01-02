@@ -1,0 +1,139 @@
+namespace redink
+
+// The grid in which a chart's data is changed (docs/word-analysis.md section 71).
+
+/// The grid: a row of series names over the categories, each with its values.
+pub const GRID_ROWS: u64 = 9
+pub const GRID_COLS: u64 = 6
+
+/// The chart in line that is selected, with where it stands.
+pub fn chosen_chart(s: State) -> Option<(Pos, ChartData)> {
+    if s.part != 0 || s.picked != 0 { return .None }
+    let at = s.ed.picked_picture()?
+    let n = s.ed.formats[s.ed.styles[at.para][at.off].to_u64()].pic
+    if n == 0 || n > s.ed.sheet.pictures.len() { return .None }
+    let data = parse_chart(s.ed.sheet.pictures[n - 1].source)?
+    .Some((at, move data))
+}
+
+/// Fills the dialog: the title, then the grid row by row. False when the chart has more
+/// than the grid holds.
+pub fn chart_shown(mut d: Dialog, s: State) -> bool {
+    let .Some(found) = chosen_chart(s) else { return false }
+    let data = found.1.clone()
+    if data.categories.len() >= GRID_ROWS || data.names.len() >= GRID_COLS { return false }
+    let text: Vec<str> = [data.title.clone()]
+    for r in 0..GRID_ROWS {
+        for c in 0..GRID_COLS {
+            let series = if c > 0 { c - 1 } else { 0 }
+            let cell = if r == 0 {
+                if c > 0 && series < data.names.len() { data.names[series].clone() } else { "" }
+            } else if r > data.categories.len() {
+                ""
+            } else if c == 0 {
+                data.categories[r - 1].clone()
+            } else if series < data.names.len() {
+                shown_number(data.value(series, r - 1))
+            } else { "" }
+            text.push(move cell)
+        }
+    }
+    d.text = move text
+    true
+}
+
+priv fn grid_cell(text: Vec<str>, r: u64, c: u64) -> str {
+    let at = 1 + r * GRID_COLS + c
+    if at < text.len() { text[at].trim().clone() } else { "" }
+}
+
+/// The chart the grid describes, keeping the kind and colours of `was`; the message says
+/// what is wrong with it.
+pub fn chart_from_grid(text: Vec<str>, was: ChartData) -> (ChartData, str) {
+    let d = ChartData { kind: was.kind, stacked: was.stacked, legend: was.legend, title: text[0].trim().clone() }
+    let rows: u64 = 0
+    let cols: u64 = 0
+    for r in 0..GRID_ROWS {
+        for c in 0..GRID_COLS {
+            if grid_cell(text, r, c).is_empty() { continue }
+            if r > rows { rows = r }
+            if c > cols { cols = c }
+        }
+    }
+    if rows == 0 || cols == 0 { return (move d, "A chart needs at least one category and one series") }
+    for r in 1..rows + 1 { d.categories.push(grid_cell(text, r, 0)) }
+    for c in 1..cols + 1 {
+        let name = grid_cell(text, 0, c)
+        d.names.push(if name.is_empty() { "Series ${c}" } else { move name })
+        d.colors.push(if c - 1 < was.colors.len() { was.colors[c - 1] } else { chart_color(c - 1) })
+        for r in 1..rows + 1 {
+            let typed = grid_cell(text, r, c)
+            let value: f64 = 0.0
+            if !typed.is_empty() {
+                match try std.num.parse_f64(typed) {
+                    .Ok(n) => value = n,
+                    .Err(_) => return (move d, "Not a number: ${typed}"),
+                }
+            }
+            if !(value > -1000000000000.0 && value < 1000000000000.0) { return (move d, "Not a number the chart can show: ${typed}") }
+            d.values.push(value)
+        }
+    }
+    (move d, "")
+}
+
+pub fn chart_ok(mut s: State) {
+    let .Some(found) = chosen_chart(s) else {
+        s.dialog.kind = DIALOG_NONE
+        return
+    }
+    let (data, wrong) = chart_from_grid(s.dialog.text, found.1)
+    if !wrong.is_empty() {
+        s.status = move wrong
+        return
+    }
+    s.dialog.kind = DIALOG_NONE
+    if s.ed.rechart(found.0, data) { s.stale = true }
+}
+
+// ---------- SmartArt
+
+/// The diagram of RedInk's own that is selected in line, with where it stands. Word's
+/// diagrams are shown, but their words are not changed here.
+pub fn chosen_smart(s: State) -> Option<(Pos, SmartData)> {
+    if s.part != 0 || s.picked != 0 { return .None }
+    let at = s.ed.picked_picture()?
+    let n = s.ed.formats[s.ed.styles[at.para][at.off].to_u64()].pic
+    if n == 0 || n > s.ed.sheet.pictures.len() { return .None }
+    let data = parse_smart(s.ed.sheet.pictures[n - 1].source)?
+    .Some((at, move data))
+}
+
+/// Fills the dialog with one box a shape. False when there are more than it holds.
+pub fn smart_shown(mut d: Dialog, s: State) -> bool {
+    let .Some(found) = chosen_smart(s) else { return false }
+    if found.1.items.len() > SMART_MOST { return false }
+    let text: Vec<str> = []
+    for i in 0..SMART_MOST { text.push(if i < found.1.items.len() { found.1.items[i].clone() } else { "" }) }
+    d.text = move text
+    true
+}
+
+/// The boxes that say something, in order: one shape each.
+pub fn smart_ok(mut s: State) {
+    let .Some(found) = chosen_smart(s) else {
+        s.dialog.kind = DIALOG_NONE
+        return
+    }
+    let data = SmartData { kind: found.1.kind }
+    for i in 0..s.dialog.text.len() {
+        let words = s.dialog.text[i].trim()
+        if !words.is_empty() { data.items.push(words.clone()) }
+    }
+    if data.items.is_empty() {
+        s.status = "A diagram needs at least one shape"
+        return
+    }
+    s.dialog.kind = DIALOG_NONE
+    if s.ed.reword_smart(found.0, data) { s.stale = true }
+}

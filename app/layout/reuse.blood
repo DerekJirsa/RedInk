@@ -87,12 +87,14 @@ pub struct Wraps {
     pub looks: Vec<ParaLook> = [],
     pub lines: Vec<Line> = [],
     pub width: f32 = 0.0,
+    /// Read the first time hyphenation is asked for, and kept.
+    pub table: Hyphenator = Hyphenator {},
 }
 
 /// True when two looks break the same text into the same lines: what `wrap` reads of them.
 priv fn wraps_alike(a: ParaLook, b: ParaLook) -> bool {
     if a.left != b.left || a.first != b.first || a.right != b.right || a.align != b.align { return false }
-    if a.cell_w != b.cell_w || a.cell_x != b.cell_x || a.area != b.area { return false }
+    if a.cell_w != b.cell_w || a.cell_x != b.cell_x || a.area != b.area || a.hyphen != b.hyphen { return false }
     if a.tabs.count != b.tabs.count || a.tabs.every != b.tabs.every { return false }
     for i in 0..a.tabs.count {
         if a.tabs.stops[i].at != b.tabs.stops[i].at || a.tabs.stops[i].kind != b.tabs.stops[i].kind || a.tabs.stops[i].leader != b.tabs.stops[i].leader { return false }
@@ -119,7 +121,7 @@ pub fn wrap_again(paragraphs: Vec<str>, inks: Vec<Vec<Ink>>, looks: Vec<ParaLook
                 lines.push(line)
             }
         } else {
-            wrap_one(mut lines, paragraphs, inks, looks, p, max, w)
+            wrap_one(mut lines, paragraphs, inks, looks, p, max, w, was.table)
         }
     }
     was.lines = lines.clone()

@@ -1,0 +1,48 @@
+namespace redink
+
+test "an odt file is opened, edited and saved as odt" {
+    provide { std.sys.MemFs } {
+        let first: Vec<str> = ["Hello  world", "Second"]
+        let made = new_docx(Rich.plain(first))?
+        let odt = docx_to_odt(made.view_of())?
+        std.sys.Fs.write("a.odt", odt.data)?
+        // The same file always comes to the same package: recovery relies on it.
+        let once = odt_to_docx(std.sys.Fs.read("a.odt")?.view_of())?
+        let twice = odt_to_docx(std.sys.Fs.read("a.odt")?.view_of())?
+        assert std.bytes.eq(once.view_of(), twice.view_of())
+
+        let s = blank()
+        load(mut s, "a.odt")
+        assert s.path == "a.odt"
+        assert s.body_rich().paragraphs[0] == "Hello  world"
+        s.ed.insert("Oh ")
+        save_to(mut s, s.path.clone())
+        assert s.status == "Saved a.odt"
+        let read = odt_to_docx(std.sys.Fs.read("a.odt")?.view_of())?
+        assert read_docx(read.view_of())?.paragraphs[0] == "Oh Hello  world"
+        // A second save finds the file as RedInk left it.
+        s.ed.insert("!")
+        save_to(mut s, s.path.clone())
+        assert s.status == "Saved a.odt"
+    }
+}
+
+test "lists and page setup come through odt" {
+    let first: Vec<str> = ["One", "Two", "After"]
+    let made = new_docx_for(Rich.plain(first), PageSetup { width: 11906, height: 16838 })?
+    let odt = docx_to_odt(made.view_of())?
+    assert odt.lost.is_empty()
+    let doc = read_docx(odt_to_docx(odt.data.view_of())?.view_of())?
+    assert doc.paragraphs.len() == 3 && doc.paragraphs[2] == "After"
+    assert doc.page.width == 11906 && doc.page.height == 16838
+}
+
+test "a .doc opens but is not written over" {
+    provide { std.sys.MemFs } {
+        let s = blank()
+        s.path = "old.doc"
+        save_to(mut s, "old.doc")
+        assert s.status.contains("cannot write .doc")
+        assert !(std.sys.Fs.exists("old.doc")?)
+    }
+}

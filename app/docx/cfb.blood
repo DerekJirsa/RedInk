@@ -1,0 +1,398 @@
+namespace redink
+
+// The compound file ([MS-CFB]): the "file system in a file" that a password-protected
+// .docx and the old .doc are kept in. Streams are named by their path, storages first, as
+// in "DataSpaces/Version".
+
+/// One stream of a compound file.
+pub struct CfbStream {
+    pub path: str,
+    pub data: Vec<u8>,
+}
+
+priv const CFB_SECTOR: u64 = 512
+priv const MINI: u64 = 64
+/// Streams shorter than this lie in the mini stream.
+priv const CUTOFF: u64 = 4096
+priv const PER_SECTOR: u64 = 128
+
+priv const CHAIN_FREE: u32 = 0xFFFFFFFFu32
+priv const CHAIN_END: u32 = 0xFFFFFFFEu32
+priv const FAT_SECTOR: u32 = 0xFFFFFFFDu32
+priv const DIFAT_SECTOR: u32 = 0xFFFFFFFCu32
+
+/// True when `data` begins as a compound file does.
+pub fn is_cfb(data: [u8]) -> bool {
+    if data.len < CFB_SECTOR { return false }
+    let magic: [u8; 8] = [0xD0u8, 0xCFu8, 0x11u8, 0xE0u8, 0xA1u8, 0xB1u8, 0x1Au8, 0xE1u8]
+    for i in 0..8u64 { if data[i] != magic[i] { return false } }
+    true
+}
+
+pub fn le16(data: [u8], at: u64) -> u32 {
+    if at + 2 > data.len { return 0u32 }
+    let low: u32 = data[at].to_u32()
+    low | (data[at + 1].to_u32() << 8u32)
+}
+
+pub fn le32(data: [u8], at: u64) -> u32 {
+    if at + 4 > data.len { return 0u32 }
+    le16(data, at) | (le16(data, at + 2) << 16u32)
+}
+
+pub fn push_le16(mut out: Vec<u8>, value: u32) {
+    out.push((value & 255u32).to_u8())
+    out.push(((value >> 8u32) & 255u32).to_u8())
+}
+
+pub fn push_le32(mut out: Vec<u8>, value: u32) {
+    push_le16(mut out, value & 65535u32)
+    push_le16(mut out, value >> 16u32)
+}
+
+/// One entry of the directory.
+priv struct CfbEntry {
+    name: str,
+    kind: u32,
+    left: u32,
+    right: u32,
+    child: u32,
+    start: u32,
+    size: u64,
+}
+
+/// The sectors of a chain, from `start`. A chain that loops or leaves the table ends.
+priv fn cfb_chain(table: Vec<u32>, start: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = start
+    while at < DIFAT_SECTOR && at.to_u64() < table.len() && out.len() <= table.len() {
+        out.push(at.to_u64())
+        at = table[at.to_u64()]
+    }
+    out
+}
+
+/// The bytes of a chain of `unit`-sized pieces of `data`, the first of them at `base`.
+priv fn cfb_gather(data: [u8], table: Vec<u32>, start: u32, base: u64, unit: u64, size: u64) -> Option<Vec<u8>> {
+    let pieces = cfb_chain(table, start)
+    if size > pieces.len() * unit { return .None }
+    let out: Vec<u8> = []
+    for i in 0..pieces.len() {
+        let from = base + pieces[i] * unit
+        let k: u64 = 0
+        while k < unit && out.len() < size {
+            if from + k >= data.len { return .None }
+            out.push(data[from + k])
+            k += 1
+        }
+    }
+    .Some(out)
+}
+
+/// The streams of a compound file, or nothing when it is damaged.
+pub fn cfb_read(data: [u8]) -> Option<Vec<CfbStream>> {
+    if !is_cfb(data) { return .None }
+    // Version 3 files have 512-byte sectors, version 4 files 4096.
+    let shift = le16(data, 30)
+    if shift != 9u32 && shift != 12u32 { return .None }
+    let size: u64 = if shift == 9u32 { 512 } else { 4096 }
+    let per = size / 4
+    let most = data.len / size
+    let listed = le32(data, 44).to_u64()
+    if listed > most { return .None }
+    let places: Vec<u32> = []
+    for i in 0..109u64 { if places.len() < listed { places.push(le32(data, 76 + i * 4)) } }
+    let more = le32(data, 68)
+    let hops: u64 = 0
+    while places.len() < listed && more < DIFAT_SECTOR && hops <= most {
+        let at = (more.to_u64() + 1) * size
+        for i in 0..per - 1 { if places.len() < listed { places.push(le32(data, at + i * 4)) } }
+        more = le32(data, at + (per - 1) * 4)
+        hops += 1
+    }
+    let fat: Vec<u32> = []
+    for i in 0..places.len() {
+        if places[i].to_u64() >= most { return .None }
+        let at = (places[i].to_u64() + 1) * size
+        for k in 0..per { fat.push(le32(data, at + k * 4)) }
+    }
+    let lengths = cfb_chain(fat, le32(data, 48))
+    let dir = cfb_gather(data, fat, le32(data, 48), size, size, lengths.len() * size)?
+    let entries: Vec<CfbEntry> = []
+    let at: u64 = 0
+    while at + 128 <= dir.len() {
+        let units = le16(dir.view_of(), at + 64).to_u64() / 2
+        let name = std.bytes.Bytes.new()
+        let i: u64 = 0
+        // Every name Word writes is plain ASCII with a control character or two.
+        while i + 1 < units && i < 31 {
+            let unit = le16(dir.view_of(), at + i * 2)
+            name.push_byte(if unit < 128u32 { unit.to_u8() } else { 63u8 })
+            i += 1
+        }
+        entries.push(CfbEntry {
+            name: name.into_str_lossy(),
+            kind: dir[at + 66].to_u32(),
+            left: le32(dir.view_of(), at + 68),
+            right: le32(dir.view_of(), at + 72),
+            child: le32(dir.view_of(), at + 76),
+            start: le32(dir.view_of(), at + 116),
+            size: le32(dir.view_of(), at + 120).to_u64(),
+        })
+        at += 128
+    }
+    if entries.is_empty() { return .None }
+    let mini = cfb_gather(data, fat, entries[0].start, size, size, entries[0].size)?
+    let mini_fat: Vec<u32> = []
+    let tables = cfb_chain(fat, le32(data, 60))
+    for i in 0..tables.len() {
+        let from = (tables[i] + 1) * size
+        for k in 0..per { mini_fat.push(le32(data, from + k * 4)) }
+    }
+
+    let out: Vec<CfbStream> = []
+    // The tree of names: each entry still to visit, with the storages above it.
+    let waiting: Vec<u32> = [entries[0].child]
+    let above: Vec<str> = [""]
+    let seen: u64 = 0
+    while !waiting.is_empty() {
+        let last = waiting.len() - 1
+        let id = waiting[last]
+        let prefix = above[last].clone()
+        let _ = try waiting.pop()
+        let _ = try above.pop()
+        if id.to_u64() >= entries.len() { continue }
+        seen += 1
+        if seen > entries.len() { return .None }
+        let e = id.to_u64()
+        waiting.push(entries[e].left)
+        above.push(prefix.clone())
+        waiting.push(entries[e].right)
+        above.push(prefix.clone())
+        let path = "${prefix}${entries[e].name}"
+        if entries[e].kind == 1u32 {
+            waiting.push(entries[e].child)
+            above.push("${path}/")
+        } else if entries[e].kind == 2u32 {
+            let length = entries[e].size
+            let bytes = if length < CUTOFF {
+                cfb_gather(mini.view_of(), mini_fat, entries[e].start, 0, MINI, length)?
+            } else {
+                cfb_gather(data, fat, entries[e].start, size, size, length)?
+            }
+            out.push(CfbStream { path: path, data: bytes })
+        }
+    }
+    .Some(out)
+}
+
+/// The stream at `path`.
+pub fn cfb_stream(streams: Vec<CfbStream>, path: str) -> Option<Vec<u8>> {
+    for i in 0..streams.len() {
+        if streams[i].path == path { return .Some(streams[i].data.clone()) }
+    }
+    .None
+}
+
+// Writing.
+
+/// A storage or stream to be: its name, the entry above it, and what it holds.
+priv struct CfbNode {
+    name: str,
+    parent: u64,
+    kind: u32,
+    data: Vec<u8> = [],
+    left: u32 = 0xFFFFFFFFu32,
+    right: u32 = 0xFFFFFFFFu32,
+    child: u32 = 0xFFFFFFFFu32,
+    start: u32 = 0u32,
+    size: u64 = 0,
+}
+
+/// The order of names within a storage: the shorter first, then without regard to case.
+priv fn name_before(a: str, b: str) -> bool {
+    if a.len() != b.len() { return a.len() < b.len() }
+    let x = std.text.ascii_upper_str(a.clone())
+    let y = std.text.ascii_upper_str(b.clone())
+    for i in 0..x.len() {
+        if x.byte(i) != y.byte(i) { return x.byte(i) < y.byte(i) }
+    }
+    false
+}
+
+/// Hangs `ids[from..to]`, which are in order, as a balanced tree and gives its root.
+priv fn cfb_hang(mut nodes: Vec<CfbNode>, ids: Vec<u64>, from: u64, to: u64) -> u32 {
+    if from >= to { return CHAIN_FREE }
+    let middle = from + (to - from) / 2
+    let id = ids[middle]
+    nodes[id].left = cfb_hang(mut nodes, ids, from, middle)
+    nodes[id].right = cfb_hang(mut nodes, ids, middle + 1, to)
+    id.to_u32()
+}
+
+priv fn add_chain(mut table: Vec<u32>, count: u64) -> u32 {
+    if count == 0 { return CHAIN_END }
+    let first = table.len()
+    for i in 0..count {
+        table.push(if i + 1 == count { CHAIN_END } else { (first + i + 1).to_u32() })
+    }
+    first.to_u32()
+}
+
+priv fn pad_to(mut out: Vec<u8>, unit: u64) {
+    while out.len() % unit != 0 { out.push(0u8) }
+}
+
+priv fn push_entry(mut out: Vec<u8>, node: CfbNode) {
+    let units: u64 = 0
+    for c in node.name.chars() {
+        let code: u32 = c
+        if units < 31 {
+            push_le16(mut out, code & 65535u32)
+            units += 1
+        }
+    }
+    for _ in units..32u64 { push_le16(mut out, 0u32) }
+    push_le16(mut out, if node.kind == 0u32 { 0u32 } else { (units.to_u32() + 1u32) * 2u32 })
+    out.push((node.kind & 255u32).to_u8())
+    // Every entry is marked black.
+    out.push(if node.kind == 0u32 { 0u8 } else { 1u8 })
+    push_le32(mut out, node.left)
+    push_le32(mut out, node.right)
+    push_le32(mut out, node.child)
+    // Class, state bits and the two times.
+    for _ in 0..36u64 { out.push(0u8) }
+    push_le32(mut out, node.start)
+    push_le32(mut out, (node.size & 0xFFFFFFFFu64).to_u32())
+    push_le32(mut out, 0u32)
+}
+
+/// A compound file holding `streams`.
+pub fn cfb_write(streams: Vec<CfbStream>) -> Vec<u8> {
+    let nodes: Vec<CfbNode> = [CfbNode { name: "Root CfbEntry", parent: 0, kind: 5u32 }]
+    for i in 0..streams.len() {
+        let parts = streams[i].path.split("/")
+        let parent: u64 = 0
+        for p in 0..parts.len() {
+            let leaf = p + 1 == parts.len()
+            let found: u64 = 0
+            for n in 1..nodes.len() {
+                if nodes[n].parent == parent && nodes[n].name == parts[p] { found = n }
+            }
+            if found == 0 {
+                found = nodes.len()
+                let made = CfbNode { name: parts[p].clone(), parent: parent, kind: if leaf { 2u32 } else { 1u32 } }
+                if leaf {
+                    made.data = streams[i].data.clone()
+                    made.size = streams[i].data.len()
+                }
+                nodes.push(made)
+            }
+            parent = found
+        }
+    }
+    for p in 0..nodes.len() {
+        if nodes[p].kind == 2u32 { continue }
+        let ids: Vec<u64> = []
+        for n in 1..nodes.len() {
+            if nodes[n].parent != p { continue }
+            ids.push(n)
+            let k = ids.len() - 1
+            while k > 0 && name_before(nodes[n].name, nodes[ids[k - 1]].name) {
+                ids[k] = ids[k - 1]
+                k -= 1
+            }
+            ids[k] = n
+        }
+        let root = cfb_hang(mut nodes, ids, 0, ids.len())
+        nodes[p].child = root
+    }
+
+    // The short streams first, into the mini stream.
+    let mini: Vec<u8> = []
+    let mini_fat: Vec<u32> = []
+    for n in 1..nodes.len() {
+        if nodes[n].kind != 2u32 || nodes[n].size >= CUTOFF { continue }
+        let count = (nodes[n].size + MINI - 1) / MINI
+        nodes[n].start = add_chain(mut mini_fat, count)
+        for k in 0..nodes[n].data.len() { mini.push(nodes[n].data[k]) }
+        pad_to(mut mini, MINI)
+    }
+
+    // Then the sectors: long streams, mini stream, mini table, directory.
+    let body: Vec<u8> = []
+    let fat: Vec<u32> = []
+    for n in 1..nodes.len() {
+        if nodes[n].kind != 2u32 || nodes[n].size < CUTOFF { continue }
+        nodes[n].start = add_chain(mut fat, (nodes[n].size + CFB_SECTOR - 1) / CFB_SECTOR)
+        for k in 0..nodes[n].data.len() { body.push(nodes[n].data[k]) }
+        pad_to(mut body, CFB_SECTOR)
+    }
+    nodes[0].size = mini.len()
+    nodes[0].start = add_chain(mut fat, (mini.len() + CFB_SECTOR - 1) / CFB_SECTOR)
+    for k in 0..mini.len() { body.push(mini[k]) }
+    pad_to(mut body, CFB_SECTOR)
+
+    let mini_sectors = (mini_fat.len() + PER_SECTOR - 1) / PER_SECTOR
+    let mini_start = add_chain(mut fat, mini_sectors)
+    for i in 0..mini_sectors * PER_SECTOR {
+        push_le32(mut body, if i < mini_fat.len() { mini_fat[i] } else { CHAIN_FREE })
+    }
+
+    let dir_sectors = (nodes.len() + 3) / 4
+    let dir_start = add_chain(mut fat, dir_sectors)
+    for n in 0..nodes.len() { push_entry(mut body, nodes[n]) }
+    let blank = CfbNode { name: "", parent: 0, kind: 0u32 }
+    for _ in nodes.len()..dir_sectors * 4 { push_entry(mut body, blank) }
+
+    // The allocation table holds itself too, and beyond 109 sectors of it, so does the
+    // list of where its sectors are.
+    let used = fat.len()
+    let tables: u64 = 0
+    let lists: u64 = 0
+    loop {
+        let need = (used + tables + lists + PER_SECTOR - 1) / PER_SECTOR
+        let listing = if need > 109 { (need - 109 + PER_SECTOR - 2) / (PER_SECTOR - 1) } else { 0 }
+        if need == tables && listing == lists { break }
+        tables = need
+        lists = listing
+    }
+    let first_table = fat.len()
+    for _ in 0..tables { fat.push(FAT_SECTOR) }
+    let first_list = fat.len()
+    for _ in 0..lists { fat.push(DIFAT_SECTOR) }
+    for i in 0..tables * PER_SECTOR {
+        push_le32(mut body, if i < fat.len() { fat[i] } else { CHAIN_FREE })
+    }
+    let place: u64 = 109
+    for l in 0..lists {
+        for _ in 0..PER_SECTOR - 1 {
+            push_le32(mut body, if place < tables { (first_table + place).to_u32() } else { CHAIN_FREE })
+            place += 1
+        }
+        push_le32(mut body, if l + 1 < lists { (first_list + l + 1).to_u32() } else { CHAIN_END })
+    }
+
+    let out: Vec<u8> = [0xD0u8, 0xCFu8, 0x11u8, 0xE0u8, 0xA1u8, 0xB1u8, 0x1Au8, 0xE1u8]
+    for _ in 0..16u64 { out.push(0u8) }
+    push_le16(mut out, 0x3Eu32)
+    push_le16(mut out, 3u32)
+    push_le16(mut out, 0xFFFEu32)
+    push_le16(mut out, 9u32)
+    push_le16(mut out, 6u32)
+    for _ in 0..6u64 { out.push(0u8) }
+    push_le32(mut out, 0u32)
+    push_le32(mut out, tables.to_u32())
+    push_le32(mut out, dir_start)
+    push_le32(mut out, 0u32)
+    push_le32(mut out, CUTOFF.to_u32())
+    push_le32(mut out, mini_start)
+    push_le32(mut out, mini_sectors.to_u32())
+    push_le32(mut out, if lists > 0 { first_list.to_u32() } else { CHAIN_END })
+    push_le32(mut out, lists.to_u32())
+    for i in 0..109u64 {
+        push_le32(mut out, if i < tables { (first_table + i).to_u32() } else { CHAIN_FREE })
+    }
+    for k in 0..body.len() { out.push(body[k]) }
+    out
+}

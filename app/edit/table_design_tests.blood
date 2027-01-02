@@ -1,0 +1,160 @@
+namespace redink
+
+// Table styles and their options, shading, borders, alignment, margins and sizes. The
+// rules are what Word 16.0 did in docs/evidence/experiment_table_design.ps1.
+
+/// A 2 by 2 table with a in its first cell.
+priv fn designed() -> Editor {
+    let none: Vec<str> = []
+    let e = Editor.open(none)
+    e.insert_table(2, 2, 9000)
+    e.insert("a")
+    e
+}
+
+priv fn table_pr_of(e: Editor) -> str { e.sheet.tables.list[e.table_at(0) ?? 0].pr.clone() }
+
+priv fn cell_pr_of(e: Editor, p: u64) -> str { e.sheet.tables.cells[e.cell(p) - 1].pr.clone() }
+
+priv fn read_again(data: Vec<u8>) -> Editor fails { DocxError } { Editor.open_rich(parse_docx_text(data)?) }
+
+priv fn parse_docx_text(data: Vec<u8>) -> Rich fails { DocxError } {
+    let document = read_docx(data.view_of())?
+    document.rich()
+}
+
+test "every style of the gallery reads as a table style under its own id" {
+    let theme: Vec<u32> = []
+    for i in 0..gallery_size() {
+        let sheet = parse_sheet("<w:styles>${gallery_style(i, theme)}</w:styles>")
+        assert sheet.list.len() == 1
+        assert sheet.list[0].id == gallery_id(i)
+        assert !sheet.list[0].table_style.is_empty()
+    }
+    assert gallery_size() == 105
+    assert gallery_entry("GridTable4-Accent1") == .Some(29)
+}
+
+test "the other accents take their colours from the theme" {
+    // Office 2013's colours, whose second accent is ED7D31. For Grid Table 4 - Accent 2
+    // Word wrote F4B083 and FBE4D5; the tints worked out here are each one step off.
+    let theme = theme_colors("<a:clrScheme><a:dk1><a:srgbClr val=\"000000\"/></a:dk1><a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"44546A\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E6E6\"/></a:lt2><a:accent1><a:srgbClr val=\"4472C4\"/></a:accent1><a:accent2><a:srgbClr val=\"ED7D31\"/></a:accent2><a:accent3><a:srgbClr val=\"A5A5A5\"/></a:accent3><a:accent4><a:srgbClr val=\"FFC000\"/></a:accent4><a:accent5><a:srgbClr val=\"5B9BD5\"/></a:accent5><a:accent6><a:srgbClr val=\"70AD47\"/></a:accent6></a:clrScheme>")
+    let second = gallery_style(30, theme)
+    assert second.contains("w:styleId=\"GridTable4-Accent2\"")
+    assert second.contains("w:color=\"F4B183\" w:themeColor=\"accent2\" w:themeTint=\"99\"")
+    assert second.contains("w:fill=\"FBE5D5\" w:themeFill=\"accent2\" w:themeFillTint=\"33\"")
+}
+
+test "a table style replaces what was put on the cells by hand, and undo takes it back" {
+    let e = designed()
+    e.shade_cells("FF0000")
+    assert cell_pr_of(e, 0).contains("w:fill=\"FF0000\"")
+    e.use_table_style(29)
+    assert e.table_style_id() == "GridTable4-Accent1"
+    assert !cell_pr_of(e, 0).contains("shd")
+    assert !table_pr_of(e).contains("tblBorders")
+    assert table_pr_of(e).contains("w:val=\"04A0\"")
+    assert e.sheet.find("GridTable4-Accent1") is .Some(_)
+    e.undo()
+    assert e.table_style_id() == ""
+    assert e.sheet.find("GridTable4-Accent1") is .None
+    assert cell_pr_of(e, 0).contains("w:fill=\"FF0000\"")
+}
+
+test "the style options are written as Word writes tblLook" {
+    let e = designed()
+    e.use_table_style(29)
+    assert e.table_options() == 13u32
+    e.toggle_table_option(OPTION_TOTAL_ROW)
+    e.toggle_table_option(OPTION_LAST_COLUMN)
+    e.toggle_table_option(OPTION_BANDED_COLUMNS)
+    e.toggle_table_option(OPTION_FIRST_COLUMN)
+    e.toggle_table_option(OPTION_BANDED_ROWS)
+    // Header, total, last column and banded columns.
+    assert table_pr_of(e).contains("<w:tblLook w:val=\"0360\" w:firstRow=\"1\" w:lastRow=\"1\" w:noHBand=\"1\" w:firstColumn=\"0\" w:lastColumn=\"1\" w:noVBand=\"0\"/>")
+    assert e.table_options() == 51u32
+}
+
+test "borders go on the picked cells and the sides facing them" {
+    let e = designed()
+    e.border_cells(BORDER_NONE)
+    assert cell_pr_of(e, 0).contains("<w:tcBorders><w:top w:val=\"nil\"/><w:left w:val=\"nil\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/></w:tcBorders>")
+    assert cell_pr_of(e, 1).contains("<w:left w:val=\"nil\"/>")
+    assert cell_pr_of(e, 2).contains("<w:top w:val=\"nil\"/>")
+    assert !cell_pr_of(e, 3).contains("tcBorders")
+    e.border_cells(BORDER_BOTTOM)
+    assert cell_pr_of(e, 0).contains("<w:bottom w:val=\"single\"")
+    assert cell_pr_of(e, 2).contains("<w:top w:val=\"single\"")
+    // Choosing it again takes it away.
+    e.border_cells(BORDER_BOTTOM)
+    assert cell_pr_of(e, 0).contains("<w:bottom w:val=\"nil\"/>")
+}
+
+test "aligning a cell sets where its text sits down it and across it" {
+    let e = designed()
+    e.align_cells(CENTER, ALIGN_BOTTOM)
+    assert cell_pr_of(e, 0).contains("<w:vAlign w:val=\"bottom\"/>")
+    let (across, down) = e.cell_alignment()
+    assert across == CENTER && down == ALIGN_BOTTOM
+    e.undo()
+    let (back, top) = e.cell_alignment()
+    assert back == LEFT && top == ALIGN_TOP
+}
+
+test "margins, row height and alignment come out as Word's elements" {
+    let e = designed()
+    let props = e.table_props()
+    assert props.left == 108 && props.top == 0 && props.column_width == 4500
+    props.top = 200
+    props.row_height = 1000
+    props.align = CENTER
+    e.set_table_props(props)
+    assert table_pr_of(e).contains("<w:tblCellMar><w:top w:w=\"200\" w:type=\"dxa\"/>")
+    assert table_pr_of(e).contains("<w:jc w:val=\"center\"/>")
+    let now = e.table_props()
+    assert now.top == 200 && now.row_height == 1000 && now.align == CENTER
+}
+
+test "AutoFit shares the line as Word does between two long columns" {
+    let least: Vec<u64> = []
+    let most: Vec<u64> = []
+    least.push(600)
+    least.push(500)
+    most.push(12000)
+    most.push(5000)
+    let out = autofit_grid(least, most, 9350)
+    assert out[0] + out[1] == 9350
+    // Each has its least and a share of the rest by how much more it wants.
+    assert out[0] == 600 + (9350 - 1100) * 11400 / 15900
+}
+
+test "AutoFit to the window and distributing columns" {
+    let e = designed()
+    e.autofit_window(10000)
+    assert table_pr_of(e).contains("<w:tblW w:w=\"5000\" w:type=\"pct\"/>")
+    assert e.sheet.tables.list[e.table_at(0) ?? 0].grid[0] == 5000
+    assert cell_pr_of(e, 0).contains("<w:tcW w:w=\"2500\" w:type=\"pct\"/>")
+    e.move_column_border(0, 1, 2000)
+    e.distribute_columns()
+    let grid = e.sheet.tables.list[e.table_at(0) ?? 0].grid.clone()
+    assert grid[0] == grid[1]
+}
+
+test "a new file and a saved one keep the design" {
+    let e = designed()
+    e.use_table_style(29)
+    e.align_cells(LEFT, ALIGN_MIDDLE)
+    let made = new_docx(e.rich())?
+    let read = read_again(made.clone())?
+    assert read.table_style_id() == "GridTable4-Accent1"
+    assert read.sheet.find("GridTable4-Accent1") is .Some(_)
+    assert cell_pr_of(read, 0).contains("<w:vAlign w:val=\"center\"/>")
+    // Changes that only a row's or the table's properties hold are saved too.
+    let props = read.table_props()
+    props.row_height = 1200
+    read.set_table_props(props)
+    read.toggle_table_option(OPTION_TOTAL_ROW)
+    let saved = read_again(save_docx(made.view_of(), read.rich())?)?
+    assert saved.table_props().row_height == 1200
+    assert (saved.table_options() & 2u32) != 0u32
+}

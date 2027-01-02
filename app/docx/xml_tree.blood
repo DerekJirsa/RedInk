@@ -1,0 +1,169 @@
+namespace redink
+
+// A whole XML part as a tree, for translating one document format into another.
+
+@derive(Copy)
+pub enum XmlKind {
+    Element
+    Text
+}
+
+pub struct XAttr {
+    pub name: str,
+    pub value: str,
+}
+
+/// An element, or a stretch of text with an empty name.
+pub struct XNode {
+    pub kind: XmlKind = .Element,
+    /// With its prefix, as it is written: both formats use fixed prefixes.
+    pub name: str = "",
+    pub attrs: Vec<XAttr> = [],
+    pub kids: Vec<u64> = [],
+    pub text: str = "",
+}
+
+/// Node 0 holds the part's top element.
+pub struct XTree {
+    pub nodes: Vec<XNode>,
+}
+
+/// The tree of `data`, or `None` when it is not well formed.
+pub fn parse_tree(data: [u8]) -> Option<XTree> {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let tree = XTree { nodes: [XNode {}] }
+    let open: Vec<u64> = [0u64]
+    loop {
+        let .Ok(step) = try scanner.next() else { return .None }
+        match step {
+            .Token { token } => {
+                let buf = scanner.buffer()
+                let parent = open[open.len() - 1]
+                if token.kind is .Text || token.kind is .Cdata {
+                    if open.len() < 2 { continue }
+                    let text = if token.kind is .Text {
+                        xml.decode(token.content(buf))
+                    } else {
+                        let .Ok(raw) = try token.content(buf).to_str() else { return .None }
+                        raw.clone()
+                    }
+                    let at = tree.nodes.len()
+                    tree.nodes.push(XNode { kind: .Text, text: move text })
+                    tree.nodes[parent].kids.push(at)
+                    continue
+                }
+                if token.kind is .EndTag {
+                    if open.len() < 2 { return .None }
+                    try open.pop()
+                    continue
+                }
+                if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+                let .Ok(name) = try token.qualified(buf).to_str() else { return .None }
+                let node = XNode { name: name.clone() }
+                let attrs = token.attrs(buf)
+                loop {
+                    let .Some(a) = attrs.next(buf) else { break }
+                    let .Ok(key) = try a.qualified(buf).to_str() else { return .None }
+                    node.attrs.push(XAttr { name: key.clone(), value: a.value(buf).clone() })
+                }
+                let at = tree.nodes.len()
+                tree.nodes.push(move node)
+                tree.nodes[parent].kids.push(at)
+                if token.kind is .StartTag { open.push(at) }
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    if open.len() != 1 || tree.nodes[0].kids.is_empty() { return .None }
+    .Some(tree)
+}
+
+/// The attribute `name` of node `n`, empty when it has none.
+pub fn xml_attr(tree: XTree, n: u64, name: str) -> str {
+    for i in 0..tree.nodes[n].attrs.len() {
+        if tree.nodes[n].attrs[i].name == name { return tree.nodes[n].attrs[i].value.clone() }
+    }
+    ""
+}
+
+/// The first child of `n` called `name`.
+pub fn xml_kid(tree: XTree, n: u64, name: str) -> Option<u64> {
+    for i in 0..tree.nodes[n].kids.len() {
+        let k = tree.nodes[n].kids[i]
+        if tree.nodes[k].name == name { return .Some(k) }
+    }
+    .None
+}
+
+/// The first element called `name` at or below `n`, in the order of the XML.
+pub fn xml_find(tree: XTree, n: u64, name: str) -> Option<u64> {
+    if tree.nodes[n].name == name { return .Some(n) }
+    for i in 0..tree.nodes[n].kids.len() {
+        if xml_find(tree, tree.nodes[n].kids[i], name) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// All the text at and below `n`.
+pub fn tree_words(tree: XTree, n: u64) -> str {
+    let out = tree.nodes[n].text.clone()
+    for i in 0..tree.nodes[n].kids.len() { out.push(tree_words(tree, tree.nodes[n].kids[i])) }
+    out
+}
+
+/// A length such as `0.25in` or `12pt` in twentieths of a point.
+pub fn length_twips(text: str) -> Option<i64> {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    let at: u64 = 0
+    let below = false
+    if at < n && bytes[at] == 45u8 {
+        below = true
+        at += 1
+    }
+    let value: f64 = 0.0
+    let scale: f64 = 1.0
+    let seen = false
+    let point = false
+    while at < n {
+        let c = bytes[at]
+        if c >= 48u8 && c <= 57u8 {
+            seen = true
+            if point {
+                scale = scale / 10.0
+                value = value + ((c - 48u8).to_u64().to_f64()) * scale
+            } else {
+                value = value * 10.0 + (c - 48u8).to_u64().to_f64()
+            }
+        } else if c == 46u8 && !point {
+            point = true
+        } else {
+            break
+        }
+        at += 1
+    }
+    if !seen { return .None }
+    let unit = text[at..n]
+    let per = if unit == "in" { 1440.0 }
+        else if unit == "cm" { 1440.0 / 2.54 }
+        else if unit == "mm" { 1440.0 / 25.4 }
+        else if unit == "pt" { 20.0 }
+        else if unit == "pc" { 240.0 }
+        else if unit == "px" { 15.0 }
+        else { return .None }
+    let twips = (value * per + 0.5).to_u64().to_i64()
+    .Some(if below { 0i64 - twips } else { twips })
+}
+
+/// `twips` as inches, to four places.
+pub fn inches_of(twips: i64) -> str {
+    let below = twips < 0
+    let size = (if below { 0i64 - twips } else { twips }).to_u64()
+    let parts = (size * 10000 + 720) / 1440
+    let rest = "${parts % 10000}"
+    while rest.len() < 4 { rest = "0${rest}" }
+    let sign = if below { "-" } else { "" }
+    "${sign}${parts / 10000}.${rest}in"
+}

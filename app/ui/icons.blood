@@ -21,6 +21,7 @@ enum Icon {
     LineSpacing, SpaceBefore, SpaceAfter, FontLetter,
     TabStops, Spelling, WordCount, Track, Accept, Reject,
     Wrap, Rotate, Crop,
+    LineNumbers, PageColor, PageBorders, Watermark, Hyphenation, Badge, Chart, Diagram, Lock, Printer,
 }
 
 pub fn grey(level: u8) -> ui.Color { ui.Color.srgb(level, level, level, 1.0) }
@@ -333,6 +334,35 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
             stroke(mut c, k, 5.5, 6.0, 10.0, 10.5, ink)
             stroke(mut c, k, 8.0, 14.0, 14.0, 14.0, ink)
         }
+        .Chart => {
+            fill(mut c, k, 2.5, 8.0, 3.0, 6.0, ink)
+            fill(mut c, k, 6.5, 2.0, 3.0, 12.0, accent())
+            fill(mut c, k, 10.5, 5.5, 3.0, 8.5, ink)
+        }
+        .Diagram => {
+            frame(mut c, k, 1.5, 5.5, 4.0, 5.0, ink)
+            stroke(mut c, k, 5.5, 8.0, 10.5, 8.0, accent())
+            frame(mut c, k, 10.5, 5.5, 4.0, 5.0, ink)
+        }
+        .Badge => {
+            let x: [f32; 11] = [8.0, 9.5, 14.0, 10.5, 12.0, 8.0, 4.0, 5.5, 2.0, 6.5, 8.0]
+            let y: [f32; 11] = [2.0, 6.5, 6.5, 9.5, 14.0, 11.2, 14.0, 9.5, 6.5, 6.5, 2.0]
+            for i in 0..10u64 { stroke(mut c, k, x[i], y[i], x[i + 1], y[i + 1], ink) }
+        }
+        .Printer => {
+            frame(mut c, k, 4.5, 2.0, 7.0, 4.0, ink)
+            frame(mut c, k, 2.0, 6.0, 12.0, 5.5, ink)
+            frame(mut c, k, 4.5, 9.5, 7.0, 4.5, ink)
+        }
+        .Lock => {
+            frame(mut c, k, 3.5, 7.0, 9.0, 7.0, ink)
+            stroke(mut c, k, 5.5, 7.0, 5.5, 4.0, ink)
+            stroke(mut c, k, 5.5, 4.0, 7.0, 2.5, ink)
+            stroke(mut c, k, 7.0, 2.5, 9.0, 2.5, ink)
+            stroke(mut c, k, 9.0, 2.5, 10.5, 4.0, ink)
+            stroke(mut c, k, 10.5, 4.0, 10.5, 7.0, ink)
+            stroke(mut c, k, 8.0, 9.5, 8.0, 11.5, ink)
+        }
         .Omega => {
             stroke(mut c, k, 2.5, 13.5, 6.0, 13.5, ink)
             stroke(mut c, k, 6.0, 13.5, 6.0, 11.5, ink)
@@ -471,6 +501,33 @@ priv fn paint(mut c: ui.canvas.Ctx, k: f32, icon: Icon) {
         .LineBetween => {
             column_picture(mut c, k, 2)
             stroke(mut c, k, 8.0, 2.5, 8.0, 13.5, ink)
+        }
+        .LineNumbers => {
+            for i in 0..4u64 {
+                let y = 3.0 + i.to_f64().to_f32() * 3.4
+                fill(mut c, k, 2.0, y - 1.0, 2.0, 2.0, blue)
+                stroke(mut c, k, 6.0, y, 14.0, y, ink)
+            }
+        }
+        .Hyphenation => {
+            stroke(mut c, k, 2.0, 4.0, 14.0, 4.0, ink)
+            stroke(mut c, k, 2.0, 8.0, 7.0, 8.0, ink)
+            stroke(mut c, k, 9.0, 8.0, 13.0, 8.0, blue)
+            stroke(mut c, k, 2.0, 12.0, 11.0, 12.0, ink)
+        }
+        .Watermark => {
+            frame(mut c, k, 3.0, 1.0, 10.0, 14.0, ink)
+            stroke(mut c, k, 5.0, 12.0, 11.0, 4.0, blue)
+            stroke(mut c, k, 5.0, 9.0, 8.0, 5.0, blue)
+            stroke(mut c, k, 8.0, 11.0, 11.0, 7.0, blue)
+        }
+        .PageColor => {
+            fill(mut c, k, 3.5, 1.5, 9.0, 13.0, blue)
+            frame(mut c, k, 3.5, 1.5, 9.0, 13.0, ink)
+        }
+        .PageBorders => {
+            frame(mut c, k, 2.0, 1.0, 12.0, 14.0, blue)
+            frame(mut c, k, 4.0, 3.0, 8.0, 10.0, ink)
         }
         .Portrait => { frame(mut c, k, 3.5, 1.5, 9.0, 13.0, ink) }
         .Landscape => { frame(mut c, k, 1.5, 3.5, 13.0, 9.0, ink) }

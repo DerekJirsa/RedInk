@@ -51,13 +51,14 @@ pub fn cropped_to(drawing: str, l: u64, t: u64, r: u64, b: u64) -> str {
     let wide = cx * (CROP_ALL - l - r) / had_w
     let tall = cy * (CROP_ALL - t - b) / had_h
     let next = resized_xml(with_crop(drawing, l, t, r, b), emu_to_px(wide), emu_to_px(tall))
-    if lies_down(look) { with_room(next) } else { next }
+    if leans(look.rot) { with_room(next) } else { next }
 }
 
 /// A drawing turned a quarter, mirrored or with its crop taken off.
 pub fn changed_drawing(drawing: str, act: PictureAct) -> str {
     let look = pic_look(drawing)
     match act {
+        .Turn { to } => with_turn(drawing, to, look.flip_h, look.flip_v),
         .TurnRight => with_turn(drawing, turned_rot(look.rot, true), look.flip_h, look.flip_v),
         .TurnLeft => with_turn(drawing, turned_rot(look.rot, false), look.flip_h, look.flip_v),
         .FlipAcross => with_turn(drawing, mirrored_rot(look.rot), !look.flip_h, look.flip_v),
@@ -151,8 +152,9 @@ priv fn held_in_place(s: State, drawing: str, was: Area, now: Area) -> str {
     let n = s.picked - 1
     // One that is lined up rather than placed stays lined up.
     if !floats[n].h_align.is_empty() || !floats[n].v_align.is_empty() { return drawing.clone() }
-    let lean_x: f32 = if lies_down(floats[n].look) { (now.h - now.w) / 2.0 } else { 0.0 }
-    let lean_y: f32 = if lies_down(floats[n].look) { (now.w - now.h) / 2.0 } else { 0.0 }
+    let (uw, uh) = unturned_size(floats[n].look, now.w, now.h)
+    let lean_x = (uw - now.w) / 2.0
+    let lean_y = (uh - now.h) / 2.0
     let h_off = floats[n].h_off + now.x - was.x + floats[n].shift_x - lean_x
     let v_off = floats[n].v_off + now.y - was.y + floats[n].shift_y - lean_y
     moved_xml(drawing, h_off, v_off)
@@ -191,9 +193,12 @@ priv fn reflow(mut s: State, flow: u8) {
     let look = pic_look(drawing)
     let (cx, cy) = size_of(drawing)
     // The place counted is the unturned corner.
-    let lean: f32 = if lies_down(look) { (emu_to_px(cy) - emu_to_px(cx)) / 2.0 } else { 0.0 }
-    let across = shown.x - moved_by(s.view.leaves, page, on, true).0 + lean
-    let .Some(next) = reflowed(drawing, flow, px_to_emu(across), px_to_emu(y - top - lean)) else { return }
+    // The place counted is the corner before the turn.
+    let (bw, bh) = turned_box(look.rot, emu_to_px(cx), emu_to_px(cy))
+    let lean_x: f32 = if leans(look.rot) { (emu_to_px(cx) - bw) / 2.0 } else { 0.0 }
+    let lean_y: f32 = if leans(look.rot) { (emu_to_px(cy) - bh) / 2.0 } else { 0.0 }
+    let across = shown.x - moved_by(s.view.leaves, page, on, true).0 - lean_x
+    let .Some(next) = reflowed(drawing, flow, px_to_emu(across), px_to_emu(y - top - lean_y)) else { return }
     let n = s.ed.float_inline(at, next)
     if n != 0 {
         s.picked = n
@@ -214,8 +219,12 @@ pub fn nudge(mut s: State, dx: f32, dy: f32) {
 pub fn picture_do(mut s: State, act: PictureAct) {
     if !picture_chosen(s) { return }
     match act {
-        .Wrap { flow } => reflow(mut s, flow),
-        .Crop => s.cropping = !s.cropping,
+        .Wrap { flow } => {
+            // A floating chart could not be shown.
+            if chosen_chart(s) is .Some(_) || chosen_smart(s) is .Some(_) { s.status = "A chart or diagram stays in line with the text" } else { reflow(mut s, flow) }
+        }
+        // The crop squares work on a picture that is square to the page.
+        .Crop => s.cropping = !s.cropping && !free_turn(pic_look(chosen_drawing(s)).rot),
         _ => {
             let next = changed_drawing(chosen_drawing(s), act)
             redraw_chosen(mut s, next)

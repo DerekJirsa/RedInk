@@ -790,7 +790,7 @@ Limits:
 - A header or footer with content RedInk cannot rewrite (content controls, frames, other fields) is shown but
   not edited. Its pictures are left as empty room. Tables and pictures cannot be inserted there.
 - Other fields (date, file name) show their last result.
-- Undo does not reach back into a header after it has been left.
+- Undo does not reach back into a header after it has been left (done later, section 69).
 
 ## 25. Text colour, highlight and hyperlinks
 
@@ -1699,10 +1699,11 @@ its own first page in section 3, was edited and saved, and Word read the same he
 Limits:
 
 - No Previous or Next buttons, and no tags on the page naming the section.
-- Page number format and start are shown but cannot be set.
+- Page number format and start are shown but cannot be set (done later, section 69).
 - A restart on a continuous section that starts part of the way down a page counts from the next page it
   heads. Neither this nor a different first page there was measured.
-- As before, Undo does not reach back into typing in a header once it is closed.
+- As before, Undo does not reach back into typing in a header once it is closed (done later,
+  section 69).
 
 ## 48. Table of contents (2027-01-01)
 
@@ -2254,3 +2255,194 @@ Static: `evidence/scan_lists.js` finds the commands `RestartNumbering`, `Continu
 - Lists from an opened file are now carried into a new document as written.
 - Bullets the PDF fonts lack are drawn as shapes.
 - Checked: Word opens an edited and a new document without repair and shows the same markers.
+
+## 68. Table design and properties (2027-01-01)
+
+Behaviour: `evidence/experiment_table_design.ps1`.
+
+- A new table has `w:tblStyle TableGrid` and `w:tblLook` 04A0 (header row, first column, banded
+  rows). Each switch of Table Style Options changes one bit of it.
+- Applying a table style removes the shading and borders put on cells by hand.
+- Vertical alignment is `w:vAlign` in the cell. Cell margins are `w:tblCellMar` for the table
+  and `w:tcMar` for one cell; they move the text, not the table's edge. Table alignment is `w:jc`.
+- AutoFit Contents: table and cell widths become `auto`; a column is its widest line plus the
+  margins and a border, and columns that do not fit share the line between their longest word and
+  longest line. AutoFit Window: the table is `5000 pct`, columns scaled in proportion. Fixed:
+  `w:tblLayout fixed`.
+
+### What RedInk does
+
+- The same elements. The gallery's style definitions are Word's, with the accent colours worked
+  out from the document's theme; a tint can differ from Word's by one step in a channel.
+- A style is added to the file when first used; one the file already has is left as it is.
+- AutoFit Window writes cell widths as shares (`pct`), as Word does.
+- A change to only a row's or table's properties is now saved in an opened file. Before this, a
+  row height dragged in an opened file was lost on saving.
+- Checked: Word opens files saved from the window and generated ones without repair, and reports
+  the style, Total Row, row height, margins, alignments and fill. On a four-column table Word's
+  AutoFit left RedInk's column widths unchanged.
+
+## 69. Header and footer content, page number format, and Undo (2027-01-01)
+
+### What Word does (`docs/evidence/experiment_header_content.ps1`)
+
+- Page Number Format is per section: `<w:pgNumType w:fmt="..." w:start="..."/>`. The formats are
+  plain digits (no `w:fmt`), `numberInDash`, `lowerLetter`, `upperLetter`, `lowerRoman` and
+  `upperRoman`; "Continue from previous section" leaves out `w:start`. Page 0 is written `0` or
+  `- 0 -`, and as nothing in letters or roman numerals.
+- Date & Time as a field writes `DATE \@ "picture"` with the shown text as its result.
+- When a file is opened, `DATE`, `TIME` and `SAVEDATE` fields in a header read anew. `FILENAME`,
+  `AUTHOR`, `CREATEDATE` and `PRINTDATE` keep the saved result.
+- A picture in a header is an ordinary `wp:inline`, with its relationship in the header part's
+  own `.rels`. The body starts at the header distance plus the header's height when that is past
+  the top margin (36 + 75 pt for a 75 pt picture: 111 pt).
+- A table in a header is an ordinary `w:tbl`, its paragraphs in the Header style, and the part
+  still ends with a paragraph.
+- Undo takes back header typing from the body, after the header was closed, one step at a time,
+  and does not reopen the header.
+
+### What RedInk does
+
+- Page Number > Format Page Numbers: the six formats, and "Continue from previous section" or
+  "Start at" for the section the caret is in. A number typed in "Start at" chooses it.
+- Pictures and tables can be put in headers and footers; they are saved, read back, drawn on
+  screen and written to the PDF. Table borders of headers are now drawn too (before, a table in
+  an opened file showed only its text).
+- `DATE` and `TIME` fields of headers and footers are brought up to date when a file is opened.
+  Date & Time > File name inserts a `FILENAME` field, which F9 updates.
+- What is typed in a header or footer joins the body's undo history when it is closed, step by
+  step; so do added or removed page numbers and "Different odd and even pages". While the header
+  is open, Undo goes back only through the current visit.
+- Checked: in the window, the dialog, a page number, a table typed into a header, Undo, Redo and
+  Save; Word opens both a saved and a generated file without repair and reports the picture,
+  table, fields and roman numbering from IV.
+
+## 70. Watermark, page borders, page colour, hyphenation and line numbers (2027-01-01)
+
+Measured with `docs/evidence/experiment_page_layout.ps1` (a hidden Word, saved as .docx and PDF).
+
+### What Word does
+
+- A text watermark is a VML WordArt shape (`v:shapetype` 136, `PowerPlusWaterMarkObject1`) in a run
+  of every header, centred between the margins, with its letters stretched to fill the box.
+  `rotation:315` makes it diagonal and `<v:fill opacity=".5"/>` half transparent.
+- Page borders are `<w:pgBorders>` in the section. By default `w:offsetFrom="page"` with 24 pt of
+  space; without that attribute the space is measured from the text. `w:display` limits them to the
+  first page or to all but the first.
+- Page colour is `<w:background w:color="..."/>` before `w:body`. With
+  `<w:displayBackgroundShape/>` in the settings, Word's Save as PDF draws the colour; setting only
+  the background through automation does not.
+- Line numbers are `<w:lnNumType w:countBy="1"/>` in the section, with `w:restart="continuous"` or
+  `"newSection"` (neither: each page). The file's `w:start` is one less than the first number. The
+  numbers end 18 pt left of the text. Table lines and `w:suppressLineNumbers` paragraphs are not
+  counted.
+- Hyphenation is `<w:autoHyphenation/>` in the settings, with `w:consecutiveHyphenLimit` and
+  `w:doNotHyphenateCaps`; a paragraph opts out with `w:suppressAutoHyphens`.
+
+### What RedInk does
+
+- All five are read, edited with Undo, saved, drawn on screen and, except where Word differs,
+  written to the PDF.
+- The watermark's run is taken out of a header when it is read, so the header stays editable, and
+  put back when written. Screen and PDF fill the outlines of the font's own letters.
+- Hyphenation uses Liang's method with the American English patterns of hyph-utf8, at least two
+  letters before the hyphen and three after.
+- Checked: in the window, each feature, saving, and Undo and Redo of a watermark; Word opens a
+  saved file without repair and reports the line numbers, border, page colour, watermark and
+  hyphenation. Word's PDF of that file and RedInk's match apart from small font differences, and
+  in a two-column test Word broke the same three words at the same places.
+
+## 71. Text boxes, WordArt, icons, charts, SmartArt and free rotation (2027-01-01)
+
+Evidence: `evidence/scan_drawing_objects.js`, `evidence/experiment_drawing_objects.ps1`,
+`evidence/smartart_own_definitions.py`.
+
+### What Word writes (seen in files Word made)
+
+- A turned object has `a:xfrm rot` in 60000ths of a degree, clockwise. `wp:extent` keeps the size
+  before turning.
+- A text box is a `wps:wsp` with `txBox="1"`, its paragraphs in `w:txbxContent` and its inner
+  margins and anchoring on `wps:bodyPr` (0.1 in at the sides, 0.05 in above and below).
+- WordArt made in the current way is a text box whose letters carry `w14` effects
+  (`w14:textOutline`, `w14:shadow`). The old `Shapes.AddTextEffect` call writes VML `v:textpath`.
+- An inserted SVG, which is what Word's Icons are, is an inline picture: a PNG as the ordinary
+  blip, and the SVG beside it in an `asvg:svgBlip` extension
+  (`{96DAC541-7B7A-43D3-8B79-37D633B846F1}`).
+- A chart is a `graphicData` of the chart namespace holding `<c:chart r:id>`. Beside it are the
+  chart part, its style and colour parts and an embedded `.xlsx` with the data. New charts are
+  6 by 3.5 in (5486400 by 3200400 EMU).
+- SmartArt is `<dgm:relIds r:dm r:lo r:qs r:cs>`: data, layout, quick style and colours. Word adds
+  a drawing part with the finished shapes, named from the data part by `dsp:dataModelExt relId`.
+
+### What Word reads (tried with files of our own)
+
+- Word lays SmartArt out from the definition parts. A drawing part written by hand was ignored.
+- One of Word's layout names with an empty definition gave unstyled words and no shapes.
+- Our own layout, style and colour definitions, written from ECMA-376 under `urn:redink:*` names,
+  work: the algorithms `snake`, `lin`, `cycle` and `conn` (arrows through `sibTrans`) are laid
+  out, and Word treats the result as SmartArt. No Microsoft definition is needed.
+- Inferred, not tried: Word cannot offer our layouts in its gallery, and changing one of these
+  diagrams to one of Word's layouts should work as for any other.
+
+### What RedInk does
+
+- Free rotation: a handle above the selected shape, picture or text box, and More Rotation
+  Options. Drawing, handles, hit testing and the PDF follow the angle.
+- Text Box: inserts one to type straight into.
+- WordArt: a gallery; the result is a text box with `w14` effects.
+- Icons: 24 of RedInk's own, saved as PNG with the SVG beside it.
+- Charts: column, bar, line and pie, drawn by RedInk, with a grid to edit the data and an
+  embedded workbook.
+- SmartArt: Basic List, Process, Vertical List and Cycle from RedInk's own definitions, with Edit
+  Text. The shapes are placed as Word places its own four. RedInk draws any diagram that has a
+  drawing part, so ones made in Word are shown.
+- Checked: in the window, each insert; in Word, that the saved files open and look alike
+  (fonts and the blue differ with the theme), and that it takes an added SmartArt item and added
+  chart data; in Excel, the values of the embedded workbook. The PDF export of these new objects
+  has not been looked at.
+
+## 72. Files: recent files, passwords, printing, .odt and .doc (2027-01-01)
+
+Evidence: `docs/evidence/experiment_files.ps1` (hidden Word saves the same text as .docx, as a
+.docx with a password, as .doc and as .odt). The formats are read from their published
+descriptions: ECMA-376 and MS-OFFCRYPTO, MS-CFB, MS-DOC, and OpenDocument.
+
+Observed in Word
+- The recent files list holds up to 50.
+- A .docx with a password is a compound file, not a zip: `EncryptionInfo` (version 4.4: AES-256
+  in CBC, SHA-512, 100000 rounds, 16-byte salt), `EncryptedPackage` and `\6DataSpaces`.
+- A .doc is a compound file with `WordDocument`, `1Table`, `Data` and the summary streams.
+- The .odt holds `content.xml` and `styles.xml`; headings are `text:h`, a page is a
+  `style:master-page` with its header and footer.
+
+What RedInk does
+- Recent: the 50 last files, 12 shown, kept in `%LOCALAPPDATA%\RedInk\recent.txt`.
+- Passwords: opens and saves Word's current encryption, checking the integrity value. The
+  recovery copy and the backup of a protected document are encrypted too. RedInk's AES is its
+  own and does not run in constant time. The older Office 2007 and binary schemes are not read.
+- Print: a dialog with the PC's printers, copies and a page range. Pages are drawn through GDI
+  from the same layout as the PDF.
+- .odt: opening translates it into a .docx in memory and saving translates it back, so the
+  editor is the same for both. Saving says what was not kept.
+- .doc: opening only. The reader follows the piece table, the formatting pages, styles, lists,
+  tables, footnotes, the first section's page, header and footer, and PNG and JPEG pictures.
+  Save asks for a .docx or .odt name. Writing .doc is not done.
+
+Checked
+- Word opens RedInk's protected file with the right password and refuses a wrong one; RedInk
+  opens Word's.
+- Word opens the .odt files RedInk writes, with headings, lists, tables with merged cells,
+  footnote, link, header, page number field and pictures.
+- Word's .odt and .doc files, converted, open in Word with the same text, fonts of headings,
+  merged cells, shading, footnote, link, footer field and 18 pictures.
+- In the window: the Password dialog and Recent menu; opening .odt and .doc, and saving .odt.
+- Printing was checked with "Microsoft Print to PDF" to a file.
+
+Not checked, or left out
+- No page was printed on paper, and the dialog's OK was not pressed in the window.
+- Files from LibreOffice or older Word versions than the one here were not tried.
+- .odt loses shapes, text boxes, WordArt, charts, SmartArt, comments, watermarks, columns, page
+  borders, section breaks, table style shading, equations and symbols inserted by code; tracked
+  changes are written as accepted. It cannot hold a password here.
+- .doc leaves out drawn shapes, text boxes, comments, other picture kinds and later sections'
+  page setup; tables inside tables become paragraphs. It does not open with a password.

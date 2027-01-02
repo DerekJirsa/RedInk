@@ -315,3 +315,97 @@ test "Link to Previous gives the section a copy of the header, and takes it back
     apply(mut s, 0, Act.Body)
     assert tops(s) == "Top|Top|Top|"
 }
+
+// ---------- page number format, header content and undo (docs/evidence/experiment_header_content.ps1)
+
+priv fn header_text(s: State) -> str { s.heads.stories[HEADER].text.paragraphs[0].clone() }
+
+test "page numbers take a format and a starting number, as one step to undo" {
+    assert number_text(1, "numberInDash") == "- 1 -" && number_text(0, "numberInDash") == "- 0 -"
+    assert number_text(0, "lowerLetter") == "" && number_text(0, "upperRoman") == "" && number_text(0, "") == "0"
+    assert with_page_numbers("<w:sectPr/>", "decimal", .None).contains("pgNumType") == false
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Body" })
+    apply(mut s, 0, Act.Story { kind: FOOTER, page: 0 })
+    set_page_numbers(mut s, "lowerRoman", .Some(3))
+    // Still in the footer, with the new numbering.
+    assert s.part == FOOTER + 1
+    let shown = shown_by(s.heads, sections_of(s.body_rich()))
+    assert shown[0].number_style == "lowerRoman" && shown[0].start == .Some(3)
+    apply(mut s, 0, Act.Body)
+    provide { std.sys.MemFs } {
+        save_to(mut s, "n")
+        assert s.status.starts_with("Saved")
+        let data = std.sys.Fs.read("n.docx")?
+        assert xml_part(data.view_of(), "word/document.xml").contains("<w:pgNumType w:fmt=\"lowerRoman\" w:start=\"3\"/>")
+    }
+    apply(mut s, 0, Act.Undo)
+    assert shown_by(s.heads, sections_of(s.body_rich()))[0].number_style == ""
+}
+
+test "Undo in the body takes back what was typed in a header, a step at a time" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Body" })
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+    apply(mut s, 0, Act.Type { text: "One" })
+    apply(mut s, 0, Act.Enter)
+    apply(mut s, 0, Act.Type { text: "Two" })
+    apply(mut s, 0, Act.Body)
+    assert s.heads.stories[HEADER].text.paragraphs.len() == 2
+    apply(mut s, 0, Act.Undo)
+    assert s.part == 0 && s.heads.stories[HEADER].text.paragraphs[1] == "" && header_text(s) == "One"
+    apply(mut s, 0, Act.Undo)
+    apply(mut s, 0, Act.Undo)
+    // Back to a document without a header, the body as it was.
+    assert !s.heads.stories[HEADER].used && s.ed.paragraphs[0] == "Body"
+    apply(mut s, 0, Act.Redo)
+    apply(mut s, 0, Act.Redo)
+    apply(mut s, 0, Act.Redo)
+    assert s.heads.stories[HEADER].text.paragraphs[1] == "Two" && header_text(s) == "One"
+    // Page numbers added from the ribbon can be taken back too.
+    apply(mut s, 0, Act.PageNumbers { kind: FOOTER, total: false })
+    assert s.heads.stories[FOOTER].used
+    apply(mut s, 0, Act.Undo)
+    assert !s.heads.stories[FOOTER].used && s.heads.stories[HEADER].used
+}
+
+test "a header takes a picture and a table, which are saved, read back and exported" {
+    let s = blank()
+    apply(mut s, 0, Act.Type { text: "Body" })
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+    assert s.ed.insert_picture(png(200, 100)?, 601 * EMU_PER_PX, 864 * EMU_PER_PX)
+    apply(mut s, 0, Act.Enter)
+    apply(mut s, 0, Act.InsertTable { rows: 2, columns: 3, column: 0 })
+    apply(mut s, 0, Act.Type { text: "Cell" })
+    apply(mut s, 0, Act.Body)
+    // The tall header pushes the body down.
+    assert body_setup(s.page(), s.heads, s.fonts).top > s.page().top
+    provide { std.sys.MemFs } {
+        save_to(mut s, "p")
+        assert s.status.starts_with("Saved") && !s.modified()
+        let data = std.sys.Fs.read("p.docx")?
+        assert xml_part(data.view_of(), "word/header1.xml").contains("r:embed=")
+        assert xml_part(data.view_of(), "word/header1.xml").contains("<w:tbl>")
+        assert xml_part(data.view_of(), "word/_rels/header1.xml.rels").contains("media/")
+        load(mut s, "p.docx")
+        let text = s.heads.stories[HEADER].text
+        assert text.sheet.pictures.len() == 1 && text.sheet.pictures[0].data.len() > 0
+        assert text.sheet.tables.cells.len() == 6 && !s.heads.stories[HEADER].locked
+        export_to(mut s, "p")
+        let pdf = std.text.from_utf8_lossy(std.sys.Fs.read("p.pdf")?.view_of())
+        assert pdf.contains("/Im1 Do") && pdf.contains("(Cell)")
+    }
+}
+
+test "date fields in a header are brought up to date, other fields are left" {
+    let s = blank()
+    s.clock = Moment { year: 1999, month: 3, day: 5, weekday: 5 }
+    apply(mut s, 0, Act.Story { kind: HEADER, page: 0 })
+    apply(mut s, 0, Act.InsertDate { picture: "MMMM d, yyyy" })
+    apply(mut s, 0, Act.Type { text: " " })
+    apply(mut s, 0, Act.InsertFileName)
+    apply(mut s, 0, Act.Body)
+    assert header_text(s) == "March 5, 1999 Document1"
+    refresh_story_dates(mut s.heads, Moment { year: 2027, month: 1, day: 1, weekday: 5 })
+    assert header_text(s) == "January 1, 2027 Document1"
+}

@@ -1,0 +1,49 @@
+namespace redink
+
+// Typing in a text box on the page (docs/word-analysis.md section 71).
+
+priv fn boxed() -> State {
+    let s = blank()
+    s.ed.insert("body")
+    let _ = s.ed.add_shape(0, text_box_run(10.0, 20.0, 200.0, 100.0, 300001))
+    move s
+}
+
+test "what is typed in a text box is kept in it and saved" {
+    let s = boxed()
+    enter_box(mut s, 1)
+    assert s.boxing == 1 && s.part == BOX_PART && s.ed.paragraphs[0].is_empty()
+    s.ed.insert("in the box")
+    sync_box(mut s)
+    assert s.body_rich().paragraphs[0] == "body"
+    assert floats_of(s.body_rich())[0].words.contains("in the box")
+    leave_box(mut s)
+    assert s.part == 0 && s.picked == 1 && s.ed.paragraphs[0] == "body"
+    let file = new_docx(s.ed.rich())?
+    let back = Editor.open_rich(read_docx(file.view_of())?.rich())
+    let floats = floats_of(back.rich())
+    assert floats.len() == 1 && box_text(floats[0], back.sheet).paragraphs[0] == "in the box"
+    // One step takes back all that was typed.
+    s.ed.undo()
+    assert !floats_of(s.ed.rich())[0].words.contains("in the box") && s.ed.paragraphs[0] == "body"
+}
+
+test "looking into a text box changes nothing" {
+    let s = boxed()
+    let steps = s.ed.undone.len()
+    enter_box(mut s, 1)
+    sync_box(mut s)
+    leave_box(mut s)
+    assert s.ed.undone.len() == steps
+}
+
+test "a shape without text gets a box to type in" {
+    let s = blank()
+    let _ = s.ed.add_shape(0, shape_run("ellipse", 0.0, 0.0, 120.0, 80.0, false, false, 300001))
+    assert s.ed.box_of(1) is .None
+    enter_box(mut s, 1)
+    s.ed.insert("round")
+    leave_box(mut s)
+    let f = floats_of(s.ed.rich())[0]
+    assert f.words.contains("round") && f.words.contains("w:jc w:val=\"center\"")
+}
